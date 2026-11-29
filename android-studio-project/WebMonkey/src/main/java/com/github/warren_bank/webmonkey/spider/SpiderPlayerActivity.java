@@ -1,5 +1,7 @@
 package com.github.warren_bank.webmonkey.spider;
 
+import com.github.warren_bank.webmonkey.R;
+
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
