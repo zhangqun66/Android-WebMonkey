@@ -24,7 +24,11 @@ android {
     versionName   project.ext.releaseVersion
     versionCode   project.ext.releaseVersionCode
 
-    archivesBaseName += "-$versionName"
+    // 第 7 期 fix3：删掉 archivesBaseName += "-$versionName"。该属性在 AGP 7.x
+    // 已废弃、AGP 9.0 彻底删除（run #37 在这里报 unknown property）。
+    // 它只是给输出 APK 文件名加版本后缀，删掉后 APK 用默认文件名
+    // （模块名+变体名），workflow 是用通配符 **/debug/*.apk 收产物，
+    // 对构建和下载没有任何影响。
 
     // 第 2 期：Chaquopy + quickjs 加进来后方法数很可能超过 64K dex 上限。
     // minSdk 已升到 24，系统原生支持 multidex，只开这个开关就行，不用加依赖。
