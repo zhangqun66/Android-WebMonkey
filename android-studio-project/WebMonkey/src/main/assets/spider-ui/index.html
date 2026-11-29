@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>影视</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #0d1017; color: #e8eaf0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; min-height: 100%; }
+  a { color: inherit; text-decoration: none; }
+  button { font-family: inherit; }
+
+  /* ---------- 顶栏 ---------- */
+  header { position: sticky; top: 0; z-index: 50; background: rgba(13,16,23,.96); backdrop-filter: blur(8px); border-bottom: 1px solid #222839; padding: 10px 14px 0; }
+  .top-row { display: flex; align-items: center; gap: 10px; }
+  .logo { font-size: 21px; font-weight: 800; letter-spacing: 2px; color: #fff; white-space: nowrap; }
+  .logo b { color: #e5484d; }
+  .search-box { flex: 1; display: flex; background: #1c2233; border: 1px solid #2b3348; border-radius: 20px; overflow: hidden; }
+  .search-box input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: #e8eaf0; font-size: 14px; padding: 8px 12px; }
+  .search-box button { background: #e5484d; color: #fff; border: 0; padding: 0 14px; font-size: 14px; }
+  .tabs { display: flex; gap: 6px; overflow-x: auto; padding: 10px 0 8px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: none; padding: 6px 14px; border-radius: 16px; background: #1c2233; color: #aab2c5; font-size: 14px; border: 1px solid transparent; }
+  .tab.on { background: #e5484d; color: #fff; font-weight: 700; }
+
+  /* ---------- 通用 ---------- */
+  #view { padding: 12px 14px 40px; max-width: 1100px; margin: 0 auto; }
+  .sec-title { font-size: 16px; font-weight: 700; margin: 6px 0 10px; color: #fff; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .chip { padding: 6px 13px; border-radius: 16px; background: #1c2233; color: #c3cadb; font-size: 13px; border: 1px solid #2b3348; }
+  .chip.on { background: #e5484d; border-color: #e5484d; color: #fff; font-weight: 700; }
+  .filter-group { margin-bottom: 10px; }
+  .filter-name { font-size: 12px; color: #7d8698; margin-bottom: 6px; }
+
+  /* ---------- 海报墙 ---------- */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (min-width: 700px) { .grid { grid-template-columns: repeat(5, 1fr); } }
+  @media (min-width: 1000px) { .grid { grid-template-columns: repeat(6, 1fr); } }
+  .card { cursor: pointer; }
+  .poster { position: relative; width: 100%; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; background: linear-gradient(135deg, #232a3d, #141824); display: flex; align-items: center; justify-content: center; }
+  .poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .poster .ph { font-size: 34px; font-weight: 800; color: #3a4358; }
+  .poster .badge { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.72); color: #ffd166; font-size: 11px; padding: 2px 6px; border-radius: 4px; max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .name { margin-top: 6px; font-size: 13px; line-height: 1.35; color: #dfe3ee; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  .more-wrap { text-align: center; margin: 18px 0 6px; }
+  .btn { display: inline-block; background: #1c2233; color: #dfe3ee; border: 1px solid #2b3348; border-radius: 20px; padding: 9px 22px; font-size: 14px; }
+  .btn.primary { background: #e5484d; border-color: #e5484d; color: #fff; font-weight: 700; }
+  .btn:disabled { opacity: .45; }
+
+  /* ---------- 详情 ---------- */
+  .detail-top { display: flex; gap: 14px; }
+  .detail-top .poster { width: 128px; flex: none; }
+  .detail-info { min-width: 0; }
+  .detail-info h1 { font-size: 19px; line-height: 1.3; margin-bottom: 8px; }
+  .meta { font-size: 13px; color: #9aa3b8; line-height: 1.7; }
+  .meta span { color: #c3cadb; }
+  .desc { margin: 14px 0; font-size: 14px; line-height: 1.75; color: #b9c0d1; }
+  .desc.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .desc-toggle { color: #e5484d; font-size: 13px; background: none; border: 0; padding: 0; }
+  .src-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .eps { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ep { min-width: 64px; max-width: 100%; padding: 8px 12px; border-radius: 8px; background: #1c2233; border: 1px solid #2b3348; color: #dfe3ee; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ep.on { background: #e5484d; border-color: #e5484d; color: #fff; }
+
+  /* ---------- 播放 ---------- */
+  .player-wrap { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 12px; overflow: hidden; }
+  .player-wrap video { width: 100%; height: 100%; }
+  .play-title { font-size: 16px; font-weight: 700; margin: 12px 0 4px; }
+  .play-sub { font-size: 13px; color: #9aa3b8; margin-bottom: 14px; }
+  .play-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  .notice { background: #2a2118; border: 1px solid #6b5426; color: #ffd166; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
+
+  /* ---------- 状态 ---------- */
+  .loading { text-align: center; padding: 48px 0; color: #7d8698; }
+  .spinner { width: 34px; height: 34px; margin: 0 auto 12px; border: 3px solid #2b3348; border-top-color: #e5484d; border-radius: 50%; animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .empty { text-align: center; padding: 48px 16px; color: #7d8698; line-height: 1.8; }
+  .error { background: #2a1719; border: 1px solid #5c2226; color: #ff9a9e; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.6; margin-bottom: 14px; word-break: break-all; }
+  .crumb { font-size: 13px; color: #7d8698; margin-bottom: 10px; }
+  .crumb b { color: #c3cadb; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top-row">
+    <div class="logo">影<b>视</b></div>
+    <div class="search-box">
+      <input id="q" type="search" placeholder="搜影片…" enterkeyhint="search">
+      <button id="btnSearch">搜索</button>
+    </div>
+  </div>
+  <div class="tabs" id="tabs"></div>
+</header>
+<div id="view"></div>
+
+<script>
+(function () {
+  var B = window.SpiderBridge;
+  var view = document.getElementById('view');
+  var tabsEl = document.getElementById('tabs');
+  var qEl = document.getElementById('q');
+
+  var state = {
+    sites: [], site: null,
+    cats: [], filters: {},
+    tid: null, tidName: '', page: 1, noMore: false, extend: {},
+    detail: null, srcIdx: 0, epIdx: 0,
+    play: { flag: '', id: '', title: '', url: '' }
+  };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function jparse(s) { try { return JSON.parse(s || '{}'); } catch (e) { return {}; } }
+
+  // 桥是同步返回的；先让 loading 画出来，再调（否则转圈会被长调用挡住）
+  function callAsync(fn) {
+    return new Promise(function (res) {
+      setTimeout(function () {
+        var r = '{}';
+        try { r = fn() || '{}'; } catch (e) { r = '{}'; }
+        res(jparse(r));
+      }, 30);
+    });
+  }
+  function lastErr() { try { return B.getLastError() || ''; } catch (e) { return ''; } }
+
+  function loadingHtml(t) {
+    return '<div class="loading"><div class="spinner"></div>' + esc(t || '加载中…') + '</div>';
+  }
+  function errorHtml(msg) {
+    var e = lastErr();
+    return '<div class="error">加载失败：' + esc(msg || '未知错误') + (e ? '<br>' + esc(e) : '') + '</div>'
+      + '<div class="more-wrap"><button class="btn" onclick="location.reload()">重试</button></div>';
+  }
+  function posterHtml(v) {
+    var pic = v.vod_pic || '';
+    var name = v.vod_name || '未知';
+    var initial = esc(name.charAt(0));
+    var img = pic
+      ? '<img src="' + esc(pic) + '" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">'
+      : '';
+    var badge = v.vod_remarks ? '<span class="badge">' + esc(v.vod_remarks) + '</span>' : '';
+    return '<div class="poster"><span class="ph">' + initial + '</span>' + img + badge + '</div>';
+  }
+  function gridHtml(list) {
+    if (!list || !list.length) return '<div class="empty">这里什么都没有<br>换个分类或站点试试</div>';
+    var h = '<div class="grid">';
+    list.forEach(function (v) {
+      h += '<div class="card" data-id="' + esc(v.vod_id) + '" onclick="goDetail(this.dataset.id)">'
+        + posterHtml(v) + '<div class="name">' + esc(v.vod_name || '') + '</div></div>';
+    });
+    return h + '</div>';
+  }
+
+  /* ---------------- 站点 ---------------- */
+  function loadSites() {
+    var arr = [];
+    try { arr = JSON.parse(B.getSites() || '[]'); } catch (e) { arr = []; }
+    state.sites = arr;
+    if (!arr.length) {
+      view.innerHTML = errorHtml('站点列表为空，请检查 spider-config.json');
+      return;
+    }
+    state.site = arr[0];
+    renderTabs();
+    go('#/home');
+  }
+
+  function renderTabs() {
+    tabsEl.innerHTML = state.sites.map(function (s) {
+      return '<div class="tab' + (state.site && s.key === state.site.key ? ' on' : '') + '" data-key="' + esc(s.key) + '">' + esc(s.name) + '</div>';
+    }).join('');
+    Array.prototype.forEach.call(tabsEl.children, function (el) {
+      el.onclick = function () {
+        var s = state.sites.filter(function (x) { return x.key === el.dataset.key; })[0];
+        if (s && (!state.site || s.key !== state.site.key)) {
+          state.site = s;
+          state.tid = null; state.extend = {};
+          renderTabs();
+          go('#/home');
+        }
+      };
+    });
+  }
+
+  function go(hash) {
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+
+  /* ---------------- 首页 / 分类 ---------------- */
+  function showHome() {
+    view.innerHTML = loadingHtml('正在加载栏目…');
+    callAsync(function () { return B.homeContent(state.site.key); }).then(function (d) {
+      var cats = d['class'] || [];
+      state.cats = cats;
+      state.filters = d.filters || {};
+      if (!cats.length) { view.innerHTML = errorHtml('首页没有栏目'); return; }
+      var h = '<div class="sec-title">' + esc(state.site.name) + ' · 栏目</div><div class="chips">';
+      cats.forEach(function (c, i) {
+        h += '<button class="chip' + (state.tid === c.type_id ? ' on' : '') + '" data-tid="' + esc(c.type_id) + '" data-name="' + esc(c.type_name) + '">' + esc(c.type_name) + '</button>';
+      });
+      h += '</div><div id="catList"></div>';
+      view.innerHTML = h;
+      Array.prototype.forEach.call(view.querySelectorAll('.chip'), function (el) {
+        el.onclick = function () { loadCategory(el.dataset.tid, el.dataset.name, true); };
+      });
+      // 默认打开第一个栏目
+      if (!state.tid) loadCategory(cats[0].type_id, cats[0].type_name, true);
+      else loadCategory(state.tid, state.tidName, false);
+    });
+  }
+
+  function loadCategory(tid, name, reset) {
+    if (reset) { state.tid = tid; state.tidName = name; state.page = 1; state.noMore = false; state.extend = {}; }
+    Array.prototype.forEach.call(view.querySelectorAll('.chip'), function (el) {
+      el.classList.toggle('on', el.dataset.tid === tid);
+    });
+    var box = document.getElementById('catList');
+    if (box) box.innerHTML = loadingHtml('正在加载「' + name + '」…');
+    var extendJson = JSON.stringify(state.extend);
+    callAsync(function () {
+      return B.categoryContent(state.site.key, tid, String(state.page), true, extendJson);
+    }).then(function (d) {
+      var list = d.list || [];
+      var filters = (state.filters && state.filters[tid]) || [];
+      var h = '';
+      // 筛选（有才显示）
+      filters.forEach(function (f) {
+        h += '<div class="filter-group"><div class="filter-name">' + esc(f.name) + '</div><div class="chips">';
+        (f.value || []).forEach(function (v) {
+          var on = state.extend[f.key] === v.v;
+          h += '<button class="chip' + (on ? ' on' : '') + '" data-fk="' + esc(f.key) + '" data-fv="' + esc(v.v) + '">' + esc(v.n) + '</button>';
+        });
+        h += '</div></div>';
+      });
+      h += gridHtml(list);
+      if (list.length) {
+        h += '<div class="more-wrap"><button class="btn" id="btnMore" ' + (state.noMore ? 'disabled' : '') + '>'
+          + (state.noMore ? '没有更多了' : '加载更多') + '</button></div>';
+      }
+      if (box) box.innerHTML = h;
+      Array.prototype.forEach.call((box || view).querySelectorAll('[data-fk]'), function (el) {
+        el.onclick = function () {
+          state.extend[el.dataset.fk] = el.dataset.fv;
+          state.page = 1; state.noMore = false;
+          loadCategory(state.tid, state.tidName, false);
+        };
+      });
+      var more = document.getElementById('btnMore');
+      if (more) more.onclick = function () {
+        state.page += 1;
+        var btn = this;
+        btn.disabled = true; btn.textContent = '加载中…';
+        callAsync(function () {
+          return B.categoryContent(state.site.key, state.tid, String(state.page), true, JSON.stringify(state.extend));
+        }).then(function (d2) {
+          var more2 = d2.list || [];
+          if (!more2.length) {
+            state.noMore = true;
+            btn.textContent = '没有更多了';
+            return;
+          }
+          var grid = view.querySelector('.grid');
+          if (grid) {
+            var tmp = document.createElement('div');
+            tmp.innerHTML = gridHtml(more2);
+            var cards = tmp.querySelector('.grid').children;
+            while (cards.length) grid.appendChild(cards[0]);
+          }
+          btn.disabled = false; btn.textContent = '加载更多';
+        });
+      };
+    });
+  }
+
+  /* ---------------- 详情 ---------------- */
+  window.goDetail = function (id) {
+    go('#/detail/' + encodeURIComponent(id));
+  };
+
+  function showDetail(id) {
+    view.innerHTML = loadingHtml('正在加载详情…');
+    callAsync(function () { return B.detailContent(state.site.key, id); }).then(function (d) {
+      var v = (d.list && d.list[0]) || (d.vod_name ? d : null);
+      if (!v) { view.innerHTML = errorHtml('详情为空'); return; }
+      state.detail = v;
+      state.srcIdx = 0; state.epIdx = 0;
+      var sources = splitSources(v.vod_play_from, v.vod_play_url);
+      var h = '<div class="crumb"><a href="#/home">首页</a> / <b>' + esc(v.vod_name || '') + '</b></div>';
+      h += '<div class="detail-top">' + posterHtml(v) + '<div class="detail-info"><h1>' + esc(v.vod_name || '') + '</h1><div class="meta">'
+        + metaLine('年份', v.vod_year) + metaLine('地区', v.vod_area)
+        + metaLine('导演', v.vod_director) + metaLine('演员', v.vod_actor)
+        + metaLine('备注', v.vod_remarks) + '</div></div></div>';
+      if (v.vod_content) {
+        h += '<div class="desc clamp" id="desc">' + esc(v.vod_content) + '</div>'
+          + '<button class="desc-toggle" id="descToggle">展开简介</button>';
+      }
+      if (sources.length) {
+        h += '<div class="sec-title" style="margin-top:16px">选集</div><div class="src-tabs" id="srcTabs">'
+          + sources.map(function (s, i) {
+              return '<button class="chip' + (i === 0 ? ' on' : '') + '" data-i="' + i + '">' + esc(s.from) + '</button>';
+            }).join('') + '</div><div class="eps" id="eps"></div>';
+      } else {
+        h += '<div class="empty">这个视频没有可播放的剧集</div>';
+      }
+      view.innerHTML = h;
+      var t = document.getElementById('descToggle');
+      if (t) t.onclick = function () {
+        var dEl = document.getElementById('desc');
+        var open = dEl.classList.toggle('clamp');
+        t.textContent = open ? '展开简介' : '收起简介';
+      };
+      renderEps(sources);
+      Array.prototype.forEach.call((document.getElementById('srcTabs') || { children: [] }).children, function (el) {
+        el.onclick = function () {
+          state.srcIdx = +el.dataset.i; state.epIdx = 0;
+          Array.prototype.forEach.call(el.parentNode.children, function (x) { x.classList.remove('on'); });
+          el.classList.add('on');
+          renderEps(sources);
+        };
+      });
+    });
+  }
+
+  function metaLine(label, val) {
+    return val ? label + '：<span>' + esc(val) + '</span><br>' : '';
+  }
+
+  // vod_play_from / vod_play_url 按 $$$ 分源、# 分集、$ 分“集名$地址”
+  function splitSources(from, url) {
+    var froms = (from || '').split('$$$');
+    var urls = (url || '').split('$$$');
+    var out = [];
+    for (var i = 0; i < urls.length; i++) {
+      if (!urls[i]) continue;
+      var eps = [];
+      urls[i].split('#').forEach(function (part) {
+        if (!part) return;
+        var p = part.indexOf('$');
+        if (p < 0) eps.push({ name: part, url: part });
+        else eps.push({ name: part.slice(0, p) || '正片', url: part.slice(p + 1) });
+      });
+      if (eps.length) out.push({ from: froms[i] || ('源' + (i + 1)), eps: eps });
+    }
+    return out;
+  }
+
+  function renderEps(sources) {
+    var box = document.getElementById('eps');
+    if (!box || !sources.length) return;
+    var src = sources[state.srcIdx] || sources[0];
+    box.innerHTML = src.eps.map(function (ep, i) {
+      return '<button class="ep' + (i === state.epIdx ? ' on' : '') + '" data-i="' + i + '">' + esc(ep.name) + '</button>';
+    }).join('');
+    Array.prototype.forEach.call(box.children, function (el) {
+      el.onclick = function () {
+        state.epIdx = +el.dataset.i;
+        playEpisode(sources);
+      };
+    });
+  }
+
+  function playEpisode(sources) {
+    var src = sources[state.srcIdx] || sources[0];
+    var ep = src.eps[state.epIdx] || src.eps[0];
+    go('#/play/' + encodeURIComponent(src.from) + '/' + encodeURIComponent(ep.url)
+      + '?t=' + encodeURIComponent(state.detail.vod_name || '') + '&ep=' + encodeURIComponent(ep.name));
+  }
+
+  /* ---------------- 播放 ---------------- */
+  function showPlayer(flag, id, title, epName) {
+    view.innerHTML = loadingHtml('正在取播放地址…');
+    callAsync(function () { return B.playerContent(state.site.key, flag, id, '[]'); }).then(function (d) {
+      var url = d.url || '';
+      var parse = d.parse || 0;
+      var h = '<div class="crumb"><a href="#/home">首页</a> / <b>' + esc(title) + '</b></div>';
+      if (!url) { view.innerHTML = h + errorHtml('没有拿到播放地址'); return; }
+      state.play = { flag: flag, id: id, title: title, url: url };
+      h += '<div class="player-wrap"><video id="video" controls playsinline preload="auto" src="' + esc(url) + '"></video></div>'
+        + '<div class="play-title">' + esc(title) + (epName ? ' · ' + esc(epName) : '') + '</div>'
+        + '<div class="play-sub">来源：' + esc(flag) + '　·　' + (parse === 1 ? '需解析后播放' : '直链播放') + '</div>';
+      if (parse === 1) {
+        h += '<div class="notice">这个地址需要经过解析才能播放，网页播放器可能播不了，'
+          + '点下面的“外部播放器打开”，用系统播放器或浏览器打开解析链接。</div>';
+      }
+      h += '<div class="play-actions"><button class="btn primary" id="btnExt">外部播放器打开</button>'
+        + '<button class="btn" id="btnBack">返回详情</button></div>';
+      view.innerHTML = h;
+      var video = document.getElementById('video');
+      video.addEventListener('error', function () {
+        B.toast('网页播放器播不了，试试外部播放器');
+      });
+      try { var p = video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+      document.getElementById('btnExt').onclick = function () { B.openExternal(url); };
+      document.getElementById('btnBack').onclick = function () { history.back(); };
+    });
+  }
+
+  /* ---------------- 搜索 ---------------- */
+  function showSearch(key) {
+    view.innerHTML = loadingHtml('正在搜索「' + key + '」…');
+    callAsync(function () { return B.searchContent(state.site.key, key, false, '1'); }).then(function (d) {
+      var list = d.list || [];
+      var h = '<div class="sec-title">搜索「' + esc(key) + '」· ' + list.length + ' 条结果</div>';
+      h += gridHtml(list);
+      if (!list.length) {
+        h = '<div class="sec-title">搜索「' + esc(key) + '」</div>'
+          + '<div class="empty">没有找到相关内容<br>（有的站点本身不支持搜索）</div>';
+      }
+      view.innerHTML = h;
+    });
+  }
+
+  /* ---------------- 路由 ---------------- */
+  function route() {
+    var hash = location.hash || '#/home';
+    var hashParts = hash.split('?');
+    var parts = hashParts[0].slice(2).split('/');
+    var page = parts[0] || 'home';
+    if (page === 'home') showHome();
+    else if (page === 'detail' && parts[1]) showDetail(decodeURIComponent(parts[1]));
+    else if (page === 'play' && parts[2]) {
+      var q = {};
+      (hashParts[1] || '').split('&').forEach(function (kv) {
+        var i = kv.indexOf('=');
+        if (i > 0) q[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+      });
+      showPlayer(decodeURIComponent(parts[1]), decodeURIComponent(parts[2]), q.t || '', q.ep || '');
+    }
+    else if (page === 'search' && parts[1]) showSearch(decodeURIComponent(parts[1]));
+    else showHome();
+  }
+
+  document.getElementById('btnSearch').onclick = function () { doSearch(); };
+  qEl.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
+  function doSearch() {
+    var key = qEl.value.trim();
+    if (!key) { B.toast('先输入要搜的内容'); return; }
+    go('#/search/' + encodeURIComponent(key));
+  }
+
+  window.addEventListener('hashchange', route);
+  if (!window.SpiderBridge) {
+    view.innerHTML = errorHtml('SpiderBridge 不可用（WebView 未注入接口）');
+    return;
+  }
+  loadSites();
+})();
+</script>
+</body>
+</html>

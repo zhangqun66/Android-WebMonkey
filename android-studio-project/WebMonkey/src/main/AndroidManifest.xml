@@ -61,6 +61,13 @@
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
       android:exported="false" />
 
+    <!-- 第 3 期：Spider 界面（WebView 单页应用，见 spider-ui/index.html） -->
+    <activity
+      android:name=".spider.SpiderActivity"
+      android:label="影视"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
     <activity
       android:name=".TestPatternActivity"
       android:label="@string/testpatternactivity_title"

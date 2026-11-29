@@ -3,6 +3,7 @@ package com.github.warren_bank.webmonkey;
 import com.github.warren_bank.webmonkey.file_input.CaptureImageFileHelper;
 import com.github.warren_bank.webmonkey.file_input.InputFileHelper;
 import com.github.warren_bank.webmonkey.settings.SettingsActivity;
+import com.github.warren_bank.webmonkey.spider.SpiderActivity;
 import com.github.warren_bank.webmonkey.settings.WebViewSettingsMgr;
 import com.github.warren_bank.webmonkey.util.BackupRestoreHelper;
 import com.github.warren_bank.webmonkey.util.SaveFileHelper;
@@ -74,6 +75,10 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
       return true;
     } else if (item.getItemId() == R.id.menu_settings) {
       Intent in = new Intent(BrowserActivity_Base.this, SettingsActivity.class);
+      startActivity(in);
+      return true;
+    } else if (item.getItemId() == R.id.menu_spider) {
+      Intent in = new Intent(BrowserActivity_Base.this, SpiderActivity.class);
       startActivity(in);
       return true;
     } else if (item.getItemId() == R.id.menu_database_backup) {

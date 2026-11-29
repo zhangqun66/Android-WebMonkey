@@ -6,7 +6,12 @@ import android.util.Log;
 import com.github.catvod.crawler.JarLoader;
 import com.github.catvod.crawler.Spider;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -16,7 +21,9 @@ import java.util.Map;
  * 从 jar 里实例化 com.github.catvod.spider.Xxx，调 init 再调接口。
  *
  * 注意：Spider 的方法都是同步阻塞的，绝不能在主线程调。调用方
- * （SpiderRuntime）负责在后台线程调这里的方法。
+ * （SpiderRuntime、SpiderBridge）负责在后台线程调这里的方法。
+ * 第 3 期补齐了 category / detail / player / search 四个接口，和
+ * homeContent 同一个风格：失败返回 "{}"，原因记在 lastError 里。
  */
 public class SiteApi {
 
@@ -78,6 +85,102 @@ public class SiteApi {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
             Log.e(TAG, "homeContent failed: " + siteKey, e);
+            return "{}";
+        }
+    }
+
+    /** 分类列表：tid 分类 id，pg 页码（从 1 开始），filter 是否带筛选，extendJson 筛选条件 JSON（{"key":"value"}，可为空）。 */
+    public String categoryContent(String siteKey, String tid, String pg, boolean filter, String extendJson) {
+        lastError = "";
+        try {
+            Site site = config.getSite(siteKey);
+            if (site == null) {
+                lastError = "site not found: " + siteKey;
+                return "{}";
+            }
+            Spider spider = getSpider(site);
+            HashMap<String, String> extend = new HashMap<String, String>();
+            if (extendJson != null && extendJson.length() > 0) {
+                JSONObject obj = new JSONObject(extendJson);
+                java.util.Iterator<String> keys = obj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    extend.put(k, obj.optString(k, ""));
+                }
+            }
+            String json = spider.categoryContent(tid, pg, filter, extend);
+            return json == null ? "{}" : json;
+        } catch (Throwable e) {
+            lastError = String.valueOf(e);
+            if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            Log.e(TAG, "categoryContent failed: " + siteKey, e);
+            return "{}";
+        }
+    }
+
+    /** 详情：id 是单个 vod_id（列表页点进来的那条）。 */
+    public String detailContent(String siteKey, String id) {
+        lastError = "";
+        try {
+            Site site = config.getSite(siteKey);
+            if (site == null) {
+                lastError = "site not found: " + siteKey;
+                return "{}";
+            }
+            Spider spider = getSpider(site);
+            List<String> ids = new ArrayList<String>();
+            ids.add(id);
+            String json = spider.detailContent(ids);
+            return json == null ? "{}" : json;
+        } catch (Throwable e) {
+            lastError = String.valueOf(e);
+            if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            Log.e(TAG, "detailContent failed: " + siteKey, e);
+            return "{}";
+        }
+    }
+
+    /** 播放：flag 是 vod_play_from（播放源），id 是 vod_play_url 里 $ 后面的那段，vipFlagsJson 是 JSON 数组字符串（可为空）。 */
+    public String playerContent(String siteKey, String flag, String id, String vipFlagsJson) {
+        lastError = "";
+        try {
+            Site site = config.getSite(siteKey);
+            if (site == null) {
+                lastError = "site not found: " + siteKey;
+                return "{}";
+            }
+            Spider spider = getSpider(site);
+            List<String> vipFlags = new ArrayList<String>();
+            if (vipFlagsJson != null && vipFlagsJson.length() > 0) {
+                JSONArray arr = new JSONArray(vipFlagsJson);
+                for (int i = 0; i < arr.length(); i++) vipFlags.add(arr.optString(i, ""));
+            }
+            String json = spider.playerContent(flag, id, vipFlags);
+            return json == null ? "{}" : json;
+        } catch (Throwable e) {
+            lastError = String.valueOf(e);
+            if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            Log.e(TAG, "playerContent failed: " + siteKey, e);
+            return "{}";
+        }
+    }
+
+    /** 搜索：quick 是否快速搜索；pg 为空时默认第 1 页。 */
+    public String searchContent(String siteKey, String key, boolean quick, String pg) {
+        lastError = "";
+        try {
+            Site site = config.getSite(siteKey);
+            if (site == null) {
+                lastError = "site not found: " + siteKey;
+                return "{}";
+            }
+            Spider spider = getSpider(site);
+            String json = spider.searchContent(key, quick, (pg == null || pg.length() == 0) ? "1" : pg);
+            return json == null ? "{}" : json;
+        } catch (Throwable e) {
+            lastError = String.valueOf(e);
+            if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            Log.e(TAG, "searchContent failed: " + siteKey, e);
             return "{}";
         }
     }
