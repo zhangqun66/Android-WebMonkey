@@ -42,6 +42,7 @@ public class SpiderPython {
         try {
             if (Python.isStarted()) {
                 SpiderLog.log("native python prestart already");
+                addSysPaths();
                 return;
             }
             if (context == null) {
@@ -50,8 +51,31 @@ public class SpiderPython {
             }
             Python.start(new AndroidPlatform(context.getApplicationContext()));
             SpiderLog.log("native python prestart started");
+            addSysPaths();
         } catch (Throwable e) {
             SpiderLog.log("native python prestart failed " + e);
+        }
+    }
+
+    /**
+     * 第 6 期 fix6：sys.path 兜底。
+     * jar 里 PyExternalSpider 的加载器（LOADER_SOURCE）只把脚本自己所在的
+     * 目录插到 sys.path 最前面，所以 /lz/py/sy/ 里的脚本 import 它同目录的
+     * 兄弟模块能找到，但 import /lz/py/ 下的公共模块就找不到。
+     * 这里把 /lz/py 和 /lz/py/sy 也插到最前面，盖住这层。
+     * 走 jar 同款的 builtins.exec 写法，不新引 Chaquopy 之外的东西；
+     * 失败只记一行日志，不影响已经启动的 Python。
+     */
+    private static void addSysPaths() {
+        try {
+            String code = "import sys\n"
+                    + "for _d in ('/storage/emulated/0/lz/py', '/storage/emulated/0/lz/py/sy'):\n"
+                    + "    if _d not in sys.path:\n"
+                    + "        sys.path.insert(0, _d)\n";
+            Python.getInstance().getModule("builtins").callAttr("exec", code);
+            SpiderLog.log("native python sys.path added /lz/py /lz/py/sy");
+        } catch (Throwable e) {
+            SpiderLog.log("native python sys.path failed " + e);
         }
     }
 }

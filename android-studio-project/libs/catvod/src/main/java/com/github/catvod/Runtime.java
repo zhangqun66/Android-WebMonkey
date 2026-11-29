@@ -40,6 +40,11 @@ public class Runtime {
         return activityRef == null ? null : activityRef.get();
     }
 
+    /** 第 6 期 fix6：FongMi 的 base/spider.py 里 getActivity() 调的是 Runtime.activity()。 */
+    public static Activity activity() {
+        return getActivity();
+    }
+
     public static void setActivity(Activity activity) {
         activityRef = activity == null ? null : new WeakReference<>(activity);
     }

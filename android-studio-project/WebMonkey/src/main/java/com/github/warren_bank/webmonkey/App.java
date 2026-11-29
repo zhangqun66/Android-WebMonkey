@@ -3,6 +3,7 @@ package com.github.warren_bank.webmonkey;
 import com.github.catvod.Runtime;
 import com.github.warren_bank.webmonkey.extras.TLSSocketFactory;
 import com.github.warren_bank.webmonkey.spider.CrashHandler;
+import com.github.warren_bank.webmonkey.spider.SpiderJsServer;
 import com.github.warren_bank.webmonkey.spider.SpiderPython;
 import com.github.warren_bank.webmonkey.spider.SpiderRuntime;
 
@@ -50,6 +51,12 @@ public class App extends Application {
     // 没预启动的话，PY 源 init 直接报 "初始化失败: ClassNotFoundException: com.chaquo.python.PythonPlatform"。
     // 顺序不能换：SpiderPython.start 必须在 SpiderRuntime.init 之前。
     SpiderPython.start(this);
+
+    // 第 6 期 fix6：再单独拉起 jar 的 JsServer（8083 端口），JS 聚合源的
+    // categoryContent 走这个服务拿数据，没起它分类全是空。只起 JsServer 一个，
+    // 不调 jar 的 Init.init（那会把 4 个服务 + 生命周期 + 音乐管理一起拉起来）。
+    // JsServer.start 自己起后台线程绑端口，主线程调没事。
+    SpiderJsServer.start(this);
 
     // 第 1 期：spider 运行时初始化（只一次，后台线程做验证，见 SpiderRuntime）
     Runtime.init(this);

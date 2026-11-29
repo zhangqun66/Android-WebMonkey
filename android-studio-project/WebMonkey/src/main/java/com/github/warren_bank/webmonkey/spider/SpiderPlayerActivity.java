@@ -172,6 +172,20 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }
     };
 
+    /** 准备超时（第 6 期 fix6）：prepareAsync 30 秒内既没 prepared 也没 error
+     *（比如 127.0.0.1:8765 的 Go 服务没跑，2160P 等了 37 秒、音乐等了 21 秒
+     * 都没反应），就记一行日志 + 弹个提示，不释放播放器——晚到的 prepared
+     * 还能接着播。prepared / error 到达时取消，换集时重新计时。 */
+    private Runnable prepareTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (prepared) return;
+            SpiderLog.log("native player prepare timeout url=" + playUrl);
+            Toast.makeText(SpiderPlayerActivity.this,
+                    "播放超时，请换 1080P/720P 或用外部播放器", Toast.LENGTH_LONG).show();
+        }
+    };
+
     /** 交接失败/超时后兜底：本地播放器还活着（prepared 且没在播）就接着播一次；
      * 本地也已经 error 掉了（prepared==false）就别碰它，报错框和外部播放器按钮
      * 已经在 onError 里处理了。 */
@@ -582,6 +596,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             player.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override
                 public void onPrepared(MediaPlayer mp) {
+                    handler.removeCallbacks(prepareTimeout);
                     prepared = true;
                     progress.setVisibility(View.GONE);
                     videoW = mp.getVideoWidth();
@@ -622,6 +637,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override
                 public boolean onError(MediaPlayer mp, int what, int extra) {
+                    handler.removeCallbacks(prepareTimeout);
                     SpiderLog.log("native player error what=" + what + " extra=" + extra);
                     prepared = false;
                     handler.removeCallbacks(progressUpdater);
@@ -639,6 +655,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             });
             if (surfaceReady) player.setDisplay(holder);
             player.prepareAsync();
+            handler.removeCallbacks(prepareTimeout);
+            handler.postDelayed(prepareTimeout, 30000);
             SpiderLog.log("native player prepareAsync url=" + url);
         } catch (Throwable e) {
             SpiderLog.log("native player startPlayer fail: " + e);
@@ -1073,6 +1091,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         super.onDestroy();
         handler.removeCallbacks(progressUpdater);
         handler.removeCallbacks(bgHandoverChecker);
+        handler.removeCallbacks(prepareTimeout);
         bgHandover = false;
         if (bgActive) {
             // 后台播放中：只解绑不停止 Service，声音继续
@@ -1091,6 +1110,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     }
 
     private void releasePlayer() {
+        handler.removeCallbacks(prepareTimeout);
         if (player == null) return;
         try {
             player.stop();
