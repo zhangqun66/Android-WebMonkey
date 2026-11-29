@@ -79,7 +79,9 @@ android {
       minifyEnabled   true
       proguardFiles = [
         "proguard-rules.txt",
-        getDefaultProguardFile('proguard-android.txt')
+        getDefaultProguardFile('proguard-android-optimize.txt')
+        // 第 7 期 fix4：AGP 9 不再支持 'proguard-android.txt'（它内置 -dontoptimize，
+        // 会阻止 R8 优化；run #38 在这里报 no longer supported），改用 -optimize 版。
       ]
     }
     debug {
