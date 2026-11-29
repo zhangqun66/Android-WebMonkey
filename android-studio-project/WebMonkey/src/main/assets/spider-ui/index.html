@@ -121,6 +121,12 @@
     play: { flag: '', id: '', title: '', url: '' }
   };
 
+  // 防重入：首页和分类各只允许一个在途加载。之前首页会跑两次（loadSites 直接调 route，
+  // 设 hash 又会触发一次滞后的 hashchange），两拨流程互相覆盖页面、抢同一个列表容器，
+  // 有数据的那拨永远画不出来。序号用来丢弃过期的结果。
+  var homeSeq = 0, homeBusy = false, homeSiteKey = '';
+  var catSeq = 0, catBusy = false, catKey = '';
+
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -128,15 +134,14 @@
   }
   function jparse(s) { try { return JSON.parse(s || '{}'); } catch (e) { return {}; } }
 
-  // 桥是同步返回的；先让 loading 画出来，再调（否则转圈会被长调用挡住）
+  // 桥是同步返回的，直接调，不再经 setTimeout 中转。
+  // 之前用 setTimeout(30) 是为了先让 loading 画出来，但这只定时器在这台手机上两次都
+  // 被饿死 20 多秒才触发，数据根本到不了页面。同步调：数据一定到，只是转圈画不出来
+  // （数据一般 1 秒内就到，先看到旧画面卡一下，再直接出数据，可以接受）。
   function callAsync(fn) {
-    return new Promise(function (res) {
-      setTimeout(function () {
-        var r = '{}';
-        try { r = fn() || '{}'; } catch (e) { slog('bridge call threw: ' + (e && e.message || e)); r = '{}'; }
-        res(jparse(r));
-      }, 30);
-    });
+    var r = '{}';
+    try { r = fn() || '{}'; } catch (e) { slog('bridge call threw: ' + (e && e.message || e)); r = '{}'; }
+    return Promise.resolve(jparse(r));
   }
   function lastErr() { try { return B.getLastError() || ''; } catch (e) { return ''; } }
 
@@ -209,9 +214,16 @@
 
   /* ---------------- 首页 / 分类 ---------------- */
   function showHome() {
-    slog('showHome start site=' + (state.site && state.site.key));
+    // 同一站点正在加载就跳过，不重画页面（否则两拨流程互相覆盖）
+    if (homeBusy && homeSiteKey === state.site.key) { slog('showHome skip duplicate, busy'); return; }
+    homeBusy = true; homeSiteKey = state.site.key;
+    var mySeq = ++homeSeq;
+    slog('showHome start site=' + (state.site && state.site.key) + ' seq=' + mySeq);
     view.innerHTML = loadingHtml('正在加载栏目…');
     callAsync(function () { return B.homeContent(state.site.key); }).then(function (d) {
+      // 切了站点或有了更新的加载，这份旧结果直接丢掉，不碰页面
+      if (mySeq !== homeSeq) { slog('showHome stale seq=' + mySeq + ', skip'); return; }
+      homeBusy = false;
       var cats = d['class'] || [];
       slog('showHome homeContent done class=' + cats.length + ' err=' + lastErr());
       state.cats = cats;
@@ -235,6 +247,11 @@
   function loadCategory(tid, name, reset) {
     slog('loadCategory tid=' + tid + ' pg=' + state.page + ' reset=' + !!reset);
     if (reset) { state.tid = tid; state.tidName = name; state.page = 1; state.noMore = false; state.extend = {}; }
+    // 同一分类同一页正在加载就跳过，不开第二拨（否则两拨网络调用互相堵着，谁也画不出来）
+    var key = tid + '#' + state.page;
+    if (catBusy && catKey === key) { slog('loadCategory skip duplicate ' + key); return; }
+    catBusy = true; catKey = key;
+    var mySeq = ++catSeq;
     Array.prototype.forEach.call(view.querySelectorAll('.chip'), function (el) {
       el.classList.toggle('on', el.dataset.tid === tid);
     });
@@ -244,6 +261,9 @@
     callAsync(function () {
       return B.categoryContent(state.site.key, tid, String(state.page), true, extendJson);
     }).then(function (d) {
+      // 有了更新的加载，这份旧结果直接丢掉
+      if (mySeq !== catSeq) { slog('loadCategory stale seq=' + mySeq + ', skip'); return; }
+      catBusy = false;
       var list = d.list || [];
       slog('loadCategory done tid=' + tid + ' list=' + list.length + ' err=' + lastErr());
       var filters = (state.filters && state.filters[tid]) || [];
@@ -262,8 +282,10 @@
         h += '<div class="more-wrap"><button class="btn" id="btnMore" ' + (state.noMore ? 'disabled' : '') + '>'
           + (state.noMore ? '没有更多了' : '加载更多') + '</button></div>';
       }
-      if (box) box.innerHTML = h;
-      Array.prototype.forEach.call((box || view).querySelectorAll('[data-fk]'), function (el) {
+      // 每次都重新找容器，不用外面那个可能已经被重画页面换掉的旧节点
+      var boxNow = document.getElementById('catList');
+      if (boxNow) boxNow.innerHTML = h;
+      Array.prototype.forEach.call((boxNow || view).querySelectorAll('[data-fk]'), function (el) {
         el.onclick = function () {
           state.extend[el.dataset.fk] = el.dataset.fv;
           state.page = 1; state.noMore = false;
