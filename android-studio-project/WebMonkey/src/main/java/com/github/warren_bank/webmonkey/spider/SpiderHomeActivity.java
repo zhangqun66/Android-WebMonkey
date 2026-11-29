@@ -4,6 +4,7 @@ import com.github.warren_bank.webmonkey.R;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
@@ -23,6 +24,8 @@ import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.PopupWindow;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -37,8 +40,12 @@ import java.util.Map;
  *
  * 布局是真 XML（activity_spider_home.xml）+ 流光背景 GlowBackgroundView：
  * 顶栏（品牌 ▶ 影视 + 圆角搜索框 + 搜索按钮 + 主题按钮 🎨）/
- * 站点横滑条 / 分类横滑条（单行）+ 右侧“☰ 全部分类”按钮（底抽屉列出全部）/
+ * 站点下拉菜单（当前站点名 + ▼，点开列出当前线路的全部站点）/
+ * 分类横滑条（单行）+ 右侧“☰”按钮（底抽屉列出全部）/
  * 筛选组 / 海报墙（5 种排版）/ 加载更多。
+ * 进影视前先在 BrowserActivity_Base 里选线路（SpiderLine），
+ * 首页后台线程里先 applyLine() 再拿 SiteApi；换线路后新 SiteApi
+ * 自带全新的 spider 缓存。
  * 主题按钮点开底抽屉：📐 排版模式 + ✨ 全光谱流光主题（11 款），存在
  * SharedPreferences "spider_ui"，切主题后重建 Activity 生效，切排版即时生效。
  * 点视频直接 Intent 进 SpiderDetailActivity，不走 WebView 的 hash 路由。
@@ -82,7 +89,8 @@ public class SpiderHomeActivity extends Activity {
     private Button btnSearch;
     private Button btnTheme;
     private Button btnAllCats;
-    private LinearLayout tabsRow;
+    private Button btnSite;
+    private PopupWindow sitePopup;
     private LinearLayout chipsRow;
     private HorizontalScrollView chipsScroll;
     private LinearLayout filterBox;
@@ -131,7 +139,7 @@ public class SpiderHomeActivity extends Activity {
         btnSearch = (Button) findViewById(R.id.btn_search);
         btnTheme = (Button) findViewById(R.id.btn_theme);
         btnAllCats = (Button) findViewById(R.id.btn_all_cats);
-        tabsRow = (LinearLayout) findViewById(R.id.tabs_row);
+        btnSite = (Button) findViewById(R.id.btn_site);
         chipsRow = (LinearLayout) findViewById(R.id.chips_row);
         chipsScroll = (HorizontalScrollView) findViewById(R.id.chips_scroll);
         filterBox = (LinearLayout) findViewById(R.id.filter_box);
@@ -228,6 +236,12 @@ public class SpiderHomeActivity extends Activity {
                 });
             }
         });
+        btnSite.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showSitePopup();
+            }
+        });
         btnRetry.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -242,6 +256,18 @@ public class SpiderHomeActivity extends Activity {
         });
 
         loadHome();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (sitePopup != null) {
+            try {
+                sitePopup.dismiss();
+            } catch (Throwable ignored) {
+            }
+            sitePopup = null;
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -261,6 +287,8 @@ public class SpiderHomeActivity extends Activity {
         btnTheme.setBackground(SpiderTheme.btnNormal(this, theme));
         btnAllCats.setBackground(SpiderTheme.btnNormal(this, theme));
         btnAllCats.setTextColor(theme.text);
+        btnSite.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnSite.setTextColor(theme.text);
         tvSection.setTextColor(theme.text);
         tvSearchTitle.setTextColor(theme.text);
         btnBackToCat.setBackground(SpiderTheme.btnNormal(this, theme));
@@ -273,7 +301,7 @@ public class SpiderHomeActivity extends Activity {
         int navH = navBarHeight();
         grid.setPadding(dp(14), dp(6), dp(14), dp(12) + navH);
         moreBar.setPadding(0, dp(6), 0, dp(12) + navH);
-        renderTabs();
+        updateSiteButton();
         renderChips();
         renderChipsSelected();
         if (adapter != null) adapter.setTheme(theme);
@@ -320,6 +348,9 @@ public class SpiderHomeActivity extends Activity {
             @Override
             public void run() {
                 try {
+                    // 先应用保存的线路（文件/链接线路读配置、换 SiteApi；失败就留旧线路）。
+                    // 内置线路什么都不做，沿用 App 启动时建好的那份。
+                    final boolean lineOk = SpiderLine.applyLine(SpiderHomeActivity.this);
                     api = SpiderHelper.getApi(SpiderHomeActivity.this);
                     if (api == null) {
                         postHomeError(seq, "SiteApi 拿不到", "");
@@ -327,10 +358,15 @@ public class SpiderHomeActivity extends Activity {
                     }
                     sites = api.getConfig().getSites();
                     if (sites == null || sites.isEmpty()) {
-                        postHomeError(seq, "站点列表为空，请检查 spider-config.json", "");
+                        postHomeError(seq, "站点列表为空，请检查线路配置", "");
                         return;
                     }
-                    if (currentSite == null) currentSite = sites.get(0);
+                    // 换了线路后，旧站点可能不在新配置里，要回到新线路的第一个站。
+                    if (currentSite == null
+                            || api.getConfig().getSite(currentSite.getKey()) == null) {
+                        currentSite = sites.get(0);
+                        currentTid = null;
+                    }
                     String json = api.homeContent(currentSite.getKey());
                     final String err = api.getLastError();
                     final List<SpiderHelper.Category> list = SpiderHelper.parseClasses(json);
@@ -344,6 +380,10 @@ public class SpiderHomeActivity extends Activity {
                                 return;
                             }
                             showLoading(false);
+                            if (!lineOk) {
+                                Toast.makeText(SpiderHomeActivity.this,
+                                        "线路加载失败，已用内置线路", Toast.LENGTH_LONG).show();
+                            }
                             if (list.isEmpty()) {
                                 showError("首页没有栏目" + (err.length() > 0 ? "\n" + err : ""), new Runnable() {
                                     @Override
@@ -355,7 +395,7 @@ public class SpiderHomeActivity extends Activity {
                             }
                             cats = list;
                             filtersByTid = f;
-                            renderTabs();
+                            updateSiteButton();
                             renderChips();
                             if (currentTid == null) {
                                 loadCategory(cats.get(0).typeId, cats.get(0).typeName, true);
@@ -388,28 +428,78 @@ public class SpiderHomeActivity extends Activity {
         });
     }
 
-    /** 站点横滑条：单行，点一个切一个站。 */
-    private void renderTabs() {
-        tabsRow.removeAllViews();
-        if (sites == null) return;
-        for (final Site s : sites) {
-            final TextView tab = makeChip(s.getName());
-            boolean on = currentSite != null && s.getKey().equals(currentSite.getKey());
-            setChipOn(tab, on);
-            tab.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (currentSite != null && s.getKey().equals(currentSite.getKey())) return;
-                    currentSite = s;
-                    currentTid = null;
-                    extend.clear();
-                    exitSearchModeUi();
-                    renderTabs();
-                    loadHome();
-                }
-            });
-            tabsRow.addView(tab);
+    /** 站点下拉菜单按钮：当前站点名 + ▼。 */
+    private void updateSiteButton() {
+        btnSite.setText((currentSite == null ? "选择源" : currentSite.getName()) + " ▼");
+    }
+
+    /** 点站点按钮弹出的下拉菜单：当前线路的全部站点，点一个切一个站。 */
+    private void showSitePopup() {
+        if (sites == null || sites.isEmpty()) {
+            Toast.makeText(this, "还没有站点", Toast.LENGTH_SHORT).show();
+            return;
         }
+        if (sitePopup != null && sitePopup.isShowing()) {
+            sitePopup.dismiss();
+            return;
+        }
+        ListView list = new ListView(this);
+        list.setBackground(SpiderTheme.card(this, theme, 12));
+        list.setDividerHeight(0);
+        list.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return sites.size();
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return sites.get(position);
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv;
+                if (convertView == null) {
+                    tv = new TextView(SpiderHomeActivity.this);
+                    tv.setTextSize(14);
+                    tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+                } else {
+                    tv = (TextView) convertView;
+                }
+                Site s = sites.get(position);
+                boolean on = currentSite != null && s.getKey().equals(currentSite.getKey());
+                tv.setText(s.getName() + (on ? "  ✓" : ""));
+                tv.setTextColor(on ? theme.accent : theme.text);
+                return tv;
+            }
+        });
+        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                if (sitePopup != null) sitePopup.dismiss();
+                Site s = sites.get(position);
+                if (currentSite != null && s.getKey().equals(currentSite.getKey())) return;
+                currentSite = s;
+                currentTid = null;
+                extend.clear();
+                exitSearchModeUi();
+                updateSiteButton();
+                loadHome();
+            }
+        });
+        int w = Math.max(btnSite.getWidth(), dp(180));
+        int h = Math.min(sites.size() * dp(48), dp(320));
+        sitePopup = new PopupWindow(list, w, h, true);
+        sitePopup.setBackgroundDrawable(new ColorDrawable(0x00000000));
+        sitePopup.setOutsideTouchable(true);
+        sitePopup.showAsDropDown(btnSite);
+        SpiderLog.log("native home site popup show count=" + sites.size());
     }
 
     /** 分类横滑条：单行，只占一行，左右拉动（不要换行堆积）。 */

@@ -54,6 +54,17 @@ public class SpiderHelper {
         return sharedApi;
     }
 
+    /**
+     * 换线路时用：把当前共用的 SiteApi 换成一份新的。
+     * 新 SiteApi 自带全新的 spider 缓存，旧站点的 spider 实例跟着旧 SiteApi 一起丢掉，
+     * 不会再用旧配置的数据。首页/详情/播放页都走 getApi() 拿，所以换完立刻生效。
+     */
+    public static synchronized void setApi(SiteApi api) {
+        sharedApi = api;
+        SpiderLog.log("native setApi: " + (api == null ? "null"
+                : ("sites=" + (api.getConfig() == null ? "?" : api.getConfig().getSites().size()))));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // 数据 bean（字段名和 spider 返回的 JSON key 一一对应）
     // ---------------------------------------------------------------------------------------------

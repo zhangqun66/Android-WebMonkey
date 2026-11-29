@@ -1,0 +1,192 @@
+package com.github.warren_bank.webmonkey.spider;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Environment;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * SpiderLine：第 6 期 fix2“选线路”。
+ *
+ * TVBox 点播进站前先选线路，这里照搬：点菜单「影视」先弹选线路窗口，
+ * 再进首页。三种线路：
+ *   builtin —— assets/spider-config.json（内置线路，央视等）；
+ *   file    —— 手机上 /storage/emulated/0/lz/ 或 /storage/emulated/0/Download/
+ *              里的 *.json 文件（要“所有文件访问”权限才读得到，没有就只剩内置项）；
+ *   url     —— 用户输入的 http(s) 配置链接，现下载现用。
+ *
+ * 上次选的线路记在 SharedPreferences "spider_ui" 的 "line" 里，
+ * 值是 builtin / file:<绝对路径> / url:<链接>；下次进影视还弹窗口确认/切换。
+ *
+ * 换线路的生效方式：SpiderHomeActivity 的后台线程里先调 applyLine()，
+ * 读到新配置就 new 一个 SiteApi 交给 SpiderHelper.setApi()——新 SiteApi
+ * 自带全新的 spider 缓存，旧站点的 spider 实例跟着旧 SiteApi 一起丢掉。
+ * 加载失败就返回 false，调用方留在旧线路（一般是内置线路）继续用。
+ */
+public class SpiderLine {
+
+    public static final String KIND_BUILTIN = "builtin";
+    public static final String KIND_FILE = "file";
+    public static final String KIND_URL = "url";
+
+    private static final String PREF_KEY_LINE = "line";
+    private static final String DEFAULT_LINE = KIND_BUILTIN;
+
+    /** 演示源的 ext 指向的路径（spider-demo/demo.py、demo.js 要用户先拷过去）。 */
+    public static final String DEMO_PY_PATH = "/storage/emulated/0/lz/py/demo.py";
+    public static final String DEMO_JS_PATH = "/storage/emulated/0/lz/js/demo.js";
+
+    /** 一条线路：kind + 显示名 + 取值（文件路径或链接，内置线路为空）。 */
+    public static class Line {
+        public final String kind;
+        public final String name;
+        public final String value;
+
+        public Line(String kind, String name, String value) {
+            this.kind = kind == null ? KIND_BUILTIN : kind;
+            this.name = name == null ? "" : name;
+            this.value = value == null ? "" : value;
+        }
+
+        /** 存在 prefs 里的写法：builtin / file:<路径> / url:<链接>。 */
+        public String toPref() {
+            if (KIND_FILE.equals(kind)) return KIND_FILE + ":" + value;
+            if (KIND_URL.equals(kind)) return KIND_URL + ":" + value;
+            return KIND_BUILTIN;
+        }
+
+        public static Line fromPref(String pref) {
+            if (pref == null || pref.length() == 0) return builtin();
+            if (pref.startsWith(KIND_FILE + ":")) {
+                String path = pref.substring((KIND_FILE + ":").length());
+                File f = new File(path);
+                return new Line(KIND_FILE, f.getName(), path);
+            }
+            if (pref.startsWith(KIND_URL + ":")) {
+                String url = pref.substring((KIND_URL + ":").length());
+                return new Line(KIND_URL, url, url);
+            }
+            return builtin();
+        }
+
+        public static Line builtin() {
+            return new Line(KIND_BUILTIN, "内置线路", "");
+        }
+
+        public boolean isBuiltin() {
+            return KIND_BUILTIN.equals(kind);
+        }
+    }
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(SpiderTheme.PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** 上次选的线路（默认内置）。 */
+    public static Line getSavedLine(Context ctx) {
+        return Line.fromPref(prefs(ctx).getString(PREF_KEY_LINE, DEFAULT_LINE));
+    }
+
+    public static void saveLine(Context ctx, Line line) {
+        if (line == null) line = Line.builtin();
+        prefs(ctx).edit().putString(PREF_KEY_LINE, line.toPref()).apply();
+        SpiderLog.log("native line saved: " + line.toPref());
+    }
+
+    /**
+     * 扫本地线路文件：/storage/emulated/0/lz/ 和 /storage/emulated/0/Download/
+     * 里的 *.json。没有“所有文件访问”权限时 File.listFiles() 直接返回 null，
+     * 调用方只会看到内置项，不报错。
+     */
+    public static List<Line> scanLocalLines() {
+        List<Line> out = new ArrayList<Line>();
+        String[] dirs = new String[] {
+                "/storage/emulated/0/lz/",
+                "/storage/emulated/0/Download/" };
+        for (int i = 0; i < dirs.length; i++) {
+            try {
+                File dir = new File(dirs[i]);
+                File[] files = dir.listFiles();
+                if (files == null) continue;
+                for (int j = 0; j < files.length; j++) {
+                    File f = files[j];
+                    if (!f.isFile()) continue;
+                    String name = f.getName();
+                    if (!name.toLowerCase().endsWith(".json")) continue;
+                    out.add(new Line(KIND_FILE, name, f.getAbsolutePath()));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Collections.sort(out, new Comparator<Line>() {
+            @Override
+            public int compare(Line a, Line b) {
+                return a.name.compareToIgnoreCase(b.name);
+            }
+        });
+        return out;
+    }
+
+    /** 有没有“所有文件访问”权限（API 30+ 才有这个概念，低版本直接算有）。 */
+    public static boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < 30) return true;
+        try {
+            return Environment.isExternalStorageManager();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 按线路读配置：内置走 assets，文件走路径，链接走下载。 */
+    public static SpiderConfig loadConfig(Context ctx, Line line) throws Exception {
+        if (line == null || line.isBuiltin()) {
+            return SpiderConfig.load(ctx, "spider-config.json");
+        }
+        if (KIND_FILE.equals(line.kind)) {
+            return SpiderConfig.loadFromFile(line.value);
+        }
+        if (KIND_URL.equals(line.kind)) {
+            return SpiderConfig.loadFromUrl(line.value);
+        }
+        return SpiderConfig.load(ctx, "spider-config.json");
+    }
+
+    /**
+     * 把保存的线路应用到当前共用的 SiteApi（首页后台线程里调）。
+     * 内置线路：什么都不做，沿用 App 启动时建好的那份。
+     * 文件/链接线路：读到配置就 new 一个 SiteApi 交给 SpiderHelper.setApi()。
+     * 读失败返回 false，调用方留在旧线路继续用，不要清掉已有 api。
+     *
+     * 线路配置里没写 spider（jar 路径）时，沿用内置配置的 jar 路径，
+     * 免得一条只含 sites 的线路把 jar 弄丢。
+     */
+    public static boolean applyLine(Context ctx) {
+        Line line = getSavedLine(ctx);
+        if (line.isBuiltin()) return true;
+        try {
+            SpiderConfig config = loadConfig(ctx, line);
+            if (config.getSpiderJar() == null || config.getSpiderJar().length() == 0) {
+                try {
+                    SpiderConfig builtin = SpiderConfig.load(ctx, "spider-config.json");
+                    config.setSpiderJar(builtin.getSpiderJar());
+                    SpiderLog.log("native line: config has no spider field, use builtin jar="
+                            + builtin.getSpiderJar());
+                } catch (Throwable ignored) {
+                }
+            }
+            SpiderHelper.setApi(new SiteApi(ctx, config));
+            SpiderLog.log("native line applied: " + line.toPref()
+                    + " sites=" + config.getSites().size());
+            return true;
+        } catch (Throwable e) {
+            SpiderLog.log("native line apply failed: " + line.toPref() + " err=" + e);
+            return false;
+        }
+    }
+}

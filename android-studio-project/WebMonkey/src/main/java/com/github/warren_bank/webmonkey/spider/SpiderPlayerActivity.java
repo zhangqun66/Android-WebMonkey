@@ -141,6 +141,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                 Toast.makeText(SpiderPlayerActivity.this,
                         "后台播放交接失败，已留在前台继续播", Toast.LENGTH_LONG).show();
                 cleanupBgServiceOnly();
+                resumeLocalAfterFailedHandover();
                 return;
             }
             if (bgService != null && bgService.isPrepared()) {
@@ -163,11 +164,33 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                 Toast.makeText(SpiderPlayerActivity.this,
                         "后台播放交接超时，已留在前台继续播", Toast.LENGTH_LONG).show();
                 cleanupBgServiceOnly();
+                resumeLocalAfterFailedHandover();
                 return;
             }
             handler.postDelayed(this, 300);
         }
     };
+
+    /** 交接失败/超时后兜底：本地播放器还活着（prepared 且没在播）就接着播一次；
+     * 本地也已经 error 掉了（prepared==false）就别碰它，报错框和外部播放器按钮
+     * 已经在 onError 里处理了。 */
+    private void resumeLocalAfterFailedHandover() {
+        if (prepared && player != null) {
+            try {
+                if (!player.isPlaying()) {
+                    player.start();
+                    btnPlay.setText("暂停");
+                    handler.removeCallbacks(progressUpdater);
+                    handler.post(progressUpdater);
+                    SpiderLog.log("native player local resume after failed handover");
+                }
+            } catch (Throwable e) {
+                SpiderLog.log("native player local resume fail: " + e);
+            }
+        } else {
+            SpiderLog.log("native player local not resumable after failed handover prepared=" + prepared);
+        }
+    }
 
     /** 只拆 Service、不动本地播放器（交接失败/超时时用）。 */
     private void cleanupBgServiceOnly() {

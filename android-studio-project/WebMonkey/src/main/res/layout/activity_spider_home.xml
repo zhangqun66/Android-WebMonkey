@@ -81,21 +81,27 @@
                 android:paddingRight="0dp" />
         </LinearLayout>
 
-        <!-- 站点：单行横滑 -->
-        <HorizontalScrollView
+        <!-- 站点：下拉菜单（当前站点名 + ▼，点开列出当前线路的全部站点） -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:scrollbars="none"
+            android:orientation="horizontal"
             android:paddingLeft="14dp"
             android:paddingRight="14dp"
             android:paddingBottom="8dp">
 
-            <LinearLayout
-                android:id="@+id/tabs_row"
+            <Button
+                android:id="@+id/btn_site"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
+                android:layout_height="36dp"
+                android:background="@drawable/bg_spider_btn"
+                android:text="选择源 ▼"
+                android:textColor="#dfe3ee"
+                android:textSize="14sp"
+                android:minWidth="0dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp" />
+        </LinearLayout>
 
         <!-- 栏目小标题 -->
         <TextView
@@ -137,16 +143,16 @@
 
             <Button
                 android:id="@+id/btn_all_cats"
-                android:layout_width="wrap_content"
+                android:layout_width="40dp"
                 android:layout_height="32dp"
                 android:layout_marginLeft="8dp"
                 android:background="@drawable/bg_spider_btn"
-                android:text="☰ 全部分类"
+                android:text="☰"
                 android:textColor="#dfe3ee"
-                android:textSize="13sp"
+                android:textSize="15sp"
                 android:minWidth="0dp"
-                android:paddingLeft="12dp"
-                android:paddingRight="12dp" />
+                android:paddingLeft="0dp"
+                android:paddingRight="0dp" />
         </LinearLayout>
 
         <!-- 筛选组（有才显示，每组一行：名字 + 横滑选项） -->

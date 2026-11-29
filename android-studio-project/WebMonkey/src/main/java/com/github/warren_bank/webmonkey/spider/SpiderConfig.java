@@ -5,7 +5,11 @@ import android.content.Context;
 import com.google.gson.Gson;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,8 +34,52 @@ public class SpiderConfig {
         int n;
         while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
         is.close();
-        String json = new String(out.toByteArray(), "UTF-8");
+        return parse(new String(out.toByteArray(), "UTF-8"));
+    }
+
+    /** 从手机上的文件读配置（选线路时用，例如 /storage/emulated/0/lz/xxx.json）。 */
+    public static SpiderConfig loadFromFile(String path) throws Exception {
+        if (path == null || path.length() == 0) throw new IllegalArgumentException("path is empty");
+        File f = new File(path);
+        if (!f.isFile()) throw new IllegalArgumentException("config file not found: " + path);
+        FileInputStream is = new FileInputStream(f);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
+        is.close();
+        return parse(new String(out.toByteArray(), "UTF-8"));
+    }
+
+    /** 从 http(s) 链接下载配置（选线路时用；必须在后台线程调，超时 10 秒）。 */
+    public static SpiderConfig loadFromUrl(String urlText) throws Exception {
+        if (urlText == null || urlText.length() == 0) throw new IllegalArgumentException("url is empty");
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlText);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) throw new IllegalStateException("http " + code + " " + urlText);
+            InputStream is = conn.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
+            is.close();
+            return parse(new String(out.toByteArray(), "UTF-8"));
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** JSON 文本 → SpiderConfig（三种加载入口共用）。 */
+    public static SpiderConfig parse(String json) throws Exception {
         SpiderConfig config = new Gson().fromJson(json, SpiderConfig.class);
+        if (config == null) throw new IllegalStateException("empty config");
         if (config.sites == null) config.sites = new ArrayList<Site>();
         return config;
     }
@@ -39,6 +87,11 @@ public class SpiderConfig {
     /** jar 本地路径，例如 /storage/emulated/0/lz/sojar.jar */
     public String getSpiderJar() {
         return spider;
+    }
+
+    /** 换线路时用：线路配置里没写 spider 就沿用内置配置的 jar 路径。 */
+    public void setSpiderJar(String jar) {
+        spider = jar;
     }
 
     public List<Site> getSites() {

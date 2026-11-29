@@ -114,14 +114,31 @@ public class SpiderPlaybackService extends Service {
                 public void onPrepared(MediaPlayer mp) {
                     prepared = true;
                     failed = false;
+                    // 第 6 期 fix2：先 start 再决定要不要 seek——央视这条 HLS 表现得像
+                    // 直播/不可 seek 的流，准备好后立刻 seek 会报 -38（非法操作），
+                    // 交接直接失败。先播起来，再看时长：只有拿到正时长、且断点在
+                    // 时长里面时才 seek；否则跳过 seek，从直播沿接着播。
+                    String seek = "skipped";
+                    int dur = 0;
                     try {
-                        if (pos > 0) mp.seekTo(pos);
-                        if (speed != 1.0f) applySpeedLocked();
                         mp.start();
                     } catch (Throwable ignored) {
                     }
+                    try {
+                        dur = mp.getDuration();
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        if (pos > 0 && dur > 0 && pos < dur) {
+                            mp.seekTo(pos);
+                            seek = "done";
+                        }
+                        if (speed != 1.0f) applySpeedLocked();
+                    } catch (Throwable ignored) {
+                    }
                     updateNotification();
-                    SpiderLog.log("native bgplayer prepared url=" + playUrl);
+                    SpiderLog.log("native bgplayer prepared dur=" + dur + " seek=" + seek
+                            + " url=" + playUrl);
                 }
             });
             player.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
@@ -133,7 +150,13 @@ public class SpiderPlaybackService extends Service {
             player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override
                 public boolean onError(MediaPlayer mp, int what, int extra) {
-                    SpiderLog.log("native bgplayer error what=" + what + " extra=" + extra);
+                    int dur = 0;
+                    try {
+                        dur = mp.getDuration();
+                    } catch (Throwable ignored) {
+                    }
+                    SpiderLog.log("native bgplayer error what=" + what + " extra=" + extra
+                            + " dur=" + dur);
                     prepared = false;
                     failed = true;
                     updateNotification();

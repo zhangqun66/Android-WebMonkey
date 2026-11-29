@@ -4,6 +4,11 @@ import com.github.warren_bank.webmonkey.file_input.CaptureImageFileHelper;
 import com.github.warren_bank.webmonkey.file_input.InputFileHelper;
 import com.github.warren_bank.webmonkey.settings.SettingsActivity;
 import com.github.warren_bank.webmonkey.spider.SpiderHomeActivity;
+import com.github.warren_bank.webmonkey.spider.SpiderLine;
+import com.github.warren_bank.webmonkey.spider.SpiderSheet;
+import com.github.warren_bank.webmonkey.spider.SpiderTheme;
+
+import java.util.List;
 import com.github.warren_bank.webmonkey.settings.WebViewSettingsMgr;
 import com.github.warren_bank.webmonkey.util.BackupRestoreHelper;
 import com.github.warren_bank.webmonkey.util.SaveFileHelper;
@@ -78,9 +83,31 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
       startActivity(in);
       return true;
     } else if (item.getItemId() == R.id.menu_spider) {
-      // 第 5 期起进原生首页（SpiderHomeActivity），WebView 版 SpiderActivity 留着备用
-      Intent in = new Intent(BrowserActivity_Base.this, SpiderHomeActivity.class);
-      startActivity(in);
+      // 第 6 期 fix2：先选线路再进影视（像 TVBox 点播那样）；
+      // 扫描本地线路文件要读外部存储，放后台线程，扫完回主线程弹窗口。
+      final BrowserActivity_Base activity = BrowserActivity_Base.this;
+      new Thread(new Runnable() {
+        @Override
+        public void run() {
+          final List<SpiderLine.Line> lines = SpiderLine.scanLocalLines();
+          final SpiderLine.Line current = SpiderLine.getSavedLine(activity);
+          activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+              SpiderTheme theme = SpiderTheme.load(activity);
+              SpiderSheet.showLineSheet(activity, theme, lines, current,
+                      new SpiderSheet.LineSheetListener() {
+                        @Override
+                        public void onLineSelected(SpiderLine.Line line) {
+                          SpiderLine.saveLine(activity, line);
+                          Intent in = new Intent(activity, SpiderHomeActivity.class);
+                          startActivity(in);
+                        }
+                      });
+            }
+          });
+        }
+      }).start();
       return true;
     } else if (item.getItemId() == R.id.menu_database_backup) {
       BackupRestoreHelper.chooseBackupFile(BrowserActivity_Base.this, getDbFilename());
