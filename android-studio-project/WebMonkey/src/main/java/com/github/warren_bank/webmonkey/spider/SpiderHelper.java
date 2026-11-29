@@ -83,6 +83,9 @@ public class SpiderHelper {
         public String vod_content = "";
         public String vod_play_from = "";
         public String vod_play_url = "";
+        /** 第 6 期 fix7：TVBox 里 vod_tag="folder" 表示这条不是视频，是文件夹，
+         * 点它要再调一次 categoryContent（tid=vod_id），而不是进详情页。 */
+        public String vod_tag = "";
     }
 
     /** 一个播放源（vod_play_from 里的一段）+ 它下面的剧集。 */
@@ -139,6 +142,7 @@ public class SpiderHelper {
         v.vod_content = o.optString("vod_content", "");
         v.vod_play_from = o.optString("vod_play_from", "");
         v.vod_play_url = o.optString("vod_play_url", "");
+        v.vod_tag = o.optString("vod_tag", "");
         return v;
     }
 

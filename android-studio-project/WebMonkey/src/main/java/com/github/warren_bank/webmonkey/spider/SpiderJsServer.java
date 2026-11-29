@@ -2,12 +2,14 @@ package com.github.warren_bank.webmonkey.spider;
 
 import android.content.Context;
 
+import com.github.catvod.crawler.JarLoader;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * SpiderJsServer：第 6 期 fix6，宿主侧单独拉起 jar 的 JsServer（8083 端口）。
+ * SpiderJsServer：第 6 期 fix6 建、fix7 改，宿主侧单独拉起 jar 的 JsServer（8083 端口）。
  *
  * 背景（2026-11-29 23:04 日志）：
  * JS聚合（csp_PY，ext 是 js）homeContent 能出 class=29，但每个
@@ -17,14 +19,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 跑在 8083 端口的本地 HTTP 服务里，csp_PY 再调这个服务拿数据。
  * 我们一直没起 JsServer，所以聚合类 JS 源首页能过、分类全空。
  *
- * 修法（不用重编 jar）：宿主在 App 启动时反射调一次
+ * 修法（不用重编 jar）：反射调一次
  *     com.github.catvod.spider.Init$JsServer.start(Context)
  * 它自己起 "JsServer-boot" 后台线程绑 8083，绑定失败会自己重试 30 次。
  * 只起 JsServer 一个，绝不调 jar 的 Init.init——那个会连 PyServer、
  * JarApiServer、SjblApiServer、生命周期回调、MusicUiManager 一起拉起来，
  * 不在这一轮的范围里。
  *
- * Context 空安全（读 jar 源码核对过，见下）：
+ * fix7 的改动（fix6 为什么失败，2026-11-30 06:38 日志）：
+ * fix6 在 App.onCreate 里用 Class.forName 起 JsServer，结果两行都失败：
+ *     native jsserver jar Init.app failed ClassNotFoundException: com.github.catvod.spider.Init
+ *     native jsserver failed ClassNotFoundException: com.github.catvod.spider.Init$JsServer
+ * 两个原因：(1) App.onCreate 时 jar 还没加载（SpiderRuntime.init 在后台线程
+ * 稍后才加载）；(2) Class.forName 用的是宿主 classloader，它永远看不到
+ * DexClassLoader 里的 jar 类。所以改成在 SiteApi.getSpider 里、jarLoader.load()
+ * 成功之后立刻调这里，类改走 jar 自己的 DexClassLoader
+ * （JarLoader.loadJarClass）加载。App.onCreate 里的调用已删掉。
+ *
+ * Context 空安全（读 jar 源码核对过）：
  * 1. JsServer.start(Context) 里 context 只用来取 SharedPreferences，
  *    而且有 "context != null" 的守卫。
  * 2. JsServer.getOrCreateSpider 里调的是 s.init(Init.context(), fullPath)，
@@ -45,17 +57,28 @@ public class SpiderJsServer {
 
     private static final AtomicBoolean attempted = new AtomicBoolean(false);
 
-    /** 在主线程调一次（App.onCreate，SpiderPython.start 之后）；重复调是空操作。 */
-    public static void start(Context context) {
+    /**
+     * 在 SiteApi.getSpider 里、jarLoader.load() 成功之后调一次；
+     * 每个进程只起一次，重复调是空操作。
+     * 注意：JsServer 服务的是 /lz/js 里的脚本，跟当前加载的是哪个 jar 无关，
+     * 所以一次就够了；但如果中途换了 jar，服务里缓存的还是第一个 jar 的
+     * JsExternalSpider，不会跟着换（已知限制）。
+     */
+    public static void start(SiteApi api) {
         if (!attempted.compareAndSet(false, true)) return;
-        if (context == null) {
+        if (api == null) {
+            SpiderLog.log("native jsserver failed api is null");
+            return;
+        }
+        Context appContext = api.getAppContext();
+        if (appContext == null) {
             SpiderLog.log("native jsserver failed context is null");
             return;
         }
-        Context appContext = context.getApplicationContext();
-        setJarInitApp(appContext);
+        JarLoader jarLoader = api.getJarLoader();
+        setJarInitApp(jarLoader, appContext);
         try {
-            Class<?> jsServerClass = Class.forName("com.github.catvod.spider.Init$JsServer");
+            Class<?> jsServerClass = jarLoader.loadJarClass("com.github.catvod.spider.Init$JsServer");
             Method startMethod = jsServerClass.getMethod("start", Context.class);
             startMethod.invoke(null, appContext);
             SpiderLog.log("native jsserver started");
@@ -65,9 +88,9 @@ public class SpiderJsServer {
     }
 
     /** 把 jar 的 Init 单例的 app 字段设成宿主 Application，让 Init.context() 不再是 null。 */
-    private static void setJarInitApp(Context appContext) {
+    private static void setJarInitApp(JarLoader jarLoader, Context appContext) {
         try {
-            Class<?> initClass = Class.forName("com.github.catvod.spider.Init");
+            Class<?> initClass = jarLoader.loadJarClass("com.github.catvod.spider.Init");
             Object instance = initClass.getMethod("get").invoke(null);
             Field appField = initClass.getDeclaredField("app");
             appField.setAccessible(true);

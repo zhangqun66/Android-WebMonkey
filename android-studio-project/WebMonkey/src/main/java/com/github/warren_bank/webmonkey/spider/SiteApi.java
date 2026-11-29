@@ -45,6 +45,11 @@ public class SiteApi {
         return config;
     }
 
+    /** 第 6 期 fix7：JsServer.start 要一个 Context，用 SiteApi 建时存的那份。 */
+    public Context getAppContext() {
+        return appContext;
+    }
+
     public JarLoader getJarLoader() {
         return jarLoader;
     }
@@ -83,6 +88,12 @@ public class SiteApi {
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + config.getSpiderJar());
         jarLoader.load(config.getSpiderJar());
+        // 第 6 期 fix7：jar 刚加载好，立刻用它自己的 DexClassLoader 拉起 JsServer（8083）。
+        // 不能在 App.onCreate 做——那时 jar 还没加载，宿主 Class.forName 也永远看不到 jar 里的类
+        // （fix6 日志：ClassNotFoundException: com.github.catvod.spider.Init$JsServer）。
+        // 每个进程只起一次（SpiderJsServer 里的 AtomicBoolean 守卫）；JS聚合源的
+        // categoryContent 走 8083 拿数据，没起它分类全是空。
+        SpiderJsServer.start(this);
         spider = jarLoader.getSpider(site.getKey(), api, ext);
         spiders.put(site.getKey(), spider);
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loaded api=" + site.getApi());

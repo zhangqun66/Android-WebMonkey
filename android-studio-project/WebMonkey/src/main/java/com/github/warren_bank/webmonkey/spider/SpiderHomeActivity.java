@@ -72,6 +72,15 @@ public class SpiderHomeActivity extends Activity {
     private boolean loadingMore = false;
     private Map<String, String> extend = new HashMap<String, String>();
 
+    /** 第 6 期 fix7：文件夹返回栈，每项是 {tid, name}。
+     * 点 vod_tag="folder" 的条目时把当前 (currentTid, currentTidName) 压栈，
+     * 再进文件夹；按返回键弹栈回到上一级。嵌套文件夹任意层都行。 */
+    private final List<String[]> folderStack = new ArrayList<String[]>();
+
+    /** 第 6 期 fix7：loadCategory 在途请求的去重键（tid|pg|extendJson|reset），
+     * 相同的请求还在跑时直接跳过，见 loadCategory。只在主线程读写。 */
+    private String inFlightKey = null;
+
     private boolean searchMode = false;
     private String searchKey = "";
 
@@ -165,7 +174,13 @@ public class SpiderHomeActivity extends Activity {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 SpiderHelper.Vod v = videos.get(position);
-                openDetail(v);
+                // 第 6 期 fix7：TVBox 里 vod_tag="folder" 的条目是文件夹，
+                // 点它要再调一次 categoryContent（tid=vod_id），不是进详情页。
+                if ("folder".equals(v.vod_tag)) {
+                    openFolder(v);
+                } else {
+                    openDetail(v);
+                }
             }
         });
         // 第 6 期 fix1：滑到底自动加载下一页，不再点“加载更多”按钮。
@@ -231,6 +246,8 @@ public class SpiderHomeActivity extends Activity {
                         new SpiderSheet.CategoryListener() {
                     @Override
                     public void onCategorySelected(SpiderHelper.Category c) {
+                        // 第 6 期 fix7：从抽屉选分类也是回到顶级列表，文件夹栈清掉。
+                        folderStack.clear();
                         loadCategory(c.typeId, c.typeName, true);
                     }
                 });
@@ -340,6 +357,8 @@ public class SpiderHomeActivity extends Activity {
     // ---------------------------------------------------------------------------------------------
 
     private void loadHome() {
+        // 第 6 期 fix7：重新加载首页就是回到顶级，文件夹栈清掉。
+        folderStack.clear();
         final int seq = ++homeSeq;
         SpiderLog.log("native home loadHome start seq=" + seq);
         showLoading(true);
@@ -513,6 +532,8 @@ public class SpiderHomeActivity extends Activity {
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    // 第 6 期 fix7：从顶栏分类进来是回到顶级列表，文件夹栈清掉。
+                    folderStack.clear();
                     loadCategory(c.typeId, c.typeName, true);
                 }
             });
@@ -545,6 +566,19 @@ public class SpiderHomeActivity extends Activity {
     // ---------------------------------------------------------------------------------------------
 
     private void loadCategory(final String tid, final String name, final boolean reset) {
+        // 第 6 期 fix7：在途去重。证据（06:40:57–06:41:12 日志）：14 次完全相同的
+        // loadCategory(tid=AVYYguoji5, pg=1, reset=false)，每条都新开线程在 py
+        // 实例的单把锁上排队，后面发的 detailContent 等满 90 秒锁超时才返回空。
+        // 相同的 (tid, pg, extendJson, reset) 还在跑时直接跳过；不同 tid 照旧走 seq 顶替。
+        // 注意去重判断要在 reset 的清列表/清筛选之前做，不然跳过的那次已经把列表清了。
+        final int pgForKey = reset ? 1 : page;
+        final String extJsonForKey = reset ? "{}" : SpiderHelper.extendToJson(extend);
+        final String reqKey = tid + "|" + pgForKey + "|" + extJsonForKey + "|" + reset;
+        if (reqKey.equals(inFlightKey)) {
+            SpiderLog.log("native home loadCategory dup skip tid=" + tid + " pg=" + pgForKey);
+            return;
+        }
+        inFlightKey = reqKey;
         if (reset) {
             currentTid = tid;
             currentTidName = name;
@@ -576,6 +610,9 @@ public class SpiderHomeActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            // 第 6 期 fix7：请求跑完就清在途键——过期那条也要清（网络调用
+                            // 已经跑完了），不然下一次相同的请求会被一直挡住。
+                            clearInFlightKey(reqKey);
                             if (seq != catSeq) {
                                 SpiderLog.log("native home category stale seq=" + seq + ", skip");
                                 return;
@@ -613,6 +650,7 @@ public class SpiderHomeActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            clearInFlightKey(reqKey);
                             if (seq != catSeq) return;
                             showLoading(false);
                             showError("加载失败：" + e.getMessage(), new Runnable() {
@@ -627,6 +665,12 @@ public class SpiderHomeActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** 第 6 期 fix7：在途去重键只清自己的那份——后来的请求可能已经换了新键，
+     * 过期结果的回调不能把新请求的键也清掉（不然去重就失效了）。 */
+    private void clearInFlightKey(String key) {
+        if (key != null && key.equals(inFlightKey)) inFlightKey = null;
     }
 
     private void renderChipsSelected() {
@@ -867,8 +911,33 @@ public class SpiderHomeActivity extends Activity {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // 跳转详情 + 小工具
+    // 文件夹导航（第 6 期 fix7）+ 跳转详情 + 小工具
     // ---------------------------------------------------------------------------------------------
+
+    /** 点 vod_tag="folder" 的条目：把当前分类压栈，用它的 vod_id 再调一次分类列表。
+     * 搜索结果里点文件夹也走同一条路：先退出搜索模式（恢复栏目条/筛选区），
+     * 再进文件夹，这样进文件夹后的分页、筛选都按分类列表走。 */
+    private void openFolder(SpiderHelper.Vod v) {
+        folderStack.add(new String[]{currentTid, currentTidName});
+        if (searchMode) exitSearchModeUi();
+        SpiderLog.log("native home folder open tid=" + v.vod_id + " name=" + v.vod_name);
+        loadCategory(v.vod_id, v.vod_name, true);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (!folderStack.isEmpty()) {
+            String[] parent = folderStack.remove(folderStack.size() - 1);
+            SpiderLog.log("native home folder back tid=" + parent[0]);
+            if (parent[0] == null) {
+                loadHome();
+            } else {
+                loadCategory(parent[0], parent[1], true);
+            }
+            return;
+        }
+        super.onBackPressed();
+    }
 
     private void openDetail(SpiderHelper.Vod v) {
         SpiderLog.log("native home openDetail id=" + v.vod_id);

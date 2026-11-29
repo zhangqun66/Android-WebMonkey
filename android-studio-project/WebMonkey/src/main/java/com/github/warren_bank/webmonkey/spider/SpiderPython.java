@@ -2,6 +2,7 @@ package com.github.warren_bank.webmonkey.spider;
 
 import android.content.Context;
 
+import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
@@ -58,12 +59,20 @@ public class SpiderPython {
     }
 
     /**
-     * 第 6 期 fix6：sys.path 兜底。
+     * 第 6 期 fix6 建、fix7 修：sys.path 兜底。
      * jar 里 PyExternalSpider 的加载器（LOADER_SOURCE）只把脚本自己所在的
      * 目录插到 sys.path 最前面，所以 /lz/py/sy/ 里的脚本 import 它同目录的
      * 兄弟模块能找到，但 import /lz/py/ 下的公共模块就找不到。
      * 这里把 /lz/py 和 /lz/py/sy 也插到最前面，盖住这层。
-     * 走 jar 同款的 builtins.exec 写法，不新引 Chaquopy 之外的东西；
+     *
+     * fix7 修的是 fix6 的调用方式：之前是
+     *     builtins.callAttr("exec", code)
+     * exec 只给一个参数时，它用当前 Python 帧的 globals，而从 Java 调过来
+     * 根本没有帧，直接报
+     *     PyException: SystemError: frame does not exist
+     * （2026-11-30 06:38 日志）。照 jar 的原样改：先拿 builtins.dict()
+     * 建一个 globals 字典，再 exec(code, dict)——PyExternalSpider.loadModule
+     * 里就是这么调的（pyCall(sBuiltins, "exec", LOADER_SOURCE, globals)）。
      * 失败只记一行日志，不影响已经启动的 Python。
      */
     private static void addSysPaths() {
@@ -72,7 +81,9 @@ public class SpiderPython {
                     + "for _d in ('/storage/emulated/0/lz/py', '/storage/emulated/0/lz/py/sy'):\n"
                     + "    if _d not in sys.path:\n"
                     + "        sys.path.insert(0, _d)\n";
-            Python.getInstance().getModule("builtins").callAttr("exec", code);
+            PyObject builtins = Python.getInstance().getModule("builtins");
+            PyObject globals = builtins.callAttr("dict");
+            builtins.callAttr("exec", code, globals);
             SpiderLog.log("native python sys.path added /lz/py /lz/py/sy");
         } catch (Throwable e) {
             SpiderLog.log("native python sys.path failed " + e);

@@ -104,6 +104,18 @@ public class JarLoader {
     }
 
     /**
+     * 第 6 期 fix7：通过 jar 自己的 DexClassLoader 加载类。
+     * 宿主的 Class.forName 只能看到宿主 classloader 的类，永远看不到
+     * DexClassLoader 里的 jar 类——fix6 的 JsServer 就是这么失败的
+     * （App.onCreate 时 jar 还没加载，就算加载了也看不到）。
+     * 必须先调过 load()，否则抛 IllegalStateException。
+     */
+    public synchronized Class<?> loadJarClass(String name) throws Exception {
+        if (loader == null) throw new IllegalStateException("jar not loaded, call load() first");
+        return loader.loadClass(name);
+    }
+
+    /**
      * 调试用：显式拉起 jar 自带的 Init.init（会启动它自己的本地服务）。
      * 默认不要调，见类注释。
      */
