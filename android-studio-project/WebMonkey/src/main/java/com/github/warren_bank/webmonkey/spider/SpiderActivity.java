@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -32,8 +33,19 @@ public class SpiderActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
+        SpiderLog.init(this);
+        SpiderLog.log("SpiderActivity onCreate");
+
+        // 状态栏：宿主浏览器是全屏主题，默认会让内容顶到状态栏下面去；
+        // 这里把全屏/透过状态栏的旗子都清掉，内容从状态栏下面开始排。
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
 
         FrameLayout root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
         root.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -62,6 +74,11 @@ public class SpiderActivity extends Activity {
         webView.addJavascriptInterface(new SpiderBridge(this), "SpiderBridge");
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                SpiderLog.log("SpiderActivity page loaded: " + url);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 // 资产页内部导航不拦截；万一有外链，交给系统处理。

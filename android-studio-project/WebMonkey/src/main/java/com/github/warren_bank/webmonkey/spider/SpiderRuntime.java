@@ -42,7 +42,7 @@ public class SpiderRuntime {
     private static final String TAG = SpiderRuntime.class.getSimpleName();
 
     private static final AtomicBoolean started = new AtomicBoolean(false);
-    private static SiteApi api;
+    private static volatile SiteApi api;
     private static String lastVerifySource;
     private static String lastVerifyJson;
     private static int lastVerifyClassCount = -1;
@@ -80,13 +80,18 @@ public class SpiderRuntime {
     }
 
     private static void verify(Application app) {
+        SpiderLog.init(app);
+        SpiderLog.log("verify start");
         try {
             SpiderConfig config = SpiderConfig.load(app, "spider-config.json");
             Log.i(TAG, "config loaded: spider=" + config.getSpiderJar() + ", sites=" + config.getSites().size());
+            SpiderLog.log("verify config loaded: spider=" + config.getSpiderJar() + " sites=" + config.getSites().size());
             api = new SiteApi(app, config);
+            SpiderLog.log("verify SiteApi created");
             Site cntv = config.getSite("cntv");
             if (cntv == null) {
                 Log.w(TAG, "[spider-verify] config has no site key=cntv");
+                SpiderLog.log("verify fail: config has no site key=cntv");
                 return;
             }
             if (!tryJar(app, cntv)) {
@@ -94,6 +99,7 @@ public class SpiderRuntime {
             }
         } catch (Throwable e) {
             Log.e(TAG, "spider init failed", e);
+            SpiderLog.log("verify fail: " + e);
         }
         showToast(app);
     }
@@ -125,10 +131,12 @@ public class SpiderRuntime {
                 String raw = json == null ? "null" : (json.length() > 200 ? json.substring(0, 200) + "..." : json);
                 lastVerifyNote = "jar homeContent returned " + n + " classes; raw=" + raw + "; error=" + api.getLastError();
             }
+            SpiderLog.log("verify jar done class=" + n + (lastVerifyNote.isEmpty() ? "" : " note=" + lastVerifyNote));
             Log.i(TAG, "[spider-verify] jar CntvSpider homeContent: class=" + n + " json=" + json);
             return n > 0;
         } catch (Throwable e) {
             lastVerifyNote = "jar load failed: " + e;
+            SpiderLog.log("verify jar fail: " + e);
             Log.e(TAG, "[spider-verify] jar CntvSpider failed: " + e.getMessage());
             return false;
         }

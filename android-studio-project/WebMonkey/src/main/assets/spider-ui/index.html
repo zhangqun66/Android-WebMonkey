@@ -11,7 +11,7 @@
   button { font-family: inherit; }
 
   /* ---------- 顶栏 ---------- */
-  header { position: sticky; top: 0; z-index: 50; background: rgba(13,16,23,.96); backdrop-filter: blur(8px); border-bottom: 1px solid #222839; padding: 10px 14px 0; }
+  header { position: sticky; top: 0; z-index: 50; background: rgba(13,16,23,.96); backdrop-filter: blur(8px); border-bottom: 1px solid #222839; padding: 10px 14px 0; padding-top: max(10px, env(safe-area-inset-top, 0px)); }
   .top-row { display: flex; align-items: center; gap: 10px; }
   .logo { font-size: 21px; font-weight: 800; letter-spacing: 2px; color: #fff; white-space: nowrap; }
   .logo b { color: #e5484d; }
@@ -98,11 +98,16 @@
 (function () {
   var B = window.SpiderBridge;
   var view = document.getElementById('view');
-  // JS 出错直接显示在页面上（之前是静默黑屏，手机上看不到原因）
+  // 记日志：写进 Download/spider-debug.txt，出问题看它就知道卡在哪一步
+  function slog(m) { try { B.log(m); } catch (e) {} }
+  slog('page script start, bridge=' + !!B);
+  // JS 出错直接显示在页面上（之前是静默黑屏，手机上看不到原因），同时记进日志文件
   window.onerror = function (msg, src, line) {
+    slog('window.onerror: ' + String(msg) + ' line=' + line);
     if (view) view.innerHTML = '<div class="error">页面出错：' + String(msg) + '（第 ' + line + ' 行）</div>';
   };
   window.addEventListener('unhandledrejection', function (e) {
+    slog('unhandledrejection: ' + String(e.reason && e.reason.message || e.reason));
     if (view) view.innerHTML = '<div class="error">加载出错：' + String(e.reason && e.reason.message || e.reason) + '</div>';
   });
   var tabsEl = document.getElementById('tabs');
@@ -128,7 +133,7 @@
     return new Promise(function (res) {
       setTimeout(function () {
         var r = '{}';
-        try { r = fn() || '{}'; } catch (e) { r = '{}'; }
+        try { r = fn() || '{}'; } catch (e) { slog('bridge call threw: ' + (e && e.message || e)); r = '{}'; }
         res(jparse(r));
       }, 30);
     });
@@ -168,6 +173,7 @@
     var arr = [];
     try { arr = JSON.parse(B.getSites() || '[]'); } catch (e) { arr = []; }
     state.sites = arr;
+    slog('loadSites sites=' + arr.length);
     if (!arr.length) {
       view.innerHTML = errorHtml('站点列表为空，请检查 spider-config.json');
       return;
@@ -203,9 +209,11 @@
 
   /* ---------------- 首页 / 分类 ---------------- */
   function showHome() {
+    slog('showHome start site=' + (state.site && state.site.key));
     view.innerHTML = loadingHtml('正在加载栏目…');
     callAsync(function () { return B.homeContent(state.site.key); }).then(function (d) {
       var cats = d['class'] || [];
+      slog('showHome homeContent done class=' + cats.length + ' err=' + lastErr());
       state.cats = cats;
       state.filters = d.filters || {};
       if (!cats.length) { view.innerHTML = errorHtml('首页没有栏目'); return; }
@@ -225,6 +233,7 @@
   }
 
   function loadCategory(tid, name, reset) {
+    slog('loadCategory tid=' + tid + ' pg=' + state.page + ' reset=' + !!reset);
     if (reset) { state.tid = tid; state.tidName = name; state.page = 1; state.noMore = false; state.extend = {}; }
     Array.prototype.forEach.call(view.querySelectorAll('.chip'), function (el) {
       el.classList.toggle('on', el.dataset.tid === tid);
@@ -236,6 +245,7 @@
       return B.categoryContent(state.site.key, tid, String(state.page), true, extendJson);
     }).then(function (d) {
       var list = d.list || [];
+      slog('loadCategory done tid=' + tid + ' list=' + list.length + ' err=' + lastErr());
       var filters = (state.filters && state.filters[tid]) || [];
       var h = '';
       // 筛选（有才显示）
@@ -293,9 +303,11 @@
   };
 
   function showDetail(id) {
+    slog('showDetail start id=' + id);
     view.innerHTML = loadingHtml('正在加载详情…');
     callAsync(function () { return B.detailContent(state.site.key, id); }).then(function (d) {
       var v = (d.list && d.list[0]) || (d.vod_name ? d : null);
+      slog('showDetail done hasVod=' + !!v + ' err=' + lastErr());
       if (!v) { view.innerHTML = errorHtml('详情为空'); return; }
       state.detail = v;
       state.srcIdx = 0; state.epIdx = 0;
@@ -383,9 +395,11 @@
 
   /* ---------------- 播放 ---------------- */
   function showPlayer(flag, id, title, epName) {
+    slog('showPlayer start flag=' + flag + ' title=' + title);
     view.innerHTML = loadingHtml('正在取播放地址…');
     callAsync(function () { return B.playerContent(state.site.key, flag, id, '[]'); }).then(function (d) {
       var url = d.url || '';
+      slog('showPlayer done hasUrl=' + !!url + ' parse=' + (d.parse || 0) + ' err=' + lastErr());
       var parse = d.parse || 0;
       var h = '<div class="crumb"><a href="#/home">首页</a> / <b>' + esc(title) + '</b></div>';
       if (!url) { view.innerHTML = h + errorHtml('没有拿到播放地址'); return; }
@@ -412,9 +426,11 @@
 
   /* ---------------- 搜索 ---------------- */
   function showSearch(key) {
+    slog('showSearch start key=' + key);
     view.innerHTML = loadingHtml('正在搜索「' + key + '」…');
     callAsync(function () { return B.searchContent(state.site.key, key, false, '1'); }).then(function (d) {
       var list = d.list || [];
+      slog('showSearch done results=' + list.length + ' err=' + lastErr());
       var h = '<div class="sec-title">搜索「' + esc(key) + '」· ' + list.length + ' 条结果</div>';
       h += gridHtml(list);
       if (!list.length) {
@@ -428,6 +444,7 @@
   /* ---------------- 路由 ---------------- */
   function route() {
     var hash = location.hash || '#/home';
+    slog('route ' + hash);
     var hashParts = hash.split('?');
     var parts = hashParts[0].slice(2).split('/');
     var page = parts[0] || 'home';

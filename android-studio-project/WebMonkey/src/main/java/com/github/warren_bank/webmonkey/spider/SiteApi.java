@@ -62,9 +62,11 @@ public class SiteApi {
             throw new IllegalArgumentException("phase 1 only supports type 3 (jar spider), site " + site.getKey() + " type=" + site.getType());
         }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
+        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + config.getSpiderJar());
         jarLoader.load(config.getSpiderJar());
         spider = jarLoader.getSpider(site.getKey(), site.getApi(), site.getExt() == null ? "" : site.getExt());
         spiders.put(site.getKey(), spider);
+        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loaded api=" + site.getApi());
         Log.i(TAG, "spider loaded: " + site.getKey() + " api=" + site.getApi());
         return spider;
     }
@@ -72,18 +74,22 @@ public class SiteApi {
     /** 调指定站点的 homeContent，返回 JSON 字符串；失败时返回 "{}"，原因记在 lastError 里，不抛异常。 */
     public String homeContent(String siteKey) {
         lastError = "";
+        SpiderLog.log("SiteApi homeContent " + siteKey + " start");
         try {
             Site site = config.getSite(siteKey);
             if (site == null) {
                 lastError = "site not found: " + siteKey;
+                SpiderLog.log("SiteApi homeContent " + siteKey + " fail: " + lastError);
                 return "{}";
             }
             Spider spider = getSpider(site);
             String json = spider.homeContent(true);
+            SpiderLog.log("SiteApi homeContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
             return json == null ? "{}" : json;
         } catch (Throwable e) {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            SpiderLog.log("SiteApi homeContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "homeContent failed: " + siteKey, e);
             return "{}";
         }
@@ -92,10 +98,12 @@ public class SiteApi {
     /** 分类列表：tid 分类 id，pg 页码（从 1 开始），filter 是否带筛选，extendJson 筛选条件 JSON（{"key":"value"}，可为空）。 */
     public String categoryContent(String siteKey, String tid, String pg, boolean filter, String extendJson) {
         lastError = "";
+        SpiderLog.log("SiteApi categoryContent " + siteKey + " tid=" + tid + " pg=" + pg + " start");
         try {
             Site site = config.getSite(siteKey);
             if (site == null) {
                 lastError = "site not found: " + siteKey;
+                SpiderLog.log("SiteApi categoryContent " + siteKey + " fail: " + lastError);
                 return "{}";
             }
             Spider spider = getSpider(site);
@@ -109,10 +117,12 @@ public class SiteApi {
                 }
             }
             String json = spider.categoryContent(tid, pg, filter, extend);
+            SpiderLog.log("SiteApi categoryContent " + siteKey + " tid=" + tid + " pg=" + pg + " ok len=" + (json == null ? -1 : json.length()));
             return json == null ? "{}" : json;
         } catch (Throwable e) {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            SpiderLog.log("SiteApi categoryContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "categoryContent failed: " + siteKey, e);
             return "{}";
         }
@@ -121,20 +131,24 @@ public class SiteApi {
     /** 详情：id 是单个 vod_id（列表页点进来的那条）。 */
     public String detailContent(String siteKey, String id) {
         lastError = "";
+        SpiderLog.log("SiteApi detailContent " + siteKey + " id=" + id + " start");
         try {
             Site site = config.getSite(siteKey);
             if (site == null) {
                 lastError = "site not found: " + siteKey;
+                SpiderLog.log("SiteApi detailContent " + siteKey + " fail: " + lastError);
                 return "{}";
             }
             Spider spider = getSpider(site);
             List<String> ids = new ArrayList<String>();
             ids.add(id);
             String json = spider.detailContent(ids);
+            SpiderLog.log("SiteApi detailContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
             return json == null ? "{}" : json;
         } catch (Throwable e) {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            SpiderLog.log("SiteApi detailContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "detailContent failed: " + siteKey, e);
             return "{}";
         }
@@ -143,10 +157,12 @@ public class SiteApi {
     /** 播放：flag 是 vod_play_from（播放源），id 是 vod_play_url 里 $ 后面的那段，vipFlagsJson 是 JSON 数组字符串（可为空）。 */
     public String playerContent(String siteKey, String flag, String id, String vipFlagsJson) {
         lastError = "";
+        SpiderLog.log("SiteApi playerContent " + siteKey + " flag=" + flag + " start");
         try {
             Site site = config.getSite(siteKey);
             if (site == null) {
                 lastError = "site not found: " + siteKey;
+                SpiderLog.log("SiteApi playerContent " + siteKey + " fail: " + lastError);
                 return "{}";
             }
             Spider spider = getSpider(site);
@@ -156,10 +172,12 @@ public class SiteApi {
                 for (int i = 0; i < arr.length(); i++) vipFlags.add(arr.optString(i, ""));
             }
             String json = spider.playerContent(flag, id, vipFlags);
+            SpiderLog.log("SiteApi playerContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
             return json == null ? "{}" : json;
         } catch (Throwable e) {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            SpiderLog.log("SiteApi playerContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "playerContent failed: " + siteKey, e);
             return "{}";
         }
@@ -168,18 +186,22 @@ public class SiteApi {
     /** 搜索：quick 是否快速搜索；pg 为空时默认第 1 页。 */
     public String searchContent(String siteKey, String key, boolean quick, String pg) {
         lastError = "";
+        SpiderLog.log("SiteApi searchContent " + siteKey + " key=" + key + " start");
         try {
             Site site = config.getSite(siteKey);
             if (site == null) {
                 lastError = "site not found: " + siteKey;
+                SpiderLog.log("SiteApi searchContent " + siteKey + " fail: " + lastError);
                 return "{}";
             }
             Spider spider = getSpider(site);
             String json = spider.searchContent(key, quick, (pg == null || pg.length() == 0) ? "1" : pg);
+            SpiderLog.log("SiteApi searchContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
             return json == null ? "{}" : json;
         } catch (Throwable e) {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
+            SpiderLog.log("SiteApi searchContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "searchContent failed: " + siteKey, e);
             return "{}";
         }
