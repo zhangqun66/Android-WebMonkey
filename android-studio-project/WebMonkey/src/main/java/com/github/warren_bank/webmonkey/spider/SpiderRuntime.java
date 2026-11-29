@@ -2,10 +2,12 @@ package com.github.warren_bank.webmonkey.spider;
 
 import android.app.Application;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -45,6 +47,7 @@ public class SpiderRuntime {
     private static String lastVerifyJson;
     private static int lastVerifyClassCount = -1;
     private static String lastVerifyNote = "";
+    private static boolean settingsOpened = false;
 
     public static void init(final Application app) {
         if (!started.compareAndSet(false, true)) return;
@@ -86,7 +89,7 @@ public class SpiderRuntime {
                 Log.w(TAG, "[spider-verify] config has no site key=cntv");
                 return;
             }
-            if (!tryJar(cntv)) {
+            if (!tryJar(app, cntv)) {
                 tryBuiltin(app);
             }
         } catch (Exception e) {
@@ -96,7 +99,7 @@ public class SpiderRuntime {
     }
 
     /** 走 jar 里的真 CntvSpider。成功且 class 非空返回 true，否则返回 false 让调用方走兜底。 */
-    private static boolean tryJar(Site cntv) {
+    private static boolean tryJar(Application app, Site cntv) {
         String jarPath = api.getConfig().getSpiderJar();
         File jar = new File(jarPath);
         if (!jar.isFile()) {
@@ -107,6 +110,7 @@ public class SpiderRuntime {
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
             lastVerifyNote = "jar exists but no all-files access permission";
             Log.w(TAG, "[spider-verify] jar exists but no all-files access: 请到 设置 → 应用 → WebMonkey → 授予“所有文件访问权限”，再重启 App；这次先用内置测试站");
+            openAllFilesAccessSettings(app);
             return false;
         }
         try {
@@ -115,7 +119,12 @@ public class SpiderRuntime {
             lastVerifySource = "jar:CntvSpider";
             lastVerifyJson = json;
             lastVerifyClassCount = n;
-            lastVerifyNote = "";
+            if (n > 0) {
+                lastVerifyNote = "";
+            } else {
+                String raw = json == null ? "null" : (json.length() > 200 ? json.substring(0, 200) + "..." : json);
+                lastVerifyNote = "jar homeContent returned " + n + " classes; raw=" + raw + "; error=" + api.getLastError();
+            }
             Log.i(TAG, "[spider-verify] jar CntvSpider homeContent: class=" + n + " json=" + json);
             return n > 0;
         } catch (Exception e) {
@@ -138,6 +147,31 @@ public class SpiderRuntime {
             Log.i(TAG, "[spider-verify] builtin TestSpider homeContent: class=" + n + " json=" + json);
         } catch (Exception e) {
             Log.e(TAG, "[spider-verify] builtin TestSpider failed", e);
+        }
+    }
+
+    /**
+     * 没开“所有文件访问权限”时，直接帮用户打开系统的授权页（MANAGE_EXTERNAL_STORAGE
+     * 是特殊权限，不会出现在 App 的普通权限列表里，所以设置里会显示“未请求任何权限”，
+     * 只能从“特殊应用权限 → 所有文件访问权限”进去，或由 App 自己调起授权页）。
+     * 每个进程只弹一次。
+     */
+    private static void openAllFilesAccessSettings(Application app) {
+        if (settingsOpened) return;
+        settingsOpened = true;
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + app.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            app.startActivity(intent);
+            Log.i(TAG, "[spider-verify] opened all-files-access settings");
+        } catch (Exception e) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                app.startActivity(intent);
+            } catch (Exception ignored) {
+            }
         }
     }
 

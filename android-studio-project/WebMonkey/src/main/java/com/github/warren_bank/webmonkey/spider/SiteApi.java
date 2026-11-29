@@ -26,6 +26,7 @@ public class SiteApi {
     private final SpiderConfig config;
     private final JarLoader jarLoader;
     private final Map<String, Spider> spiders = new HashMap<String, Spider>();
+    private String lastError = "";
 
     public SiteApi(Context context, SpiderConfig config) {
         this.appContext = context.getApplicationContext();
@@ -41,6 +42,11 @@ public class SiteApi {
         return jarLoader;
     }
 
+    /** 最近一次 homeContent 失败的原因（空表示上次没出错）；失败时 SiteApi 只返回 "{}"，原因靠这个字段带出来。 */
+    public String getLastError() {
+        return lastError;
+    }
+
     public synchronized Spider getSpider(Site site) throws Exception {
         if (site == null) throw new IllegalArgumentException("site is null");
         Spider spider = spiders.get(site.getKey());
@@ -54,15 +60,21 @@ public class SiteApi {
         return spider;
     }
 
-    /** 调指定站点的 homeContent，返回 JSON 字符串；失败时返回 "{}"，不抛异常。 */
+    /** 调指定站点的 homeContent，返回 JSON 字符串；失败时返回 "{}"，原因记在 lastError 里，不抛异常。 */
     public String homeContent(String siteKey) {
+        lastError = "";
         try {
             Site site = config.getSite(siteKey);
-            if (site == null) return "{}";
+            if (site == null) {
+                lastError = "site not found: " + siteKey;
+                return "{}";
+            }
             Spider spider = getSpider(site);
             String json = spider.homeContent(true);
             return json == null ? "{}" : json;
         } catch (Exception e) {
+            lastError = String.valueOf(e);
+            if (e.getCause() != null) lastError += " caused by " + e.getCause();
             Log.e(TAG, "homeContent failed: " + siteKey, e);
             return "{}";
         }
