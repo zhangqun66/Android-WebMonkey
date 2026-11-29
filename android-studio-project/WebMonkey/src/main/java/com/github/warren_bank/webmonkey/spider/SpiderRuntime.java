@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileWriter;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -92,12 +93,33 @@ public class SpiderRuntime {
         } else {
             text = "[spider-verify] 验证失败，见 logcat";
         }
+        writeResultFile(app, text);
         Runtime.run(new Runnable() {
             @Override
             public void run() {
                 Toast.makeText(app.getApplicationContext(), text, Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    /**
+     * 把验证结果写进 App 专属目录的文件，文件管理器打开就能看，不用靠 logcat 也不用盯着 Toast：
+     * /storage/emulated/0/Android/data/com.github.warren_bank.webmonkey/files/spider-verify.txt
+     * （App 专属目录，写文件不需要额外权限。）
+     */
+    private static void writeResultFile(Application app, String text) {
+        try {
+            File dir = app.getExternalFilesDir(null);
+            if (dir == null) return;
+            File f = new File(dir, "spider-verify.txt");
+            FileWriter w = new FileWriter(f, false);
+            w.write(text + "\n");
+            if (lastVerifyJson != null) w.write(lastVerifyJson + "\n");
+            w.close();
+            Log.i(TAG, "[spider-verify] result written to " + f.getAbsolutePath());
+        } catch (Exception e) {
+            Log.w(TAG, "[spider-verify] write result file failed: " + e.getMessage());
+        }
     }
 
     /** 走 jar 里的真 CntvSpider。成功且 class 非空返回 true，否则返回 false 让调用方走兜底。 */
