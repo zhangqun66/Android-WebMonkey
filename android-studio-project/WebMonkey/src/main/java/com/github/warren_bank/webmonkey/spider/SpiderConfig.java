@@ -27,6 +27,9 @@ public class SpiderConfig {
     private String spider;
     private List<Site> sites;
 
+    /** 配置文件所在的目录（loadFromFile 时记下，供 fix4 的 api 路径解析用；Gson 不碰它）。 */
+    private transient File baseDir;
+
     public static SpiderConfig load(Context context, String assetName) throws Exception {
         InputStream is = context.getAssets().open(assetName);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -49,6 +52,9 @@ public class SpiderConfig {
         while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
         is.close();
         SpiderConfig config = parse(new String(out.toByteArray(), "UTF-8"));
+        // 第 6 期 fix4：记下配置文件所在目录，站点 api 里的相对文件路径
+        // （例如 ../py/sy/文件.py）也要按这个目录解析（见 resolveApiPath）。
+        config.baseDir = f.getParentFile();
         // 第 6 期 fix3：相对 jar 路径按配置文件所在目录解析（TVBox 的规矩）。
         config.resolveSpiderAgainst(f.getParentFile());
         return config;
@@ -75,6 +81,28 @@ public class SpiderConfig {
         }
         SpiderLog.log("native line: spider resolved " + spider + " -> " + resolved);
         spider = resolved;
+    }
+
+    /**
+     * 第 6 期 fix4：站点 api 里的相对文件路径按配置文件所在目录解析
+     * （TVBox 的规矩，和 fix3 的 spider 解析一样）：
+     * 线路文件在 /storage/emulated/0/lz/aa.json，api 写 "../py/sy/文件.py"，
+     * 解析成 /storage/emulated/0/py/sy/文件.py；写 "./py/demo.py" 或裸文件名
+     * "demo.py"，解析成 /storage/emulated/0/lz/py/demo.py。
+     * 绝对路径（以 / 开头）和 http(s) 链接不动。
+     * 注意：URL 线路没有本地目录，相对路径按 /storage/emulated/0/lz/ 解析
+     * （TVBox 线路文件一般就放在 /lz/；不猜别的目录）。
+     */
+    public String resolveApiPath(String path) {
+        if (path == null || path.length() == 0) return path;
+        if (path.startsWith("/") || path.startsWith("http://") || path.startsWith("https://")) return path;
+        File dir = baseDir != null ? baseDir : new File("/storage/emulated/0/lz/");
+        try {
+            // getCanonicalPath 会把 "./" 和 "../" 消掉，日志里就是干净的绝对路径。
+            return new File(dir, path).getCanonicalPath();
+        } catch (Throwable ignored) {
+            return new File(dir, path).getAbsolutePath();
+        }
     }
 
     /** 从 http(s) 链接下载配置（选线路时用；必须在后台线程调，超时 10 秒）。 */

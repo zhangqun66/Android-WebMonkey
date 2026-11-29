@@ -61,10 +61,29 @@ public class SiteApi {
         if (site.getType() != 3) {
             throw new IllegalArgumentException("phase 1 only supports type 3 (jar spider), site " + site.getKey() + " type=" + site.getType());
         }
+        // 第 6 期 fix4：api 是文件路径时（csp_../py/sy/文件.py、csp_xxx.js），
+        // 它不是类名，不能直接拼成 com.github.catvod.spider.<路径> 去加载
+        // （之前就是这么报 ClassNotFoundException 的）。按后缀走外部蜘蛛：
+        // .py → jar 里的 PyExternalSpider，.js → JsExternalSpider，
+        // ext 传按配置文件所在目录解析后的绝对路径（和 fix3 的 spider 解析同一规矩）。
+        // jar 里没有这两个类时，ClassNotFoundException 会原样报出来（带类名），不吞掉。
+        String api = site.getApi();
+        String ext = site.getExt() == null ? "" : site.getExt();
+        String name = api != null && api.startsWith("csp_") ? api.substring(4) : api;
+        if (name != null) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (lower.endsWith(".py") || lower.endsWith(".js")) {
+                String resolved = config.resolveApiPath(name);
+                String cls = lower.endsWith(".py") ? "PyExternalSpider" : "JsExternalSpider";
+                SpiderLog.log("native line: py/js api resolved " + name + " -> " + resolved);
+                api = "csp_" + cls;
+                ext = resolved;
+            }
+        }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + config.getSpiderJar());
         jarLoader.load(config.getSpiderJar());
-        spider = jarLoader.getSpider(site.getKey(), site.getApi(), site.getExt() == null ? "" : site.getExt());
+        spider = jarLoader.getSpider(site.getKey(), api, ext);
         spiders.put(site.getKey(), spider);
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loaded api=" + site.getApi());
         Log.i(TAG, "spider loaded: " + site.getKey() + " api=" + site.getApi());

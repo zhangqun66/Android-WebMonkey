@@ -1,0 +1,57 @@
+package com.github.warren_bank.webmonkey.spider;
+
+import android.content.Context;
+
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * SpiderPython：第 6 期 fix4，Python 运行时预启动。
+ *
+ * 背景（2026-11-29 21:54 日志铁证）：
+ * jar 里的 PyExternalSpider.ensureRuntime 先调 Python.isStarted()，
+ * 没启动才走它自己的启动流程，而启动流程里有一行
+ *     Class.forName("com.chaquo.python.PythonPlatform")
+ * 这个类在 Chaquopy 17.2.0 里根本不存在——它被改成了嵌套类
+ * com.chaquo.python.Python$Platform，Python.start(Platform) 要的就是它，
+ * AndroidPlatform 继承的就是 Python.Platform。
+ * 所以 PY 源 init 直接报：
+ *     初始化失败: ClassNotFoundException: com.chaquo.python.PythonPlatform
+ *
+ * 修法（不用重编 jar）：宿主在 App 启动时就把 Python 先启动起来。
+ * jar 的 ensureRuntime 开头就是 isStarted() 检查，已启动就直接跳过
+ * 那段坏掉的反射——老 jar 不用动，PY 源就能跑。
+ *
+ * 必须在主线程调（App.onCreate），且必须在 SpiderRuntime.init 之前调：
+ * 顺序是 App.onCreate → SpiderPython.start(this) → SpiderRuntime.init(this)，
+ * 这样第一个 PyExternalSpider.init 跑起来的时候 Python 已经就绪了。
+ *
+ * 启动失败也不抛异常、不让 App 崩：只记一行日志，PY 源到时还是报它
+ * 原来的错，至少别的地方（央视、JS 演示）不受影响。
+ * Chaquopy 的类由第 2 期加的 Gradle 插件提供，不用加新依赖。
+ */
+public class SpiderPython {
+
+    private static final AtomicBoolean attempted = new AtomicBoolean(false);
+
+    /** 在主线程调一次；重复调是空操作。 */
+    public static void start(Context context) {
+        if (!attempted.compareAndSet(false, true)) return;
+        try {
+            if (Python.isStarted()) {
+                SpiderLog.log("native python prestart already");
+                return;
+            }
+            if (context == null) {
+                SpiderLog.log("native python prestart failed context is null");
+                return;
+            }
+            Python.start(new AndroidPlatform(context.getApplicationContext()));
+            SpiderLog.log("native python prestart started");
+        } catch (Throwable e) {
+            SpiderLog.log("native python prestart failed " + e);
+        }
+    }
+}
