@@ -17,6 +17,10 @@ project.ext {
     // 代价：再放弃 Android 7.x（API 24/25）的设备。
     minSdkVersion       = 26
     targetSdkVersion    = 35
-    compileSdkVersion   = 35
-    buildToolsVersion   = '35.0.0'
+    // 第 7 期 fix1：compileSdk 35 → 37、buildTools 35.0.0 → 37.0.0。
+    // libmpv 1.4.0 的 aar-metadata 要求 minCompileSdk=37（1.1.0–1.4.0 全是 37，
+    // 降版本没用）；AGP 9.1.1 是官方文档里支持 API 37 的最低版本。
+    // targetSdk 保持 35 不动（只升编译版本，不改运行时行为），minSdk 保持 26。
+    compileSdkVersion   = 37
+    buildToolsVersion   = '37.0.0'
 }

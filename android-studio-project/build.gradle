@@ -5,13 +5,17 @@ buildscript {
     jcenter()
   }
   dependencies {
-    classpath 'com.android.tools.build:gradle:8.7.2'    // https://mvnrepository.com/artifact/com.android.tools.build/gradle?repo=google
+    // 第 7 期 fix1：AGP 8.7.2 → 9.1.1。libmpv 1.4.0 要求 compileSdk 37，
+    // 官方文档（developer.android.com 的 AGP 兼容表）写明：API 37 最低要 AGP 9.1.1
+    // （8.13 最高只到 36.1，9.0 最高只到 36.1）；9.1.1 要 Gradle 9.3.1、JDK 17，
+    // 都在现有范围里（workflow 是 temurin 17，Chaquopy 17.2 支持 AGP 7.3–9.5）。
+    classpath 'com.android.tools.build:gradle:9.1.1'    // https://mvnrepository.com/artifact/com.android.tools.build/gradle?repo=google
                                                         // https://developer.android.com/build/releases/gradle-plugin#updating-gradle
                                                         // https://developer.android.com/build/releases/gradle-plugin#api-level-support
     // 第 2 期：Chaquopy（Python）插件，17.2.0。
     // 来源：FongMi/TV gradle/libs.versions.toml（chaquo-python = com.chaquo.python 17.2.0）
     // 与 Chaquopy 官方文档 https://chaquo.com/chaquopy/doc/current/android.html 一致：
-    // 17.2.0 支持 AGP 7.3–9.5（本项目 8.7.2 在范围内），从 mavenCentral() 解析，不需要额外仓库。
+    // 17.2.0 支持 AGP 7.3–9.5（本项目 9.1.1 在范围内），从 mavenCentral() 解析，不需要额外仓库。
     classpath "com.chaquo.python:gradle:17.2.0"
   }
 }
