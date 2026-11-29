@@ -97,6 +97,18 @@ android {
     disable 'MissingTranslation'
     abortOnError true
   }
+
+  // 第 7 期（mpv）：libmpv AAR 自带 libc++_shared.so，Chaquopy 的运行时
+  // 也带同名库；两个 .so 都打进 APK 时 Gradle 会报重复文件。先对
+  // arm64-v8a / armeabi-v7a 两档声明 pickFirst（取第一个），这是预防性
+  // 处理——如果构建时仍报重复文件错误，以 Actions 日志为准再调。
+  // （AGP 8 的新名字是 packaging，packagingOptions 已废弃。）
+  packaging {
+    jniLibs {
+      pickFirsts += 'lib/arm64-v8a/libc++_shared.so'
+      pickFirsts += 'lib/armeabi-v7a/libc++_shared.so'
+    }
+  }
 }
 
 dependencies {
@@ -117,6 +129,13 @@ dependencies {
   // 也不要用 0.21.1（bizhangjie 那个年代的版本）：它的 wrapper-java 里没有 MapCreator，
   // 而 jar 是按 2025 年后的新版（带 MapCreator，2025-01-21 加入）编的。
   implementation 'wang.harlon.quickjs:wrapper-android:3.2.3'
+
+  // 第 7 期（mpv）：libmpv 预编译 AAR（Maven Central，
+  // io.github.midasvo:libmpv:1.4.0，mpv 0.42.0 + FFmpeg 9.1）。
+  // MediaPlayer 播不了 DASH/FLV/VP9-AV1，mpv 全能播；API 是 Kotlin
+  // dev.jdtech.mpv.MPVLib（@JvmStatic create，Java 直调），不依赖
+  // AndroidX，不用加 Kotlin 插件。
+  implementation 'io.github.midasvo:libmpv:1.4.0'
 }
 
 // 第 2 期：Chaquopy（Python）配置。Python 版本钉在 3.10（Chaquopy 17.2 的默认版本，

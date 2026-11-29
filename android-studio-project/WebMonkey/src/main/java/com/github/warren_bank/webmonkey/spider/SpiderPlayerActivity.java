@@ -121,6 +121,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private Button btnEps;
     private Button btnNext;
     private Button btnStopBg;
+    private Button btnWeb;
+    private Button btnMpv;
     private Button btnExt;
     private Button btnBack;
 
@@ -352,6 +354,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         btnNext = (Button) findViewById(R.id.btn_next);
         btnStopBg = (Button) findViewById(R.id.btn_stop_bg);
         btnExt = (Button) findViewById(R.id.btn_ext);
+        btnWeb = (Button) findViewById(R.id.btn_web);
+        btnMpv = (Button) findViewById(R.id.btn_mpv);
         btnBack = (Button) findViewById(R.id.btn_back);
 
         applyTheme();
@@ -441,6 +445,25 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                 openExternal(playUrl);
             }
         });
+        // 第 6 期 fix10：网页播放退路。Go 中继吐 MP4 很慢又不支持断点续传
+        // （Accept-Ranges: none），MediaPlayer 播着播着就没数据卡住了；
+        // Chrome 内核的 WebView 缓冲大得多，同一个 localhost 链接播得动，
+        // 而且 localhost 链接不需要自定义 header（Phase 3 那个“<video> 带不
+        // 上 header”的限制在这里不成立）。点它就用当前 playUrl 另开一页播。
+        btnWeb.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openWebPlayer(playUrl);
+            }
+        });
+        // 第 7 期：MPV 播放。MediaPlayer 播不了 DASH/FLV/VP9-AV1，mpv 全能播；
+        // 点它就用当前 playUrl 另开 MPV 页播（最小验证版，只有播放/暂停）。
+        btnMpv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openMpvPlayer(playUrl);
+            }
+        });
         btnExtBig.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -487,6 +510,10 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         btnStopBg.setTextColor(theme.accentText);
         btnExt.setBackground(SpiderTheme.btnPrimary(this, theme));
         btnExt.setTextColor(theme.accentText);
+        btnWeb.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnWeb.setTextColor(theme.accentText);
+        btnMpv.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnMpv.setTextColor(theme.accentText);
         btnBack.setBackground(SpiderTheme.btnNormal(this, theme));
         btnBack.setTextColor(theme.text);
         btnExtBig.setBackground(SpiderTheme.btnPrimary(this, theme));
@@ -807,6 +834,36 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         int sh = Math.round(videoH * scale);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(sw, sh, Gravity.CENTER);
         surfaceView.setLayoutParams(lp);
+    }
+
+    /** 第 6 期 fix10：网页播放退路，用 WebView 另开一页播当前 playUrl。 */
+    private void openWebPlayer(String url) {
+        if (url == null || url.length() == 0) {
+            Toast.makeText(this, "没有可播放的链接", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Intent intent = new Intent(this, SpiderWebPlayerActivity.class);
+            intent.putExtra("playUrl", url);
+            startActivity(intent);
+        } catch (Throwable e) {
+            Toast.makeText(this, "打不开网页播放：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 第 7 期：MPV 播放，用 libmpv 另开一页播当前 playUrl。 */
+    private void openMpvPlayer(String url) {
+        if (url == null || url.length() == 0) {
+            Toast.makeText(this, "没有可播放的链接", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Intent intent = new Intent(this, SpiderMpvPlayerActivity.class);
+            intent.putExtra("playUrl", url);
+            startActivity(intent);
+        } catch (Throwable e) {
+            Toast.makeText(this, "打不开 MPV 播放：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openExternal(String url) {

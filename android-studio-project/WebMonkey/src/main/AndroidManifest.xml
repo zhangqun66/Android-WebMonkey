@@ -93,6 +93,20 @@
       android:supportsPictureInPicture="true"
       android:exported="false" />
 
+    <!-- 第 6 期 fix10：网页播放退路（WebView 播同一个链接，MediaPlayer 卡住时用） -->
+    <activity
+      android:name=".spider.SpiderWebPlayerActivity"
+      android:label="影视"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <!-- 第 7 期：mpv 播放页（libmpv 最小验证版，播 DASH/FLV/VP9-AV1 用） -->
+    <activity
+      android:name=".spider.SpiderMpvPlayerActivity"
+      android:label="影视"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
     <!-- 第 6 期：后台播放服务（前台 Service，mediaPlayback 类型，不导出） -->
     <service
       android:name=".spider.SpiderPlaybackService"

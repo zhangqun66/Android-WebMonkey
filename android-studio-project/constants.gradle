@@ -12,7 +12,10 @@ project.ext {
     // 如果以后不想升 minSdk，唯一的路是换旧版 Chaquopy（15.0 要求 minSdk 21，
     // 但它只支持 AGP 到 8.5，和本项目 8.7.2 不匹配；12.0 要求 minSdk 16，
     // 只支持 Python 3.8 和 AGP 到 7.2，同样不匹配）。所以 24 是唯一可行的选择。
-    minSdkVersion       = 24
+    // 第 7 期（mpv）：minSdk 24 → 26。libmpv AAR
+    // （io.github.midasvo:libmpv:1.4.0）要求 minSdk 26。
+    // 代价：再放弃 Android 7.x（API 24/25）的设备。
+    minSdkVersion       = 26
     targetSdkVersion    = 35
     compileSdkVersion   = 35
     buildToolsVersion   = '35.0.0'

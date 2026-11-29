@@ -27,11 +27,17 @@ jobs:
         run: chmod +x gradlew
         working-directory: android-studio-project
 
+      # 第 7 期（mpv + 只出无广告包）：构建只打全语言 + 带广告拦截的
+      # 一个变体（withAllLanguageTranslationsWithAdBlock），产物里就
+      # 只有一个 APK，不用挑。assembleDebug 会把 4 个变体全打出来，
+      # 这里不要。选全语言是因为用户用中文，english 变体会丢掉中文
+      # 界面字符串；选 withAdBlock 是带广告拦截的那个（noAdBlock 是
+      # 不带拦截、网页里有广告的那个，别弄反）。
       - name: Build debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleWithAllLanguageTranslationsWithAdBlockDebug --no-daemon
         working-directory: android-studio-project
 
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: android-studio-project/WebMonkey/build/outputs/apk/**/debug/*.apk
+          path: android-studio-project/WebMonkey/build/outputs/apk/withAllLanguageTranslationsWithAdBlock/debug/*.apk

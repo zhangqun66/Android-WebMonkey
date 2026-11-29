@@ -246,10 +246,32 @@
             android:layout_marginTop="12dp">
 
             <Button
+                android:id="@+id/btn_web"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/bg_spider_btn_primary"
+                android:text="网页播放"
+                android:textColor="#ffffff"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btn_mpv"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginLeft="10dp"
+                android:background="@drawable/bg_spider_btn_primary"
+                android:text="MPV 播放"
+                android:textColor="#ffffff"
+                android:textSize="14sp" />
+
+            <Button
                 android:id="@+id/btn_ext"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:layout_marginLeft="10dp"
                 android:background="@drawable/bg_spider_btn_primary"
                 android:text="外部播放器打开"
                 android:textColor="#ffffff"
