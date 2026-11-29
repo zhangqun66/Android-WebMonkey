@@ -53,9 +53,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *    ensureQuickJsLoaded 根本不用 context 参数（只做类加载）；
  *    readCached 开头就是 "if (context != null)"，null 时直接走本地文件
  *    （/lz/js/lib/http.js、/lz/js/http.js……）。
- * 3. 尽管如此，这里还是先反射把 jar 的 Init 单例里那个类型是 Application
- *    或 Context 的字段（fix8 改成枚举全部字段、按名字 app > context > 第一个
- *    匹配的挑，不再写死 "app"——新版 jar 里这个字段可能改名了）设成宿主
+ * 3. 尽管如此，这里还是先反射把 jar 的 Init 单例里那个类型**精确等于**
+ *    android.app.Application 的字段（fix9：只认 == Application.class，
+ *    不再认 Activity 或泛 Context——Activity 也是 Context 的子类，fix8
+ *    的“Application 或 Context”在混淆过的 jar 上先挑中了声明在前的 Activity
+ *    字段，往里塞 Application 直接报 IllegalArgumentException）设成宿主
  *    的 Application 再起 JsServer——因为 jar 里还有别的路不防 null：
  *    Init.readAsset 里 "Init.context().getAssets().open(path)"、
  *    SoLoader.load(Init.context())、Init.context().getFilesDir()，
@@ -101,12 +103,21 @@ public class SpiderJsServer {
      * 手机上实际的 sojar.jar 是比 ~/workspace/sojar_review/ 源码更新的构建，
      * 它的 Init 类里没有 "app" 这个字段（2026-11-30 07:00 日志每次启动都报
      * NoSuchFieldException）。改成枚举 Init 的全部字段，先打一行日志列出字段名
-     * 和类型，再挑一个类型是 Application 或 Context 的字段设成宿主 Application：
-     * 优先名字含 app，其次含 context，其次第一个匹配的。挑不到就只记一行日志，
+     * 和类型，再挑一个类型是 Application 的字段设成宿主 Application：
+     * 优先名字含 app，否则第一个匹配的。挑不到就只记一行日志，
      * 不再打 NoSuchFieldException 堆栈。JsServer.start 本身不受影响——就算这里
      * 一个字段都没设上，JsExternalSpider.doInit(null, path) 也是空安全的，
      * 服务照样起；只是 Init.context() 仍为 null，jar 里不防 null 的路
      * （Init.readAsset、SoLoader.load）还是会撞上 null。
+     *
+     * 第 6 期 fix9：fix8 的“类型是 Application 或 Context”在混淆过的 jar 上
+     * 挑错了——07:53 日志里 Init 的字段是
+     * [$_6cbT45Xo36Ts3WC:ExecutorService, UqYxUoTIm7Y8fIkHdf2Q:Handler,
+     * k3UYInYKWw_U8Dq_V2i:Activity, n7TcMmxK4yibAm:Application,
+     * pnjK4pf13e:AtomicBoolean]，Activity 本身就是 Context 的子类，声明顺序
+     * 在前的 Activity 字段先被挑中，往里塞 Application 报了
+     * IllegalArgumentException。改成只认类型**精确等于** Application.class
+     * 的字段，正确的目标只有 n7TcMmxK4yibAm。
      */
     private static void setJarInitApp(JarLoader jarLoader, Context appContext) {
         try {
@@ -137,21 +148,19 @@ public class SpiderJsServer {
         }
     }
 
-    /** 在 Init 的字段里挑一个能接宿主 Application 的：类型是 Application 或
-     * Context 的字段，优先名字含 app，其次含 context，其次第一个匹配的。 */
+    /** 在 Init 的字段里挑一个能接宿主 Application 的：第 6 期 fix9 只认类型
+     * 精确等于 android.app.Application 的字段（Activity 也是 Context 的子类，
+     * 绝不能再按 isAssignableFrom 放进来），有多个时优先名字含 app，否则取
+     * 第一个。 */
     private static Field pickInitAppField(Field[] fields) {
         Field firstMatch = null;
-        Field firstContextName = null;
         for (int i = 0; i < fields.length; i++) {
             Field f = fields[i];
-            Class<?> t = f.getType();
-            if (!Application.class.isAssignableFrom(t) && !Context.class.isAssignableFrom(t)) continue;
+            if (f.getType() != Application.class) continue;
             if (firstMatch == null) firstMatch = f;
             String name = f.getName().toLowerCase(java.util.Locale.US);
             if (name.contains("app")) return f;
-            if (name.contains("context") && firstContextName == null) firstContextName = f;
         }
-        if (firstContextName != null) return firstContextName;
         return firstMatch;
     }
 }
