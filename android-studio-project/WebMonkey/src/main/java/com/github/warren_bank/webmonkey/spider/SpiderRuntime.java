@@ -5,9 +5,12 @@ import android.os.Build;
 import android.os.Environment;
 import android.util.Log;
 
+import com.github.catvod.Runtime;
 import com.github.catvod.crawler.Spider;
 
 import org.json.JSONObject;
+
+import android.widget.Toast;
 
 import java.io.File;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -79,6 +82,22 @@ public class SpiderRuntime {
         } catch (Exception e) {
             Log.e(TAG, "spider init failed", e);
         }
+        showToast(app);
+    }
+
+    private static void showToast(final Application app) {
+        final String text;
+        if (lastVerifyClassCount >= 0) {
+            text = "[spider-verify] " + lastVerifySource + " class=" + lastVerifyClassCount;
+        } else {
+            text = "[spider-verify] 验证失败，见 logcat";
+        }
+        Runtime.run(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(app.getApplicationContext(), text, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     /** 走 jar 里的真 CntvSpider。成功且 class 非空返回 true，否则返回 false 让调用方走兜底。 */
