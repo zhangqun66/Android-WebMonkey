@@ -203,6 +203,18 @@
                 android:minWidth="0dp" />
 
             <Button
+                android:id="@+id/btn_eps"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginLeft="8dp"
+                android:background="@drawable/bg_spider_btn"
+                android:text="选集"
+                android:textColor="#dfe3ee"
+                android:textSize="13sp"
+                android:minWidth="0dp" />
+
+            <Button
                 android:id="@+id/btn_next"
                 android:layout_width="0dp"
                 android:layout_height="36dp"

@@ -15,6 +15,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # 第 6 期 fix5：Chaquopy 装了 pip 包（requests），编译时要下 wheel、
+      # 编译进 APK，buildPython 必须是 Python 3.10（和 chaquopy version
+      # "3.10" 一致）。ubuntu-latest 自带的 python 不一定是 3.10，
+      # 这里显式装 3.10，放 PATH 最前面，保证 gradle 找到的是它。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
         working-directory: android-studio-project

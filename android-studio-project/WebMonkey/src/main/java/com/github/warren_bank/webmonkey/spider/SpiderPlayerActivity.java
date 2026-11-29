@@ -116,6 +116,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private Button btnBg;
     private Button btnPip;
     private Button btnFull;
+    private Button btnEps;
     private Button btnNext;
     private Button btnStopBg;
     private Button btnExt;
@@ -302,6 +303,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         btnBg = (Button) findViewById(R.id.btn_bg);
         btnPip = (Button) findViewById(R.id.btn_pip);
         btnFull = (Button) findViewById(R.id.btn_full);
+        btnEps = (Button) findViewById(R.id.btn_eps);
         btnNext = (Button) findViewById(R.id.btn_next);
         btnStopBg = (Button) findViewById(R.id.btn_stop_bg);
         btnExt = (Button) findViewById(R.id.btn_ext);
@@ -370,6 +372,12 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                 toggleFullscreen();
             }
         });
+        btnEps.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEpisodes();
+            }
+        });
         btnNext.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -426,6 +434,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         btnPip.setTextColor(theme.text);
         btnFull.setBackground(SpiderTheme.btnNormal(this, theme));
         btnFull.setTextColor(theme.text);
+        btnEps.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnEps.setTextColor(theme.text);
         btnNext.setBackground(SpiderTheme.btnNormal(this, theme));
         btnNext.setTextColor(theme.text);
         btnStopBg.setBackground(SpiderTheme.btnPrimary(this, theme));
@@ -941,21 +951,54 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         SpiderLog.log("native player configChanged orient=" + newConfig.orientation);
     }
 
+    /**
+     * 选集（第 6 期 fix5）：点控制条上的“选集”，底抽屉列出全部剧集（当前那集高亮、
+     * 打开时自动滚到当前集），点哪集就跳哪集。集数用 Intent 传进来的 eps，
+     * 和详情页用的是同一份（SpiderSheet.showEpisodesSheet）。
+     */
+    private void showEpisodes() {
+        if (eps == null || eps.isEmpty()) {
+            Toast.makeText(this, "没有分集信息", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        SpiderSheet.showEpisodesSheet(this, theme, eps, epIndex,
+                new SpiderSheet.EpisodeListener() {
+            @Override
+            public void onEpisodeSelected(int index) {
+                playEpisode(index);
+            }
+        });
+    }
+
     /** 下一集：同源下一集，没有就提示。 */
     private void playNext() {
         if (eps == null || eps.isEmpty() || epIndex < 0 || epIndex + 1 >= eps.size()) {
             Toast.makeText(this, "已经是最后一集了", Toast.LENGTH_SHORT).show();
             return;
         }
+        playEpisode(epIndex + 1);
+    }
+
+    /** 跳到指定集：和 playNext 同一条路（停后台 → 换集 → 重新取播放地址 → 播），
+     * 只是目标集由调用方定（下一集 / 选集抽屉里点的那集）。 */
+    private void playEpisode(int index) {
+        if (eps == null || eps.isEmpty() || index < 0 || index >= eps.size()) {
+            Toast.makeText(this, "没有这一集", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (index == epIndex && prepared) {
+            // 点的就是正在播的这集，不用重播
+            return;
+        }
         if (bgActive) stopBackground(false);
-        epIndex += 1;
+        epIndex = index;
         SpiderHelper.Episode ep = eps.get(epIndex);
         epUrl = ep.url;
         epName = ep.name;
         pendingSeek = -1;
         updateTitleViews();
         btnPlay.setText("播放");
-        SpiderLog.log("native player next idx=" + epIndex + " ep=" + epName);
+        SpiderLog.log("native player jump idx=" + epIndex + " ep=" + epName);
         loadPlayUrl();
     }
 

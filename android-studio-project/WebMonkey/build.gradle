@@ -121,15 +121,18 @@ dependencies {
 
 // 第 2 期：Chaquopy（Python）配置。Python 版本钉在 3.10（Chaquopy 17.2 的默认版本，
 // 也是 FongMi/TV 用的版本；3.10 支持 32 位 ABI，3.12+ 只有 64 位）。
-// 不装任何 pip 包：jar 里的 Python spider（PyExternalSpider、PY.java）
-// 只用 Python 标准库（builtins、json、types）+ jar 自己内嵌的 helper 代码，
-// 不需要 FongMi 那套 requirements.txt（lxml、requests、numpy……那是 FongMi
-// 自己的 spider 用的）。以后某个 .py 站点确实需要 requests 之类的包时，
-// 在下面的 pip { } 里加 install "requests" 即可，但那时编译机上必须装好
-// 同版本的 Python 3.10（buildPython），GitHub Actions 默认镜像里不一定有，
-// 到时再处理。没装 pip 包就不需要 buildPython。
+// 第 6 期 fix5：装 requests——线路里的 .py 脚本（比如 /lz/py/sy/youtube(3601).py）
+// import requests，之前没装，init 直接报 ModuleNotFoundError，PY聚合/JS聚合
+// 的分类也跟着返回空。requests 的依赖（certifi、charset_normalizer、idna、
+// urllib3）由 pip 自动装，不用一个一个列。
+// 注意：装了 pip 包后，编译机上必须有同版本的 Python 3.10（buildPython），
+// CI 里用 actions/setup-python 装 3.10（见 .github/workflows/build.yml），
+// 本地编译也要保证 python 命令是 3.10。
 chaquopy {
   defaultConfig {
     version "3.10"
+    pip {
+      install "requests"
+    }
   }
 }

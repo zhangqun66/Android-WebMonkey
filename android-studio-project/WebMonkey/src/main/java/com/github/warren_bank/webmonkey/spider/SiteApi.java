@@ -103,6 +103,7 @@ public class SiteApi {
             }
             Spider spider = getSpider(site);
             String json = spider.homeContent(true);
+            json = mapKindsToClasses(siteKey, json);
             SpiderLog.log("SiteApi homeContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
             logErrorPayloadIfAny(siteKey, json);
             return json == null ? "{}" : json;
@@ -112,6 +113,49 @@ public class SiteApi {
             SpiderLog.log("SiteApi homeContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "homeContent failed: " + siteKey, e);
             return "{}";
+        }
+    }
+
+    /**
+     * 第 6 期 fix5：有些站点的 homeContent 不返回标准的 {"class":[...]}，
+     * 而是 {"code":200,"data":{"kinds":[{"count":7,"kind":"novel","label":"小说"},
+     * {"kind":"audiobook","label":"听书"},{"kind":"music","label":"音乐"},
+     * {"kind":"news","label":"新闻"}]}}（TgNews / TgMusic / TgAudioBook 都是这个
+     * 形状）。没有 class 数组时首页显示 class=0、一个栏目都没有。
+     * kinds 本来就是它的分类：kind 当 type_id、label 当 type_name，
+     * 补一个 class 数组进去，后面解析（SpiderHelper.parseClasses）就不用改。
+     * 只有 class 缺失或为空、且 data.kinds 是非空数组时才补；其余情况原样返回。
+     * 点分类后调 categoryContent(tid=kind)，spider 认不认这个 tid 由它自己决定，
+     * 日志会如实记下结果。
+     */
+    private String mapKindsToClasses(String siteKey, String json) {
+        if (json == null) return json;
+        try {
+            JSONObject obj = new JSONObject(json);
+            JSONArray classes = obj.optJSONArray("class");
+            if (classes != null && classes.length() > 0) return json;
+            JSONObject data = obj.optJSONObject("data");
+            if (data == null) return json;
+            JSONArray kinds = data.optJSONArray("kinds");
+            if (kinds == null || kinds.length() == 0) return json;
+            JSONArray mapped = new JSONArray();
+            for (int i = 0; i < kinds.length(); i++) {
+                JSONObject k = kinds.optJSONObject(i);
+                if (k == null) continue;
+                String kind = k.optString("kind", "");
+                if (kind.length() == 0) continue;
+                JSONObject c = new JSONObject();
+                c.put("type_id", kind);
+                c.put("type_name", k.optString("label", kind));
+                mapped.put(c);
+            }
+            if (mapped.length() == 0) return json;
+            obj.put("class", mapped);
+            SpiderLog.log("native homeContent kinds mapped site=" + siteKey
+                    + " count=" + mapped.length());
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return json;
         }
     }
 

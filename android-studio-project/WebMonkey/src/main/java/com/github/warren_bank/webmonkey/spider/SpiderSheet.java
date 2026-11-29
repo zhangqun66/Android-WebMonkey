@@ -450,6 +450,7 @@ public class SpiderSheet {
         LinearLayout flow = new LinearLayout(activity);
         flow.setOrientation(LinearLayout.VERTICAL);
         body.addView(flow);
+        final View[] currentChip = new View[1];
         if (eps != null) {
             int maxW = activity.getResources().getDisplayMetrics().widthPixels - dp(activity, 64);
             LinearLayout row = newFlowRow(activity);
@@ -463,6 +464,7 @@ public class SpiderSheet {
                 chip.setSingleLine(true);
                 chip.setPadding(dp(activity, 13), dp(activity, 7), dp(activity, 13), dp(activity, 7));
                 boolean on = idx == currentIndex;
+                if (on) currentChip[0] = chip;
                 chip.setBackground(on ? SpiderTheme.chipOn(activity, t) : SpiderTheme.chipOff(activity, t));
                 chip.setTextColor(on ? t.accentText : t.textSub);
                 chip.setOnClickListener(new View.OnClickListener() {
@@ -492,6 +494,39 @@ public class SpiderSheet {
         }
         sv.addView(body);
         finishSheet(activity, d, sv);
+        // 第 6 期 fix5：打开时自动滚到当前集（集数多时不用自己往下翻）。
+        // currentIndex 是 -1（详情页打开时）就不滚。
+        if (currentChip[0] != null) {
+            final View target = currentChip[0];
+            sv.post(new Runnable() {
+                @Override
+                public void run() {
+                    scrollIntoView(sv, target);
+                }
+            });
+        }
         SpiderLog.log("native sheet episodes show count=" + n);
+    }
+
+    /** 把目标 view 滚到 ScrollView 可见区域里（抽屉打开时自动定位到当前项）。
+     * 目标嵌在好几层 LinearLayout 里，getTop() 是相对父容器的，
+     * 沿着父链一路加到 ScrollView 才是它在内容区里的绝对位置。 */
+    private static void scrollIntoView(ScrollView sv, View target) {
+        if (sv == null || target == null) return;
+        int y = 0;
+        View v = target;
+        while (v != null && v != sv) {
+            y += v.getTop();
+            Object parent = v.getParent();
+            v = parent instanceof View ? (View) parent : null;
+        }
+        if (v == null) return;
+        int svH = sv.getHeight();
+        int curY = sv.getScrollY();
+        if (y < curY) {
+            sv.scrollTo(0, y);
+        } else if (y + target.getHeight() > curY + svH) {
+            sv.scrollTo(0, y + target.getHeight() - svH);
+        }
     }
 }

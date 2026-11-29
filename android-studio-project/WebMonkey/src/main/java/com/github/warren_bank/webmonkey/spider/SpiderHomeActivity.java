@@ -603,6 +603,7 @@ public class SpiderHomeActivity extends Activity {
                             }
                             adapter.notifyDataSetChanged();
                             renderChipsSelected();
+                            scrollChipIntoView();
                             renderFilters(tid);
                             updateMoreButton();
                         }
@@ -635,6 +636,37 @@ public class SpiderHomeActivity extends Activity {
                 setChipOn((TextView) child, cats.get(i).typeId.equals(currentTid));
             }
         }
+    }
+
+    /**
+     * 第 6 期 fix5：从“全部分类”抽屉里点了一个分类后，顶上的分类横滑条也要跟着
+     * 滚到那个分类，让选中的 chip 露出来（不然抽屉里点了，条上还停在第一个，
+     * 用户不知道当前是哪个分类）。chip 尽量居中；没布局好时 post 一下再滚。
+     * 选中高亮本来就有（renderChipsSelected），这里只补滚动。
+     */
+    private void scrollChipIntoView() {
+        if (chipsScroll == null || chipsRow == null || cats == null) return;
+        int idx = -1;
+        for (int i = 0; i < cats.size(); i++) {
+            if (cats.get(i).typeId.equals(currentTid)) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0 || idx >= chipsRow.getChildCount()) return;
+        final View chip = chipsRow.getChildAt(idx);
+        chipsScroll.post(new Runnable() {
+            @Override
+            public void run() {
+                int left = chip.getLeft();
+                int w = chip.getWidth();
+                int sw = chipsScroll.getWidth();
+                int x = left + w / 2 - sw / 2;
+                if (x < 0) x = 0;
+                chipsScroll.smoothScrollTo(x, 0);
+                SpiderLog.log("native home chip scroll tid=" + currentTid + " x=" + x);
+            }
+        });
     }
 
     /** 筛选组：只画当前 tid 有的，每组一行“名字 + 横滑选项”。 */
