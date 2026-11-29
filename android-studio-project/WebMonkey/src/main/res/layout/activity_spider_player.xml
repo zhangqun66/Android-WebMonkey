@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 第 6 期原生播放页：SurfaceView + 标题 / 提示 / 播放控制 + 功能按钮行（倍速/后台/小窗/全屏/下一集）
-     安全区：根布局 fitsSystemWindows；控制区底部留导航栏高度；全屏时控制条也不被导航栏遮住。 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 第 6 期 fix1：控制条改成 overlay 叠在画面上（之前是上下结构，控制条在画面下面，
+     画面被压小）。根 FrameLayout：画面区铺满全屏，控制条贴画面底部、半透明；
+     点画面一下切换控制条显/隐（默认显示）。
+     安全区：根布局 fitsSystemWindows；控制条底部留导航栏高度；全屏时也不被导航栏遮住。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root_layout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:fitsSystemWindows="true"
     android:background="#000000">
 
-    <!-- 画面区（占满剩余空间，SurfaceView 在里面按比例居中） -->
+    <!-- 画面区（铺满全屏，SurfaceView 在里面按比例居中） -->
     <FrameLayout
         android:id="@+id/video_box"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="match_parent"
         android:background="#000000">
 
         <SurfaceView
@@ -71,11 +71,12 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- 信息 + 控制 -->
+    <!-- 控制条 overlay：贴在画面底部，半透明（背景色在代码里按主题加 alpha） -->
     <LinearLayout
         android:id="@+id/controls_box"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
         android:orientation="vertical"
         android:background="#0d1017"
         android:paddingLeft="14dp"
@@ -254,4 +255,4 @@
         </LinearLayout>
     </LinearLayout>
 
-</LinearLayout>
+</FrameLayout>

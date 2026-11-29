@@ -88,6 +88,13 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private boolean bound = false;
     private SpiderPlaybackService bgService;
     private int pendingBgPos = 0;
+    // 后台交接进行中：第 6 期 fix1 改成无缝交接——先让 Service 准备好，
+    // 再释放本地播放器；10 秒还没好或 Service 报错就放弃交接、本地继续播。
+    private boolean bgHandover = false;
+    private int bgHandoverTries = 0;
+
+    // 控制条显/隐：overlay 叠在画面上，点画面切换（默认显示）。
+    private boolean controlsVisible = true;
 
     private SpiderTheme theme;
     private FrameLayout videoBox;
@@ -123,19 +130,77 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }
     };
 
+    /** 后台交接轮询：每 300ms 查一次 Service 是否准备好；好了就释放本地播放器并切 UI，失败/超时就放弃交接、本地继续播。 */
+    private Runnable bgHandoverChecker = new Runnable() {
+        @Override
+        public void run() {
+            if (!bgHandover) return;
+            if (bgService != null && bgService.hasFailed()) {
+                bgHandover = false;
+                SpiderLog.log("native player bg handover failed, keep local");
+                Toast.makeText(SpiderPlayerActivity.this,
+                        "后台播放交接失败，已留在前台继续播", Toast.LENGTH_LONG).show();
+                cleanupBgServiceOnly();
+                return;
+            }
+            if (bgService != null && bgService.isPrepared()) {
+                bgHandover = false;
+                releasePlayer();
+                bgActive = true;
+                if (surfaceReady) bgService.attachSurface(holder);
+                btnStopBg.setVisibility(View.VISIBLE);
+                btnBg.setText("后台播放中");
+                btnPlay.setText(bgService.isPlaying() ? "暂停" : "播放");
+                handler.removeCallbacks(progressUpdater);
+                handler.post(progressUpdater);
+                SpiderLog.log("native player bg handover done, local released");
+                return;
+            }
+            bgHandoverTries++;
+            if (bgHandoverTries >= 33) {
+                bgHandover = false;
+                SpiderLog.log("native player bg handover timeout, keep local");
+                Toast.makeText(SpiderPlayerActivity.this,
+                        "后台播放交接超时，已留在前台继续播", Toast.LENGTH_LONG).show();
+                cleanupBgServiceOnly();
+                return;
+            }
+            handler.postDelayed(this, 300);
+        }
+    };
+
+    /** 只拆 Service、不动本地播放器（交接失败/超时时用）。 */
+    private void cleanupBgServiceOnly() {
+        handler.removeCallbacks(bgHandoverChecker);
+        if (bound) {
+            try {
+                unbindService(bgConn);
+            } catch (Throwable ignored) {
+            }
+            bound = false;
+        }
+        bgService = null;
+        bgActive = false;
+        try {
+            stopService(new Intent(this, SpiderPlaybackService.class));
+        } catch (Throwable ignored) {
+        }
+        btnStopBg.setVisibility(View.GONE);
+        btnBg.setText("后台播放");
+    }
+
     private ServiceConnection bgConn = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             bgService = ((SpiderPlaybackService.LocalBinder) service).getService();
             bound = true;
-            bgActive = true;
+            // 只让 Service 开始准备，不立刻释放本地播放器——本地继续播，等
+            // Service 准备好（轮询器看到）再交接，中间不断声。
             bgService.play(playUrl, playHeaders, pendingBgPos, title, epName);
             if (surfaceReady) bgService.attachSurface(holder);
-            btnStopBg.setVisibility(View.VISIBLE);
-            btnBg.setText("后台播放中");
-            btnPlay.setText("暂停");
-            handler.removeCallbacks(progressUpdater);
-            handler.post(progressUpdater);
+            bgHandoverTries = 0;
+            handler.removeCallbacks(bgHandoverChecker);
+            handler.postDelayed(bgHandoverChecker, 300);
             SpiderLog.log("native player bg bound pos=" + pendingBgPos);
         }
 
@@ -144,6 +209,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             bgService = null;
             bound = false;
             bgActive = false;
+            bgHandover = false;
+            handler.removeCallbacks(bgHandoverChecker);
             btnStopBg.setVisibility(View.GONE);
             btnBg.setText("后台播放");
             SpiderLog.log("native player bg disconnected");
@@ -218,8 +285,16 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         btnBack = (Button) findViewById(R.id.btn_back);
 
         applyTheme();
+        applyFullscreenFlags();
         updateTitleViews();
 
+        // 点画面切换控制条显/隐（控制条是 overlay，叠在画面底部）。
+        videoBox.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleControls();
+            }
+        });
         btnPlay.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -313,7 +388,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     }
 
     private void applyTheme() {
-        controlsBox.setBackgroundColor(theme.topBg);
+        // 控制条是 overlay：主题 topBg 加透明度（0xCC），半透明盖在画面底部。
+        controlsBox.setBackground(SpiderTheme.rounded(this, withAlpha(theme.topBg, 0xCC), 0));
         tvTitle.setTextColor(theme.text);
         tvSub.setTextColor(theme.textSub);
         tvTime.setTextColor(theme.textSub);
@@ -356,6 +432,20 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** 给颜色换一个 alpha（只改透明度，不改 rgb）。 */
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
+    }
+
+    /** 点画面切换控制条显/隐（小窗里控制条是隐藏的，不在这里恢复）。 */
+    private void toggleControls() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
+            return;
+        }
+        controlsVisible = !controlsVisible;
+        controlsBox.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
     }
 
     private void updateTitleViews() {
@@ -683,10 +773,18 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }
     }
 
-    /** 后台播放：先释放本地播放器（保证同时只有一个 MediaPlayer），再把地址+头+进度交给 Service。 */
+    /**
+     * 后台播放（第 6 期 fix1 改成无缝交接）：先不起本地播放器——先 startService +
+     * bindService 让 Service 开始准备，本地继续播；轮询器看到 Service 准备好后
+     * 再释放本地播放器并切 UI。10 秒还没好或 Service 报错就放弃交接、本地继续播。
+     */
     private void startBackground() {
         if (bgActive) {
             Toast.makeText(this, "已经在后台播放了", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (bgHandover) {
+            Toast.makeText(this, "正在交给后台播放，请稍等", Toast.LENGTH_SHORT).show();
             return;
         }
         if (parseFlag == 1 || playUrl.length() == 0) {
@@ -698,17 +796,18 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             return;
         }
         pendingBgPos = currentPosition();
-        releasePlayer();
-        btnPlay.setText("播放");
+        bgHandover = true;
         Intent svc = new Intent(this, SpiderPlaybackService.class);
         startService(svc);
         bindService(svc, bgConn, Context.BIND_AUTO_CREATE);
-        Toast.makeText(this, "已交给后台播放，按 Home 回桌面声音继续", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "正在交给后台播放…", Toast.LENGTH_SHORT).show();
         SpiderLog.log("native player startBackground pos=" + pendingBgPos);
     }
 
     /** 停止后台：停掉 Service；resumeLocal=true 时回前台用本地播放器从断点续播。 */
     private void stopBackground(boolean resumeLocal) {
+        bgHandover = false;
+        handler.removeCallbacks(bgHandoverChecker);
         int pos = 0;
         if (bgService != null) {
             try {
@@ -760,8 +859,21 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
-        // 进小窗隐藏控制条，出小窗恢复
-        controlsBox.setVisibility(isInPictureInPictureMode ? View.GONE : View.VISIBLE);
+        // 进小窗隐藏控制条，出小窗按 toggle 状态恢复
+        controlsBox.setVisibility(isInPictureInPictureMode
+                ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
+        if (isInPictureInPictureMode) {
+            // 兜底：进小窗后如果没在播就接着播（onPause 里已保证不暂停，这里是双保险）
+            if (prepared && player != null) {
+                try {
+                    if (!player.isPlaying()) player.start();
+                    btnPlay.setText("暂停");
+                    handler.removeCallbacks(progressUpdater);
+                    handler.post(progressUpdater);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         SpiderLog.log("native player pip=" + isInPictureInPictureMode);
     }
 
@@ -769,12 +881,41 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         int orient = getResources().getConfiguration().orientation;
         if (orient == Configuration.ORIENTATION_LANDSCAPE) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-            btnFull.setText("全屏");
         } else {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
-            btnFull.setText("退出全屏");
         }
+        // 按钮文字与状态栏旗子由 onConfigurationChanged 里的 applyFullscreenFlags 同步
         SpiderLog.log("native player fullscreen toggle orient=" + orient);
+    }
+
+    /** 横竖屏切换：横屏隐藏状态栏、画面占满；竖屏恢复；全屏按钮文字同步。 */
+    private void applyFullscreenFlags() {
+        int orient = getResources().getConfiguration().orientation;
+        if (orient == Configuration.ORIENTATION_LANDSCAPE) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            btnFull.setText("退出全屏");
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                getWindow().setStatusBarColor(theme.topBg);
+            }
+            btnFull.setText("全屏");
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // manifest 配了 configChanges，旋转不重建；重算 Surface 尺寸并同步全屏状态
+        adjustSurfaceSize();
+        applyFullscreenFlags();
+        videoBox.post(new Runnable() {
+            @Override
+            public void run() {
+                adjustSurfaceSize();
+            }
+        });
+        SpiderLog.log("native player configChanged orient=" + newConfig.orientation);
     }
 
     /** 下一集：同源下一集，没有就提示。 */
@@ -828,6 +969,11 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             // 后台播放中：Service 继续播，Activity 只停进度刷新，不暂停
             return;
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
+            // 进小窗也会触发 onPause，但小窗里要继续播，不能暂停、不能记 wasPlaying
+            SpiderLog.log("native player onPause in PiP, keep playing");
+            return;
+        }
         if (player != null && prepared) {
             try {
                 if (player.isPlaying()) {
@@ -860,6 +1006,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacks(progressUpdater);
+        handler.removeCallbacks(bgHandoverChecker);
+        bgHandover = false;
         if (bgActive) {
             // 后台播放中：只解绑不停止 Service，声音继续
             if (surfaceReady && bgService != null) bgService.detachSurface();

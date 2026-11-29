@@ -14,6 +14,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.AdapterView;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -95,7 +96,7 @@ public class SpiderHomeActivity extends Activity {
     private TextView tvError;
     private TextView emptyView;
     private LinearLayout moreBar;
-    private Button btnMore;
+    private TextView tvMoreStatus;
     private Button btnRetry;
 
     @Override
@@ -144,7 +145,7 @@ public class SpiderHomeActivity extends Activity {
         tvError = (TextView) findViewById(R.id.tv_error);
         emptyView = (TextView) findViewById(R.id.empty_view);
         moreBar = (LinearLayout) findViewById(R.id.more_bar);
-        btnMore = (Button) findViewById(R.id.btn_more);
+        tvMoreStatus = (TextView) findViewById(R.id.tv_more_status);
         btnRetry = (Button) findViewById(R.id.btn_retry);
 
         applyTheme();
@@ -157,6 +158,22 @@ public class SpiderHomeActivity extends Activity {
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 SpiderHelper.Vod v = videos.get(position);
                 openDetail(v);
+            }
+        });
+        // 第 6 期 fix1：滑到底自动加载下一页，不再点“加载更多”按钮。
+        // 防重入和分类切换的 seq 保护沿用 loadMore() 里的现有做法。
+        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
+            }
+
+            @Override
+            public void onScroll(AbsListView view, int firstVisibleItem,
+                    int visibleItemCount, int totalItemCount) {
+                if (totalItemCount <= 0) return;
+                if (firstVisibleItem + visibleItemCount >= totalItemCount) {
+                    loadMore();
+                }
             }
         });
 
@@ -211,12 +228,6 @@ public class SpiderHomeActivity extends Activity {
                 });
             }
         });
-        btnMore.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                loadMore();
-            }
-        });
         btnRetry.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -254,8 +265,7 @@ public class SpiderHomeActivity extends Activity {
         tvSearchTitle.setTextColor(theme.text);
         btnBackToCat.setBackground(SpiderTheme.btnNormal(this, theme));
         btnBackToCat.setTextColor(theme.text);
-        btnMore.setBackground(SpiderTheme.btnNormal(this, theme));
-        btnMore.setTextColor(theme.text);
+        tvMoreStatus.setTextColor(theme.textSub);
         btnRetry.setBackground(SpiderTheme.btnNormal(this, theme));
         btnRetry.setTextColor(theme.text);
         emptyView.setTextColor(theme.textSub);
@@ -580,8 +590,7 @@ public class SpiderHomeActivity extends Activity {
         page += 1;
         final String tid = currentTid;
         final String name = currentTidName;
-        btnMore.setEnabled(false);
-        btnMore.setText("加载中…");
+        updateMoreButton();
         final int seq = ++catSeq;
         final String siteKey = currentSite == null ? "" : currentSite.getKey();
         final int pg = page;
@@ -623,21 +632,19 @@ public class SpiderHomeActivity extends Activity {
         }).start();
     }
 
+    /** 底部状态文字：滑到底自动加载，这里只显示状态，不再是可点的按钮。 */
     private void updateMoreButton() {
         if (searchMode) {
-            btnMore.setVisibility(View.GONE);
+            moreBar.setVisibility(View.GONE);
             return;
         }
-        btnMore.setVisibility(View.VISIBLE);
+        moreBar.setVisibility(View.VISIBLE);
         if (noMore) {
-            btnMore.setEnabled(false);
-            btnMore.setText("没有更多了");
+            tvMoreStatus.setText("— 已加载全部 —");
         } else if (loadingMore) {
-            btnMore.setEnabled(false);
-            btnMore.setText("加载中…");
+            tvMoreStatus.setText("正在加载…");
         } else {
-            btnMore.setEnabled(true);
-            btnMore.setText("加载更多");
+            tvMoreStatus.setText("上滑加载更多");
         }
     }
 
@@ -663,7 +670,7 @@ public class SpiderHomeActivity extends Activity {
         filterBox.setVisibility(View.GONE);
         searchBar.setVisibility(View.VISIBLE);
         tvSearchTitle.setText("搜索「" + key + "」");
-        btnMore.setVisibility(View.GONE);
+        moreBar.setVisibility(View.GONE);
         videos.clear();
         adapter.notifyDataSetChanged();
         emptyView.setVisibility(View.GONE);

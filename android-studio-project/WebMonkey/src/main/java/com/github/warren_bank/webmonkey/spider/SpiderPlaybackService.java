@@ -44,6 +44,7 @@ public class SpiderPlaybackService extends Service {
 
     private MediaPlayer player;
     private boolean prepared = false;
+    private boolean failed = false;
     private boolean surfaceAttached = false;
     private String playUrl = "";
     private String title = "";
@@ -91,9 +92,14 @@ public class SpiderPlaybackService extends Service {
         try {
             releasePlayerLocked();
             prepared = false;
+            failed = false;
             playUrl = url == null ? "" : url;
             title = titleText == null ? "" : titleText;
             if (epName != null && epName.length() > 0) title = title + " · " + epName;
+            // 第 6 期 fix1：先起前台（通知先显示“正在准备…”），再建播放器——
+            // 以前是 prepareAsync 之后才 startForeground，准备慢了系统可能先杀 Service。
+            startForeground(NOTIF_ID, buildNotification());
+            SpiderLog.log("native bgplayer startForeground url=" + playUrl);
             player = new MediaPlayer();
             AudioAttributes attr = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -107,6 +113,7 @@ public class SpiderPlaybackService extends Service {
                 @Override
                 public void onPrepared(MediaPlayer mp) {
                     prepared = true;
+                    failed = false;
                     try {
                         if (pos > 0) mp.seekTo(pos);
                         if (speed != 1.0f) applySpeedLocked();
@@ -128,16 +135,22 @@ public class SpiderPlaybackService extends Service {
                 public boolean onError(MediaPlayer mp, int what, int extra) {
                     SpiderLog.log("native bgplayer error what=" + what + " extra=" + extra);
                     prepared = false;
+                    failed = true;
                     updateNotification();
                     return true;
                 }
             });
             player.prepareAsync();
-            startForeground(NOTIF_ID, buildNotification());
             SpiderLog.log("native bgplayer play start url=" + playUrl + " pos=" + pos);
         } catch (Throwable e) {
+            failed = true;
             SpiderLog.log("native bgplayer play fail: " + e);
         }
+    }
+
+    /** 交接轮询用：Service 这边 prepare 失败了没有（Activity 看到就放弃交接、本地继续播）。 */
+    public synchronized boolean hasFailed() {
+        return failed;
     }
 
     /** Activity 回来时把 Surface 交过来，接着看画面；画面没了就 detach，只停画面不停声音。 */
@@ -250,6 +263,7 @@ public class SpiderPlaybackService extends Service {
         }
         player = null;
         prepared = false;
+        failed = false;
     }
 
     @Override
@@ -280,7 +294,7 @@ public class SpiderPlaybackService extends Service {
             b = new Notification.Builder(this);
         }
         b.setContentTitle(title.length() > 0 ? title : "影视后台播放");
-        b.setContentText(playing ? "正在播放" : "已暂停");
+        b.setContentText(failed ? "播放失败" : (!prepared ? "正在准备…" : (playing ? "正在播放" : "已暂停")));
         b.setSmallIcon(android.R.drawable.ic_media_play);
         b.setOngoing(true);
         b.addAction(new Notification.Action.Builder(null,

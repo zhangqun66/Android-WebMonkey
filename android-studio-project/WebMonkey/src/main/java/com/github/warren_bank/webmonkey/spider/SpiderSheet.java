@@ -57,6 +57,34 @@ public class SpiderSheet {
         return d;
     }
 
+    /**
+     * 抽屉收尾（三个抽屉共用）：
+     * 先量内容高度封顶到屏幕高的 70%，超了就让里面的 ScrollView 滑，抽屉看起来是
+     * 个方方正正的盒子而不是通天长条；再 show()；show() 之后把 window 属性重设一
+     * 次——宽 = 屏幕宽像素、高 = WRAP_CONTENT、贴底、背景透明。show() 之前设的
+     * MATCH_PARENT 在部分机型上不生效（这就是第 6 期抽屉变窄长条的原因），
+     * show() 之后再设一次才稳。
+     */
+    private static void finishSheet(Activity activity, Dialog d, ScrollView sv) {
+        int sw = activity.getResources().getDisplayMetrics().widthPixels;
+        int maxH = activity.getResources().getDisplayMetrics().heightPixels * 7 / 10;
+        sv.measure(View.MeasureSpec.makeMeasureSpec(sw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+        int h = Math.min(sv.getMeasuredHeight(), maxH);
+        d.setContentView(sv, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, h));
+        d.show();
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = sw;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            w.setAttributes(lp);
+        }
+    }
+
     /** 抽屉外壳：圆角顶 + card 底色的 ScrollView 内容区，带一个小拖把。 */
     private static LinearLayout makeSheetBody(Activity activity, SpiderTheme t) {
         LinearLayout body = new LinearLayout(activity);
@@ -165,8 +193,7 @@ public class SpiderSheet {
         }
 
         sv.addView(body);
-        d.setContentView(sv);
-        d.show();
+        finishSheet(activity, d, sv);
         SpiderLog.log("native sheet home show layout=" + currentLayout + " theme=" + t.key);
     }
 
@@ -226,8 +253,7 @@ public class SpiderSheet {
             if (row.getChildCount() > 0) flow.addView(row);
         }
         sv.addView(body);
-        d.setContentView(sv);
-        d.show();
+        finishSheet(activity, d, sv);
         SpiderLog.log("native sheet categories show count=" + n);
     }
 
@@ -295,8 +321,7 @@ public class SpiderSheet {
             if (row.getChildCount() > 0) flow.addView(row);
         }
         sv.addView(body);
-        d.setContentView(sv);
-        d.show();
+        finishSheet(activity, d, sv);
         SpiderLog.log("native sheet episodes show count=" + n);
     }
 }
