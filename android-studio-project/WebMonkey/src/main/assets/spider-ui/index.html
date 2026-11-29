@@ -98,6 +98,13 @@
 (function () {
   var B = window.SpiderBridge;
   var view = document.getElementById('view');
+  // JS 出错直接显示在页面上（之前是静默黑屏，手机上看不到原因）
+  window.onerror = function (msg, src, line) {
+    if (view) view.innerHTML = '<div class="error">页面出错：' + String(msg) + '（第 ' + line + ' 行）</div>';
+  };
+  window.addEventListener('unhandledrejection', function (e) {
+    if (view) view.innerHTML = '<div class="error">加载出错：' + String(e.reason && e.reason.message || e.reason) + '</div>';
+  });
   var tabsEl = document.getElementById('tabs');
   var qEl = document.getElementById('q');
 
@@ -167,7 +174,9 @@
     }
     state.site = arr[0];
     renderTabs();
-    go('#/home');
+    // 直接启动首页路由，不只等 hashchange（个别 WebView 里该事件不触发，页面会一直空白）
+    if (location.hash !== '#/home') location.hash = '#/home';
+    route();
   }
 
   function renderTabs() {
