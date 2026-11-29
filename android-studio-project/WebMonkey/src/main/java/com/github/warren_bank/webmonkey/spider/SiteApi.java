@@ -54,6 +54,8 @@ public class SiteApi {
         if (site.getType() != 3) {
             throw new IllegalArgumentException("phase 1 only supports type 3 (jar spider), site " + site.getKey() + " type=" + site.getType());
         }
+        // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
+        jarLoader.load(config.getSpiderJar());
         spider = jarLoader.getSpider(site.getKey(), site.getApi(), site.getExt() == null ? "" : site.getExt());
         spiders.put(site.getKey(), spider);
         Log.i(TAG, "spider loaded: " + site.getKey() + " api=" + site.getApi());
