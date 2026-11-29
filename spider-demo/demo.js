@@ -71,6 +71,9 @@ var spider = {
     },
     category: function(tid, pg, filter, extend) {
         if (!tid) tid = COLUMNS[0].type_id;
+        // 第 6 期 fix3：演示数据只有 1 页，第 2 页起返回空，首页的无限滚动到头就停，
+        // 不再重复加载同样的 3 条（pg 可能是数字也可能是字符串，都按字符串比）。
+        if (pg != null && String(pg) !== "1") return JSON.stringify({list: []});
         return JSON.stringify({list: demoVods(tid)});
     },
     detail: function(id) {

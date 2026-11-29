@@ -59,6 +59,10 @@ class Spider:
     def categoryContent(self, tid, pg, filter, extend):
         if tid is None or tid == "":
             tid = COLUMNS[0]["type_id"]
+        # 第 6 期 fix3：演示数据只有 1 页，第 2 页起返回空，首页的无限滚动到头就停，
+        # 不再重复加载同样的 3 条（pg 可能是 int 也可能是 str，都按 str 比）。
+        if pg is not None and str(pg) != "1":
+            return {"list": []}
         return {"list": _demo_vods(tid)}
 
     def detailContent(self, ids):

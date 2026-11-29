@@ -159,16 +159,24 @@ public class SpiderLine {
 
     /**
      * 把保存的线路应用到当前共用的 SiteApi（首页后台线程里调）。
-     * 内置线路：什么都不做，沿用 App 启动时建好的那份。
-     * 文件/链接线路：读到配置就 new 一个 SiteApi 交给 SpiderHelper.setApi()。
+     * 所有线路一律读配置、new 一个 SiteApi 交给 SpiderHelper.setApi()
+     * （新 SiteApi 自带全新的 spider 缓存，旧站点的 spider 实例跟着
+     * 旧 SiteApi 一起丢掉），并记一行应用成功的日志。
+     *
+     * 第 6 期 fix3：以前内置线路在这里直接 return true、什么都不做，
+     * 沿用启动时建好的 SiteApi——可一旦之前切过文件线路，共用 SiteApi
+     * 已经被换成文件线路那份了，再切回内置就丢了，首页还留在旧线路
+     * 的 58 个站上。现在内置也照样重建 SiteApi。
+     *
      * 读失败返回 false，调用方留在旧线路继续用，不要清掉已有 api。
+     * loadHome 每次都会调这里，重建 SiteApi 的代价只是重新解析配置，
+     * spider 是懒加载的，没问题。
      *
      * 线路配置里没写 spider（jar 路径）时，沿用内置配置的 jar 路径，
      * 免得一条只含 sites 的线路把 jar 弄丢。
      */
     public static boolean applyLine(Context ctx) {
         Line line = getSavedLine(ctx);
-        if (line.isBuiltin()) return true;
         try {
             SpiderConfig config = loadConfig(ctx, line);
             if (config.getSpiderJar() == null || config.getSpiderJar().length() == 0) {

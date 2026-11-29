@@ -85,6 +85,7 @@ public class SiteApi {
             Spider spider = getSpider(site);
             String json = spider.homeContent(true);
             SpiderLog.log("SiteApi homeContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
+            logErrorPayloadIfAny(siteKey, json);
             return json == null ? "{}" : json;
         } catch (Throwable e) {
             lastError = String.valueOf(e);
@@ -92,6 +93,35 @@ public class SiteApi {
             SpiderLog.log("SiteApi homeContent " + siteKey + " fail: " + lastError);
             Log.e(TAG, "homeContent failed: " + siteKey, e);
             return "{}";
+        }
+    }
+
+    /**
+     * 诊断用（第 6 期 fix3）：homeContent 返回的栏目为空、或含 type_id
+     * 为 "error" 的项时，把原始结果的前 300 个字符记进日志，下次看日志
+     * 就知道 spider 到底回了什么错，不用再猜（比如演示源文件没拷对地方，
+     * spider 回的就是一个 error 栏目）。正常结果不记、不改返回值和解析逻辑。
+     */
+    private void logErrorPayloadIfAny(String siteKey, String json) {
+        if (json == null) return;
+        try {
+            JSONObject obj = new JSONObject(json);
+            JSONArray classes = obj.optJSONArray("class");
+            boolean bad = classes == null || classes.length() == 0;
+            if (!bad) {
+                for (int i = 0; i < classes.length(); i++) {
+                    JSONObject c = classes.optJSONObject(i);
+                    if (c != null && "error".equals(c.optString("type_id", ""))) {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+            if (bad) {
+                String raw = json.length() > 300 ? json.substring(0, 300) : json;
+                SpiderLog.log("native homeContent error payload site=" + siteKey + " raw=" + raw);
+            }
+        } catch (Throwable ignored) {
         }
     }
 

@@ -48,7 +48,33 @@ public class SpiderConfig {
         int n;
         while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
         is.close();
-        return parse(new String(out.toByteArray(), "UTF-8"));
+        SpiderConfig config = parse(new String(out.toByteArray(), "UTF-8"));
+        // 第 6 期 fix3：相对 jar 路径按配置文件所在目录解析（TVBox 的规矩）。
+        config.resolveSpiderAgainst(f.getParentFile());
+        return config;
+    }
+
+    /**
+     * 相对 spider 路径按配置文件所在目录解析（TVBox 的规矩）：
+     * 线路文件在 /storage/emulated/0/lz/aa.json，spider 写 "./yt.jar"
+     * 或裸文件名 "yt.jar"，都解析成 /storage/emulated/0/lz/yt.jar。
+     * 绝对路径（以 / 开头）和 http(s) 链接不动。
+     * 注意：loadFromUrl 的相对 spider 不走这里——相对 URL 的 jar 没法
+     * 直接当本地文件加载，超出本轮范围。
+     */
+    public void resolveSpiderAgainst(File dir) {
+        if (spider == null || spider.length() == 0) return;
+        if (spider.startsWith("/") || spider.startsWith("http://") || spider.startsWith("https://")) return;
+        if (dir == null) return;
+        String resolved;
+        try {
+            // getCanonicalPath 会把 "./" 和 "../" 消掉，日志里就是干净的绝对路径。
+            resolved = new File(dir, spider).getCanonicalPath();
+        } catch (Throwable ignored) {
+            resolved = new File(dir, spider).getAbsolutePath();
+        }
+        SpiderLog.log("native line: spider resolved " + spider + " -> " + resolved);
+        spider = resolved;
     }
 
     /** 从 http(s) 链接下载配置（选线路时用；必须在后台线程调，超时 10 秒）。 */
