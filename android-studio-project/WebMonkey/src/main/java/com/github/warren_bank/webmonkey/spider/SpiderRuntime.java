@@ -44,6 +44,7 @@ public class SpiderRuntime {
     private static String lastVerifySource;
     private static String lastVerifyJson;
     private static int lastVerifyClassCount = -1;
+    private static String lastVerifyNote = "";
 
     public static void init(final Application app) {
         if (!started.compareAndSet(false, true)) return;
@@ -71,6 +72,10 @@ public class SpiderRuntime {
         return lastVerifyClassCount;
     }
 
+    public static String getLastVerifyNote() {
+        return lastVerifyNote;
+    }
+
     private static void verify(Application app) {
         try {
             SpiderConfig config = SpiderConfig.load(app, "spider-config.json");
@@ -95,10 +100,12 @@ public class SpiderRuntime {
         String jarPath = api.getConfig().getSpiderJar();
         File jar = new File(jarPath);
         if (!jar.isFile()) {
+            lastVerifyNote = "jar not found: " + jarPath;
             Log.w(TAG, "[spider-verify] jar not found: " + jarPath + "，先用内置测试站；把 sojar.jar 放到这个路径再重启 App 就走 jar");
             return false;
         }
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            lastVerifyNote = "jar exists but no all-files access permission";
             Log.w(TAG, "[spider-verify] jar exists but no all-files access: 请到 设置 → 应用 → WebMonkey → 授予“所有文件访问权限”，再重启 App；这次先用内置测试站");
             return false;
         }
@@ -108,9 +115,11 @@ public class SpiderRuntime {
             lastVerifySource = "jar:CntvSpider";
             lastVerifyJson = json;
             lastVerifyClassCount = n;
+            lastVerifyNote = "";
             Log.i(TAG, "[spider-verify] jar CntvSpider homeContent: class=" + n + " json=" + json);
             return n > 0;
         } catch (Exception e) {
+            lastVerifyNote = "jar load failed: " + e;
             Log.e(TAG, "[spider-verify] jar CntvSpider failed: " + e.getMessage());
             return false;
         }
@@ -154,7 +163,8 @@ public class SpiderRuntime {
      * 用 MediaStore 写，Android 10+ 不需要额外权限；写失败再兜底到 App 专属目录。
      */
     private static void writeResultFile(Application app, String text) {
-        String content = text + "\n" + (lastVerifyJson == null ? "" : lastVerifyJson + "\n");
+        String noteLine = lastVerifyNote.isEmpty() ? "" : "note: " + lastVerifyNote + "\n";
+        String content = text + "\n" + noteLine + (lastVerifyJson == null ? "" : lastVerifyJson + "\n");
         if (Build.VERSION.SDK_INT >= 29) {
             try {
                 ContentValues values = new ContentValues();
