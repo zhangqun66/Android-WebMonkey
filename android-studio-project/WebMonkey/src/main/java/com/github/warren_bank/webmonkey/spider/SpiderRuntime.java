@@ -1,0 +1,133 @@
+package com.github.warren_bank.webmonkey.spider;
+
+import android.app.Application;
+import android.os.Build;
+import android.os.Environment;
+import android.util.Log;
+
+import com.github.catvod.crawler.Spider;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * SpiderRuntime：第 1 期初始化入口，App.onCreate 里调一次。
+ *
+ * 只做三件事（后台线程做，绝不在主线程调 spider）：
+ * 1. 读 assets/spider-config.json；
+ * 2. jar 在就走 jar 里的真 CntvSpider（api=csp_CntvSpider）调 homeContent；
+ * 3. jar 不在 / 没权限 / 加载失败，就走内置 TestSpider 兜底，验证链路本身。
+ *
+ * 验证门：logcat 里搜 [spider-verify]，看 class=N 是否大于 0。
+ * 在 Termux 里：logcat -d | grep "spider-verify"
+ *
+ * 注意：故意不调 jar 的 Init.init（它会拉起 jar 自带的 8082/8083/
+ * 18080/18088 服务）。宿主走 SiteApi 直接调 Spider 接口，两套入口
+ * 不能并行；如需调试 jar 自带服务，显式调 JarLoader.initJarServers()。
+ */
+public class SpiderRuntime {
+
+    private static final String TAG = SpiderRuntime.class.getSimpleName();
+
+    private static final AtomicBoolean started = new AtomicBoolean(false);
+    private static SiteApi api;
+    private static String lastVerifySource;
+    private static String lastVerifyJson;
+    private static int lastVerifyClassCount = -1;
+
+    public static void init(final Application app) {
+        if (!started.compareAndSet(false, true)) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                verify(app);
+            }
+        }, "spider-init").start();
+    }
+
+    public static SiteApi getApi() {
+        return api;
+    }
+
+    public static String getLastVerifySource() {
+        return lastVerifySource;
+    }
+
+    public static String getLastVerifyJson() {
+        return lastVerifyJson;
+    }
+
+    public static int getLastVerifyClassCount() {
+        return lastVerifyClassCount;
+    }
+
+    private static void verify(Application app) {
+        try {
+            SpiderConfig config = SpiderConfig.load(app, "spider-config.json");
+            Log.i(TAG, "config loaded: spider=" + config.getSpiderJar() + ", sites=" + config.getSites().size());
+            api = new SiteApi(app, config);
+            Site cntv = config.getSite("cntv");
+            if (cntv == null) {
+                Log.w(TAG, "[spider-verify] config has no site key=cntv");
+                return;
+            }
+            if (!tryJar(cntv)) {
+                tryBuiltin(app);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "spider init failed", e);
+        }
+    }
+
+    /** 走 jar 里的真 CntvSpider。成功且 class 非空返回 true，否则返回 false 让调用方走兜底。 */
+    private static boolean tryJar(Site cntv) {
+        String jarPath = api.getConfig().getSpiderJar();
+        File jar = new File(jarPath);
+        if (!jar.isFile()) {
+            Log.w(TAG, "[spider-verify] jar not found: " + jarPath + "，先用内置测试站；把 sojar.jar 放到这个路径再重启 App 就走 jar");
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            Log.w(TAG, "[spider-verify] jar exists but no all-files access: 请到 设置 → 应用 → WebMonkey → 授予“所有文件访问权限”，再重启 App；这次先用内置测试站");
+            return false;
+        }
+        try {
+            String json = api.homeContent("cntv");
+            int n = classCount(json);
+            lastVerifySource = "jar:CntvSpider";
+            lastVerifyJson = json;
+            lastVerifyClassCount = n;
+            Log.i(TAG, "[spider-verify] jar CntvSpider homeContent: class=" + n + " json=" + json);
+            return n > 0;
+        } catch (Exception e) {
+            Log.e(TAG, "[spider-verify] jar CntvSpider failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** 兜底：内置 TestSpider，只验证 SiteApi 链路本身，不依赖 jar。 */
+    private static void tryBuiltin(Application app) {
+        try {
+            Spider spider = new TestSpider();
+            spider.init(app.getApplicationContext(), "");
+            String json = spider.homeContent(true);
+            int n = classCount(json);
+            lastVerifySource = "builtin:TestSpider";
+            lastVerifyJson = json;
+            lastVerifyClassCount = n;
+            Log.i(TAG, "[spider-verify] builtin TestSpider homeContent: class=" + n + " json=" + json);
+        } catch (Exception e) {
+            Log.e(TAG, "[spider-verify] builtin TestSpider failed", e);
+        }
+    }
+
+    private static int classCount(String json) {
+        try {
+            return new JSONObject(json).optJSONArray("class").length();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+}

@@ -1,6 +1,8 @@
 package com.github.warren_bank.webmonkey;
 
+import com.github.catvod.Runtime;
 import com.github.warren_bank.webmonkey.extras.TLSSocketFactory;
+import com.github.warren_bank.webmonkey.spider.SpiderRuntime;
 
 import at.pardus.android.webview.gm.util.CacheFileHelper;
 
@@ -36,6 +38,10 @@ public class App extends Application {
     catch(Exception e) {}
 
     CacheFileHelper.deleteAll(this);
+
+    // 第 1 期：spider 运行时初始化（只一次，后台线程做验证，见 SpiderRuntime）
+    Runtime.init(this);
+    SpiderRuntime.init(this);
 
   }
 }
