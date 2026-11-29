@@ -74,7 +74,7 @@ public class SiteApi {
             Spider spider = getSpider(site);
             String json = spider.homeContent(true);
             return json == null ? "{}" : json;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             lastError = String.valueOf(e);
             if (e.getCause() != null) lastError += " caused by " + e.getCause();
             Log.e(TAG, "homeContent failed: " + siteKey, e);

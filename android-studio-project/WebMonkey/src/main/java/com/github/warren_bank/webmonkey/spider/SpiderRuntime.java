@@ -92,7 +92,7 @@ public class SpiderRuntime {
             if (!tryJar(app, cntv)) {
                 tryBuiltin(app);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.e(TAG, "spider init failed", e);
         }
         showToast(app);
@@ -127,7 +127,7 @@ public class SpiderRuntime {
             }
             Log.i(TAG, "[spider-verify] jar CntvSpider homeContent: class=" + n + " json=" + json);
             return n > 0;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             lastVerifyNote = "jar load failed: " + e;
             Log.e(TAG, "[spider-verify] jar CntvSpider failed: " + e.getMessage());
             return false;
@@ -145,7 +145,7 @@ public class SpiderRuntime {
             lastVerifyJson = json;
             lastVerifyClassCount = n;
             Log.i(TAG, "[spider-verify] builtin TestSpider homeContent: class=" + n + " json=" + json);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.e(TAG, "[spider-verify] builtin TestSpider failed", e);
         }
     }
