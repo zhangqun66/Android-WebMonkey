@@ -65,12 +65,17 @@ public class JarLoader {
 
     /**
      * 把 jar 拷到 App 私有目录（getDir("spiders")），源文件没变就直接复用已拷好的那份。
-     * 私有目录只有本 App 能写，DexClassLoader 才肯加载。
+     * 两点原因，缺一不可：
+     * 1. /sdcard 上的 jar 人人可写，DexClassLoader 拒绝从可写位置加载
+     *    （"Writable dex file ... is not allowed"），所以要拷到只有本 App 能进的私有目录；
+     * 2. 拷出来的文件本身也必须是只读的（哪怕在私有目录，可写的文件一样会被拒），
+     *    所以拷完要调 setReadOnly()；下次重拷之前先恢复可写，否则写不进去。
      */
     private File copyToPrivate(File src) throws Exception {
         File dir = appContext.getDir("spiders", Context.MODE_PRIVATE);
         File dst = new File(dir, src.getName());
         if (dst.isFile() && dst.lastModified() == src.lastModified() && dst.length() == src.length()) return dst;
+        if (dst.isFile()) dst.setWritable(true);
         InputStream in = new FileInputStream(src);
         OutputStream out = new FileOutputStream(dst);
         byte[] buf = new byte[8192];
@@ -79,7 +84,8 @@ public class JarLoader {
         out.close();
         in.close();
         dst.setLastModified(src.lastModified());
-        Log.i(TAG, "copied jar to private storage: " + dst.getAbsolutePath());
+        dst.setReadOnly();
+        Log.i(TAG, "copied jar to private storage (read-only): " + dst.getAbsolutePath());
         return dst;
     }
 
