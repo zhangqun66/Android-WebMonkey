@@ -74,4 +74,5 @@ android {
 dependencies {
   implementation project(':webview-gm-lib')
   implementation project(':webview-gm-ui')
+  implementation project(':libs:catvod')
 }

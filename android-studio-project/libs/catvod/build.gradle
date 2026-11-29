@@ -1,0 +1,50 @@
+apply from: '../../constants.gradle'
+apply plugin: 'com.android.library'
+
+android {
+  namespace "com.github.catvod"
+
+  compileSdkVersion project.ext.compileSdkVersion
+  buildToolsVersion project.ext.buildToolsVersion
+
+  compileOptions {
+    sourceCompatibility project.ext.javaVersion
+    targetCompatibility project.ext.javaVersion
+  }
+
+  defaultConfig {
+    minSdkVersion    project.ext.minSdkVersion
+    targetSdkVersion project.ext.targetSdkVersion
+  }
+
+  buildTypes {
+    release {
+      debuggable      false
+      jniDebuggable   false
+      shrinkResources false
+      minifyEnabled   false
+    }
+    debug {
+      debuggable      true
+      jniDebuggable   true
+      shrinkResources false
+      minifyEnabled   false
+    }
+  }
+
+  lintOptions {
+    disable 'MissingTranslation'
+    abortOnError true
+  }
+}
+
+dependencies {
+  api 'com.squareup.okhttp3:okhttp:3.12.13'
+  api 'com.google.code.gson:gson:2.11.0'
+  // bean/bili/Resp.java 用 Jsoup 解析标题
+  api 'org.jsoup:jsoup:1.15.3'
+  // utils/Util.java 用 UniversalDetector 探查编码
+  api 'com.googlecode.juniversalchardet:juniversalchardet:1.0.3'
+  // bean/mqitv/Config.java 用 @Nullable
+  api 'androidx.annotation:annotation:1.7.0'
+}
