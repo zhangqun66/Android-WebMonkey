@@ -2,7 +2,10 @@ buildscript {
   repositories {
     google()
     mavenCentral()
-    jcenter()
+    // 第 7 期 fix2：删掉 jcenter()。Gradle 9 彻底删掉了 jcenter() 方法
+    // （Gradle 8.9 还能用；fix1 升到 Gradle 9.3.1 后，run #36 在这里炸了）。
+    // jcenter 仓库 2021 年起只读、早已停服，所有依赖实际都从 google() 和
+    // mavenCentral() 解析，删掉没有影响。
   }
   dependencies {
     // 第 7 期 fix1：AGP 8.7.2 → 9.1.1。libmpv 1.4.0 要求 compileSdk 37，
@@ -24,7 +27,7 @@ allprojects {
   repositories {
     google()
     mavenCentral()
-    jcenter()
+    // 第 7 期 fix2：同上，删掉 jcenter()（Gradle 9 已删此方法）。
   }
 }
 
