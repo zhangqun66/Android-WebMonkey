@@ -10,10 +10,14 @@ import com.github.catvod.crawler.Spider;
 
 import org.json.JSONObject;
 
+import android.content.ContentValues;
+import android.net.Uri;
+import android.provider.MediaStore;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileWriter;
+import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -103,64 +107,41 @@ public class SpiderRuntime {
     }
 
     /**
-     * 把验证结果写进 App 专属目录的文件，文件管理器打开就能看，不用靠 logcat 也不用盯着 Toast：
-     * /storage/emulated/0/Android/data/com.github.warren_bank.webmonkey/files/spider-verify.txt
-     * （App 专属目录，写文件不需要额外权限。）
+     * 把验证结果写进 Download 目录（spider-verify.txt），文件管理器打开就能看。
+     * 用 MediaStore 写，Android 10+ 不需要额外权限；写失败再兜底到 App 专属目录。
+     * 注意：之前那版写到了 App 专属目录（Android/data/...），Android 11+ 上别的
+     * 应用和文件管理器都进不去，等于白写了，这版改过来。
      */
     private static void writeResultFile(Application app, String text) {
+        String content = text + "\n" + (lastVerifyJson == null ? "" : lastVerifyJson + "\n");
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, "spider-verify.txt");
+                values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = app.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    OutputStream os = app.getContentResolver().openOutputStream(uri);
+                    os.write(content.getBytes("UTF-8"));
+                    os.close();
+                    Log.i(TAG, "[spider-verify] result written to Download/spider-verify.txt");
+                    return;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "[spider-verify] MediaStore write failed: " + e.getMessage());
+            }
+        }
         try {
             File dir = app.getExternalFilesDir(null);
             if (dir == null) return;
             File f = new File(dir, "spider-verify.txt");
             FileWriter w = new FileWriter(f, false);
-            w.write(text + "\n");
-            if (lastVerifyJson != null) w.write(lastVerifyJson + "\n");
+            w.write(content);
             w.close();
             Log.i(TAG, "[spider-verify] result written to " + f.getAbsolutePath());
         } catch (Exception e) {
             Log.w(TAG, "[spider-verify] write result file failed: " + e.getMessage());
-        }
-    }
-
-    /** 走 jar 里的真 CntvSpider。成功且 class 非空返回 true，否则返回 false 让调用方走兜底。 */
-    private static boolean tryJar(Site cntv) {
-        String jarPath = api.getConfig().getSpiderJar();
-        File jar = new File(jarPath);
-        if (!jar.isFile()) {
-            Log.w(TAG, "[spider-verify] jar not found: " + jarPath + "，先用内置测试站；把 sojar.jar 放到这个路径再重启 App 就走 jar");
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-            Log.w(TAG, "[spider-verify] jar exists but no all-files access: 请到 设置 → 应用 → WebMonkey → 授予“所有文件访问权限”，再重启 App；这次先用内置测试站");
-            return false;
-        }
-        try {
-            String json = api.homeContent("cntv");
-            int n = classCount(json);
-            lastVerifySource = "jar:CntvSpider";
-            lastVerifyJson = json;
-            lastVerifyClassCount = n;
-            Log.i(TAG, "[spider-verify] jar CntvSpider homeContent: class=" + n + " json=" + json);
-            return n > 0;
-        } catch (Exception e) {
-            Log.e(TAG, "[spider-verify] jar CntvSpider failed: " + e.getMessage());
-            return false;
-        }
-    }
-
-    /** 兜底：内置 TestSpider，只验证 SiteApi 链路本身，不依赖 jar。 */
-    private static void tryBuiltin(Application app) {
-        try {
-            Spider spider = new TestSpider();
-            spider.init(app.getApplicationContext(), "");
-            String json = spider.homeContent(true);
-            int n = classCount(json);
-            lastVerifySource = "builtin:TestSpider";
-            lastVerifyJson = json;
-            lastVerifyClassCount = n;
-            Log.i(TAG, "[spider-verify] builtin TestSpider homeContent: class=" + n + " json=" + json);
-        } catch (Exception e) {
-            Log.e(TAG, "[spider-verify] builtin TestSpider failed", e);
         }
     }
 
