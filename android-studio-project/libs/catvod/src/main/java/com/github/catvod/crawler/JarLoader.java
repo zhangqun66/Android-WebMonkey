@@ -4,6 +4,10 @@ import android.content.Context;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.util.Map;
 
@@ -34,6 +38,8 @@ public class JarLoader {
     private final File dexOptDir;
     private DexClassLoader loader;
     private String loadedJar;
+    private long loadedJarModified;
+    private long loadedJarLength;
 
     public JarLoader(Context context) {
         this.appContext = context.getApplicationContext();
@@ -42,12 +48,39 @@ public class JarLoader {
 
     public synchronized void load(String jarPath) throws Exception {
         if (jarPath == null) throw new IllegalArgumentException("jarPath is null");
-        if (jarPath.equals(loadedJar) && loader != null) return;
         File jar = new File(jarPath);
         if (!jar.isFile()) throw new IllegalArgumentException("jar not found: " + jarPath);
-        loader = new DexClassLoader(jar.getAbsolutePath(), dexOptDir.getAbsolutePath(), null, getClass().getClassLoader());
+        // 同一个源文件没变过就不重建加载器；变了（mtime/大小）才重拷、重建。
+        if (jarPath.equals(loadedJar) && loader != null
+                && jar.lastModified() == loadedJarModified && jar.length() == loadedJarLength) return;
+        // Android 8+ 拒绝从可写位置加载 dex（"Writable dex file ... is not allowed"）：
+        // /sdcard 上的 jar 可写，必须先拷一份到 App 私有目录再加载。
+        File privateJar = copyToPrivate(jar);
+        loader = new DexClassLoader(privateJar.getAbsolutePath(), dexOptDir.getAbsolutePath(), null, getClass().getClassLoader());
         loadedJar = jarPath;
-        Log.i(TAG, "loaded jar: " + jarPath);
+        loadedJarModified = jar.lastModified();
+        loadedJarLength = jar.length();
+        Log.i(TAG, "loaded jar: " + jarPath + " (private copy: " + privateJar.getAbsolutePath() + ")");
+    }
+
+    /**
+     * 把 jar 拷到 App 私有目录（getDir("spiders")），源文件没变就直接复用已拷好的那份。
+     * 私有目录只有本 App 能写，DexClassLoader 才肯加载。
+     */
+    private File copyToPrivate(File src) throws Exception {
+        File dir = appContext.getDir("spiders", Context.MODE_PRIVATE);
+        File dst = new File(dir, src.getName());
+        if (dst.isFile() && dst.lastModified() == src.lastModified() && dst.length() == src.length()) return dst;
+        InputStream in = new FileInputStream(src);
+        OutputStream out = new FileOutputStream(dst);
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        out.close();
+        in.close();
+        dst.setLastModified(src.lastModified());
+        Log.i(TAG, "copied jar to private storage: " + dst.getAbsolutePath());
+        return dst;
     }
 
     public synchronized Spider getSpider(String key, String api, String ext, String jar) throws Exception {
