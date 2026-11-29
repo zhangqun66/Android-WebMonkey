@@ -1,247 +1,288 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 第 5 期原生首页：顶栏（logo+搜索）/ 站点横滑条 / 分类横滑条（单行）/ 筛选 / 海报墙 / 加载更多 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 第 6 期原生首页：流光背景 / 顶栏（品牌+搜索+主题）/ 站点横滑条 / 分类横滑条 + 全部分类 / 筛选 / 海报墙 / 加载更多
+     安全区：根布局 fitsSystemWindows，内容不压状态栏/导航栏；GridView 底部留导航栏高度。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_layout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="#0d1017">
+    android:fitsSystemWindows="true"
+    android:background="#080808">
 
-    <!-- 顶栏 -->
+    <com.github.warren_bank.webmonkey.spider.GlowBackgroundView
+        android:id="@+id/glow_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <!-- 顶栏：品牌 ▶ 影视 + 圆角搜索框 + 搜索按钮 + 主题按钮 🎨 -->
+        <LinearLayout
+            android:id="@+id/header_bar"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="影"
-            android:textColor="#ffffff"
-            android:textSize="21sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="视"
-            android:textColor="#e5484d"
-            android:textSize="21sp"
-            android:textStyle="bold" />
-
-        <EditText
-            android:id="@+id/et_search"
-            android:layout_width="0dp"
-            android:layout_height="36dp"
-            android:layout_weight="1"
-            android:layout_marginLeft="10dp"
-            android:layout_marginRight="8dp"
-            android:background="@drawable/bg_spider_search"
-            android:hint="搜影片…"
-            android:textColor="#e8eaf0"
-            android:textColorHint="#7d8698"
-            android:textSize="14sp"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:singleLine="true"
-            android:imeOptions="actionSearch" />
-
-        <Button
-            android:id="@+id/btn_search"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:background="@drawable/bg_spider_btn_primary"
-            android:text="搜索"
-            android:textColor="#ffffff"
-            android:textSize="14sp"
-            android:minWidth="0dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
             android:paddingLeft="14dp"
-            android:paddingRight="14dp" />
-    </LinearLayout>
+            android:paddingRight="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp">
 
-    <!-- 站点：单行横滑 -->
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:scrollbars="none"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="8dp">
+            <TextView
+                android:id="@+id/tv_brand"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="▶ 影视"
+                android:textColor="#ffffff"
+                android:textSize="20sp"
+                android:textStyle="bold" />
 
-        <LinearLayout
-            android:id="@+id/tabs_row"
-            android:layout_width="wrap_content"
+            <EditText
+                android:id="@+id/et_search"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginLeft="10dp"
+                android:layout_marginRight="8dp"
+                android:background="@drawable/bg_spider_search"
+                android:hint="搜影片…"
+                android:textColor="#e8eaf0"
+                android:textColorHint="#7d8698"
+                android:textSize="14sp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:singleLine="true"
+                android:imeOptions="actionSearch" />
+
+            <Button
+                android:id="@+id/btn_search"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_spider_btn_primary"
+                android:text="搜索"
+                android:textColor="#ffffff"
+                android:textSize="14sp"
+                android:minWidth="0dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp" />
+
+            <Button
+                android:id="@+id/btn_theme"
+                android:layout_width="40dp"
+                android:layout_height="36dp"
+                android:layout_marginLeft="8dp"
+                android:background="@drawable/bg_spider_btn"
+                android:text="🎨"
+                android:textSize="16sp"
+                android:minWidth="0dp"
+                android:paddingLeft="0dp"
+                android:paddingRight="0dp" />
+        </LinearLayout>
+
+        <!-- 站点：单行横滑 -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
+            android:scrollbars="none"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="8dp">
 
-    <!-- 栏目小标题 -->
-    <TextView
-        android:id="@+id/tv_section"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="栏目"
-        android:textColor="#ffffff"
-        android:textSize="16sp"
-        android:textStyle="bold"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="10dp" />
+            <LinearLayout
+                android:id="@+id/tabs_row"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
 
-    <!-- 分类：单行横滑（用户明确要求：只占一行，左右拉动，不要换行堆积） -->
-    <HorizontalScrollView
-        android:id="@+id/chips_scroll"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:scrollbars="none"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="10dp">
-
-        <LinearLayout
-            android:id="@+id/chips_row"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
-
-    <!-- 筛选组（有才显示，每组一行：名字 + 横滑选项） -->
-    <LinearLayout
-        android:id="@+id/filter_box"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp" />
-
-    <!-- 搜索模式条：平时隐藏，搜索时显示“搜索「xxx」· N 条 + 返回” -->
-    <LinearLayout
-        android:id="@+id/search_bar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:paddingBottom="10dp"
-        android:visibility="gone">
-
+        <!-- 栏目小标题 -->
         <TextView
-            android:id="@+id/tv_search_title"
-            android:layout_width="0dp"
+            android:id="@+id/tv_section"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:text="栏目"
             android:textColor="#ffffff"
             android:textSize="16sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btn_back_to_cat"
-            android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:background="@drawable/bg_spider_btn"
-            android:text="返回"
-            android:textColor="#dfe3ee"
-            android:textSize="13sp"
-            android:minWidth="0dp"
-            android:paddingLeft="14dp"
-            android:paddingRight="14dp" />
-    </LinearLayout>
-
-    <!-- 内容区：海报墙 + 加载圈 + 报错 + 空态 -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <GridView
-            android:id="@+id/grid"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:numColumns="3"
-            android:verticalSpacing="12dp"
-            android:horizontalSpacing="12dp"
-            android:stretchMode="columnWidth"
-            android:gravity="center"
+            android:textStyle="bold"
             android:paddingLeft="14dp"
             android:paddingRight="14dp"
             android:paddingTop="6dp"
-            android:paddingBottom="12dp"
-            android:clipToPadding="false"
-            android:scrollbars="vertical" />
+            android:paddingBottom="10dp" />
 
-        <ProgressBar
-            android:id="@+id/progress"
-            style="?android:attr/progressBarStyleLarge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:visibility="gone" />
-
+        <!-- 分类：单行横滑 + 右侧“☰ 全部分类”按钮 -->
         <LinearLayout
-            android:id="@+id/error_box"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="10dp">
+
+            <HorizontalScrollView
+                android:id="@+id/chips_scroll"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/chips_row"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <Button
+                android:id="@+id/btn_all_cats"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginLeft="8dp"
+                android:background="@drawable/bg_spider_btn"
+                android:text="☰ 全部分类"
+                android:textColor="#dfe3ee"
+                android:textSize="13sp"
+                android:minWidth="0dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp" />
+        </LinearLayout>
+
+        <!-- 筛选组（有才显示，每组一行：名字 + 横滑选项） -->
+        <LinearLayout
+            android:id="@+id/filter_box"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:gravity="center"
-            android:padding="16dp"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp" />
+
+        <!-- 搜索模式条：平时隐藏，搜索时显示“搜索「xxx」· N 条 + 返回” -->
+        <LinearLayout
+            android:id="@+id/search_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="10dp"
             android:visibility="gone">
 
             <TextView
-                android:id="@+id/tv_error"
-                android:layout_width="match_parent"
+                android:id="@+id/tv_search_title"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_spider_error"
-                android:textColor="#ff9a9e"
-                android:textSize="13sp"
-                android:padding="12dp" />
+                android:layout_weight="1"
+                android:textColor="#ffffff"
+                android:textSize="16sp"
+                android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btn_retry"
+                android:id="@+id/btn_back_to_cat"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_spider_btn"
+                android:text="返回"
+                android:textColor="#dfe3ee"
+                android:textSize="13sp"
+                android:minWidth="0dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp" />
+        </LinearLayout>
+
+        <!-- 内容区：海报墙 + 加载圈 + 报错 + 空态 -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <GridView
+                android:id="@+id/grid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:numColumns="3"
+                android:verticalSpacing="12dp"
+                android:horizontalSpacing="12dp"
+                android:stretchMode="columnWidth"
+                android:gravity="center"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="12dp"
+                android:clipToPadding="false"
+                android:scrollbars="vertical" />
+
+            <ProgressBar
+                android:id="@+id/progress"
+                style="?android:attr/progressBarStyleLarge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_gravity="center"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/error_box"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:orientation="vertical"
+                android:gravity="center"
+                android:padding="16dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tv_error"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_spider_error"
+                    android:textColor="#ff9a9e"
+                    android:textSize="13sp"
+                    android:padding="12dp" />
+
+                <Button
+                    android:id="@+id/btn_retry"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_spider_btn"
+                    android:text="重试"
+                    android:textColor="#dfe3ee"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/empty_view"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:text="这里什么都没有&#10;换个分类或站点试试"
+                android:textColor="#7d8698"
+                android:textSize="14sp"
+                android:lineSpacingMultiplier="1.8"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- 加载更多 -->
+        <LinearLayout
+            android:id="@+id/more_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingTop="6dp"
+            android:paddingBottom="12dp">
+
+            <Button
+                android:id="@+id/btn_more"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:background="@drawable/bg_spider_btn"
-                android:text="重试"
+                android:text="加载更多"
                 android:textColor="#dfe3ee"
                 android:textSize="14sp" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/empty_view"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:gravity="center"
-            android:text="这里什么都没有&#10;换个分类或站点试试"
-            android:textColor="#7d8698"
-            android:textSize="14sp"
-            android:lineSpacingMultiplier="1.8"
-            android:visibility="gone" />
-    </FrameLayout>
-
-    <!-- 加载更多 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center"
-        android:paddingTop="6dp"
-        android:paddingBottom="12dp">
-
-        <Button
-            android:id="@+id/btn_more"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_spider_btn"
-            android:text="加载更多"
-            android:textColor="#dfe3ee"
-            android:textSize="14sp" />
     </LinearLayout>
-
-</LinearLayout>
+</FrameLayout>

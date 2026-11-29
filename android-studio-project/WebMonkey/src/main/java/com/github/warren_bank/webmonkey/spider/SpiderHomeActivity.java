@@ -4,6 +4,7 @@ import com.github.warren_bank.webmonkey.R;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -16,6 +17,7 @@ import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -30,14 +32,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * SpiderHomeActivity：第 5 期原生首页（替代 WebView 版 index.html 的 #/home）。
+ * SpiderHomeActivity：第 6 期原生首页（网页版 index.html 设计语言的原生移植）。
  *
- * 布局是真 XML（activity_spider_home.xml），不是网页：
- * 顶栏（logo + 搜索）/ 站点横滑条 / 分类横滑条（单行，只占一行，左右拉动）/
- * 筛选组 / 海报墙（GridView 3 列）/ 加载更多。
- * 点视频直接 Intent 进 SpiderDetailActivity，不走 WebView 的 hash 路由
- * （网页版点详情要等 hashchange 事件，实测慢 4~17 秒，原生没有这个问题）。
+ * 布局是真 XML（activity_spider_home.xml）+ 流光背景 GlowBackgroundView：
+ * 顶栏（品牌 ▶ 影视 + 圆角搜索框 + 搜索按钮 + 主题按钮 🎨）/
+ * 站点横滑条 / 分类横滑条（单行）+ 右侧“☰ 全部分类”按钮（底抽屉列出全部）/
+ * 筛选组 / 海报墙（5 种排版）/ 加载更多。
+ * 主题按钮点开底抽屉：📐 排版模式 + ✨ 全光谱流光主题（11 款），存在
+ * SharedPreferences "spider_ui"，切主题后重建 Activity 生效，切排版即时生效。
+ * 点视频直接 Intent 进 SpiderDetailActivity，不走 WebView 的 hash 路由。
  *
+ * 安全区：根布局 fitsSystemWindows + 状态栏/导航栏按主题着色（API 21+ 才调），
+ * GridView 和加载更多条底部留出导航栏高度；不用全屏 immersive 模式。
  * 所有 spider 调用都在后台线程做，结果回主线程画；失败返回 "{}"，原因用
  * SiteApi.getLastError() 取出来显示。序号（seq）用来丢弃过期结果。
  */
@@ -65,8 +71,16 @@ public class SpiderHomeActivity extends Activity {
     private int catSeq = 0;
     private Runnable retryAction;
 
+    private SpiderTheme theme;
+    private String layoutMode;
+
+    private GlowBackgroundView glowBg;
+    private LinearLayout headerBar;
+    private TextView tvBrand;
     private EditText etSearch;
     private Button btnSearch;
+    private Button btnTheme;
+    private Button btnAllCats;
     private LinearLayout tabsRow;
     private LinearLayout chipsRow;
     private HorizontalScrollView chipsScroll;
@@ -80,6 +94,7 @@ public class SpiderHomeActivity extends Activity {
     private LinearLayout errorBox;
     private TextView tvError;
     private TextView emptyView;
+    private LinearLayout moreBar;
     private Button btnMore;
     private Button btnRetry;
 
@@ -90,18 +105,31 @@ public class SpiderHomeActivity extends Activity {
         SpiderLog.init(this);
         SpiderLog.log("native home onCreate");
 
-        // 状态栏：宿主浏览器是全屏主题，默认会让内容顶到状态栏下面去；
-        // 这里把全屏/透过状态栏的旗子都清掉，内容从状态栏下面开始排。
+        theme = SpiderTheme.load(this);
+        layoutMode = SpiderTheme.loadLayout(this);
+
+        // 状态栏/导航栏：宿主浏览器是全屏主题，默认会让内容顶到状态栏下面去；
+        // 这里把全屏/透过状态栏的旗子都清掉，内容从状态栏下面开始排，
+        // 再按当前主题给两个系统栏着色（API 21+ 才调）。
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
                 | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(theme.topBg);
+            getWindow().setNavigationBarColor(theme.bg);
+        }
 
         setContentView(R.layout.activity_spider_home);
 
+        glowBg = (GlowBackgroundView) findViewById(R.id.glow_bg);
+        headerBar = (LinearLayout) findViewById(R.id.header_bar);
+        tvBrand = (TextView) findViewById(R.id.tv_brand);
         etSearch = (EditText) findViewById(R.id.et_search);
         btnSearch = (Button) findViewById(R.id.btn_search);
+        btnTheme = (Button) findViewById(R.id.btn_theme);
+        btnAllCats = (Button) findViewById(R.id.btn_all_cats);
         tabsRow = (LinearLayout) findViewById(R.id.tabs_row);
         chipsRow = (LinearLayout) findViewById(R.id.chips_row);
         chipsScroll = (HorizontalScrollView) findViewById(R.id.chips_scroll);
@@ -115,10 +143,14 @@ public class SpiderHomeActivity extends Activity {
         errorBox = (LinearLayout) findViewById(R.id.error_box);
         tvError = (TextView) findViewById(R.id.tv_error);
         emptyView = (TextView) findViewById(R.id.empty_view);
+        moreBar = (LinearLayout) findViewById(R.id.more_bar);
         btnMore = (Button) findViewById(R.id.btn_more);
         btnRetry = (Button) findViewById(R.id.btn_retry);
 
-        adapter = new VideoAdapter(this, videos);
+        applyTheme();
+        applyLayoutMode();
+
+        adapter = new VideoAdapter(this, videos, theme, layoutMode);
         grid.setAdapter(adapter);
         grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
@@ -145,6 +177,40 @@ public class SpiderHomeActivity extends Activity {
                 return false;
             }
         });
+        btnTheme.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SpiderSheet.showHomeSheet(SpiderHomeActivity.this, theme, layoutMode,
+                        new SpiderSheet.HomeSheetListener() {
+                    @Override
+                    public void onLayoutSelected(String layout) {
+                        layoutMode = layout;
+                        SpiderTheme.saveLayout(SpiderHomeActivity.this, layout);
+                        applyLayoutMode();
+                        SpiderLog.log("native home layout=" + layout);
+                    }
+
+                    @Override
+                    public void onThemeSelected(String themeKey) {
+                        SpiderTheme.saveTheme(SpiderHomeActivity.this, themeKey);
+                        SpiderLog.log("native home theme=" + themeKey + " recreate");
+                        recreate();
+                    }
+                });
+            }
+        });
+        btnAllCats.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SpiderSheet.showCategoriesSheet(SpiderHomeActivity.this, theme, cats, currentTid,
+                        new SpiderSheet.CategoryListener() {
+                    @Override
+                    public void onCategorySelected(SpiderHelper.Category c) {
+                        loadCategory(c.typeId, c.typeName, true);
+                    }
+                });
+            }
+        });
         btnMore.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -165,6 +231,70 @@ public class SpiderHomeActivity extends Activity {
         });
 
         loadHome();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 主题 + 排版（动态着色都在代码里做，静态 drawable 改不了主题色）
+    // ---------------------------------------------------------------------------------------------
+
+    /** 根背景、header、搜索框、按钮、文字主/次色、卡片背景都跟随主题。 */
+    private void applyTheme() {
+        glowBg.setTheme(theme);
+        headerBar.setBackgroundColor(theme.topBg);
+        tvBrand.setTextColor(theme.text);
+        etSearch.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.border, 20));
+        etSearch.setTextColor(theme.text);
+        etSearch.setHintTextColor(theme.textSub);
+        btnSearch.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnSearch.setTextColor(theme.accentText);
+        btnTheme.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnAllCats.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnAllCats.setTextColor(theme.text);
+        tvSection.setTextColor(theme.text);
+        tvSearchTitle.setTextColor(theme.text);
+        btnBackToCat.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnBackToCat.setTextColor(theme.text);
+        btnMore.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnMore.setTextColor(theme.text);
+        btnRetry.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnRetry.setTextColor(theme.text);
+        emptyView.setTextColor(theme.textSub);
+        // 底部留出导航栏高度，加载更多条不被导航栏遮住
+        int navH = navBarHeight();
+        grid.setPadding(dp(14), dp(6), dp(14), dp(12) + navH);
+        moreBar.setPadding(0, dp(6), 0, dp(12) + navH);
+        renderTabs();
+        renderChips();
+        renderChipsSelected();
+        if (adapter != null) adapter.setTheme(theme);
+    }
+
+    /** 排版模式：3列/2列/巨幕 = GridView 列数 3/2/1 + 海报 item；图文快选/文字流 = 1 列行式/纯文字 item。 */
+    private void applyLayoutMode() {
+        int cols = 3;
+        if (SpiderTheme.LAYOUT_COMPACT.equals(layoutMode)) cols = 2;
+        if (SpiderTheme.LAYOUT_FEED.equals(layoutMode)
+                || SpiderTheme.LAYOUT_LIST_IMG.equals(layoutMode)
+                || SpiderTheme.LAYOUT_LIST_TEXT.equals(layoutMode)) cols = 1;
+        grid.setNumColumns(cols);
+        if (SpiderTheme.LAYOUT_LIST_IMG.equals(layoutMode)
+                || SpiderTheme.LAYOUT_LIST_TEXT.equals(layoutMode)) {
+            grid.setVerticalSpacing(dp(2));
+            grid.setHorizontalSpacing(dp(0));
+        } else {
+            grid.setVerticalSpacing(dp(12));
+            grid.setHorizontalSpacing(dp(12));
+        }
+        if (adapter != null) {
+            adapter.setLayoutMode(layoutMode);
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    private int navBarHeight() {
+        int id = getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+        if (id > 0) return getResources().getDimensionPixelSize(id);
+        return 0;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -294,8 +424,8 @@ public class SpiderHomeActivity extends Activity {
         TextView chip = new TextView(this);
         chip.setText(text == null ? "" : text);
         chip.setTextSize(13);
-        chip.setTextColor(0xFFC3CADB);
-        chip.setBackgroundResource(R.drawable.bg_spider_chip);
+        chip.setTextColor(theme.textSub);
+        chip.setBackground(SpiderTheme.chipOff(this, theme));
         chip.setPadding(dp(13), dp(6), dp(13), dp(6));
         chip.setSingleLine(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -306,8 +436,8 @@ public class SpiderHomeActivity extends Activity {
     }
 
     private void setChipOn(TextView chip, boolean on) {
-        chip.setBackgroundResource(on ? R.drawable.bg_spider_chip_on : R.drawable.bg_spider_chip);
-        chip.setTextColor(on ? 0xFFFFFFFF : 0xFFC3CADB);
+        chip.setBackground(on ? SpiderTheme.chipOn(this, theme) : SpiderTheme.chipOff(this, theme));
+        chip.setTextColor(on ? theme.accentText : theme.textSub);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -417,7 +547,7 @@ public class SpiderHomeActivity extends Activity {
             TextView label = new TextView(this);
             label.setText(f.name);
             label.setTextSize(12);
-            label.setTextColor(0xFF7D8698);
+            label.setTextColor(theme.textSub);
             label.setPadding(0, dp(6), 0, dp(6));
             filterBox.addView(label);
             HorizontalScrollView hsv = new HorizontalScrollView(this);
@@ -529,6 +659,7 @@ public class SpiderHomeActivity extends Activity {
         searchKey = key;
         tvSection.setVisibility(View.GONE);
         chipsScroll.setVisibility(View.GONE);
+        btnAllCats.setVisibility(View.GONE);
         filterBox.setVisibility(View.GONE);
         searchBar.setVisibility(View.VISIBLE);
         tvSearchTitle.setText("搜索「" + key + "」");
@@ -600,6 +731,7 @@ public class SpiderHomeActivity extends Activity {
         searchBar.setVisibility(View.GONE);
         tvSection.setVisibility(View.VISIBLE);
         chipsScroll.setVisibility(View.VISIBLE);
+        btnAllCats.setVisibility(View.VISIBLE);
         filterBox.setVisibility(View.VISIBLE);
         emptyView.setText("这里什么都没有\n换个分类或站点试试");
         updateMoreButton();
@@ -638,7 +770,7 @@ public class SpiderHomeActivity extends Activity {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // 海报墙适配器
+    // 海报墙适配器：5 种排版共用一个适配器，按 layoutMode 换 item 布局
     // ---------------------------------------------------------------------------------------------
 
     private static class VideoAdapter extends BaseAdapter {
@@ -646,11 +778,24 @@ public class SpiderHomeActivity extends Activity {
         private final Activity activity;
         private final List<SpiderHelper.Vod> data;
         private final LayoutInflater inflater;
+        private SpiderTheme theme;
+        private String layoutMode;
 
-        VideoAdapter(Activity activity, List<SpiderHelper.Vod> data) {
+        VideoAdapter(Activity activity, List<SpiderHelper.Vod> data,
+                SpiderTheme theme, String layoutMode) {
             this.activity = activity;
             this.data = data;
             this.inflater = LayoutInflater.from(activity);
+            this.theme = theme;
+            this.layoutMode = layoutMode;
+        }
+
+        void setTheme(SpiderTheme t) {
+            this.theme = t;
+        }
+
+        void setLayoutMode(String mode) {
+            this.layoutMode = mode;
         }
 
         @Override
@@ -669,11 +814,72 @@ public class SpiderHomeActivity extends Activity {
         }
 
         @Override
+        public int getViewTypeCount() {
+            return 3;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            if (SpiderTheme.LAYOUT_LIST_IMG.equals(layoutMode)) return 1;
+            if (SpiderTheme.LAYOUT_LIST_TEXT.equals(layoutMode)) return 2;
+            return 0;
+        }
+
+        @Override
         public View getView(int position, View convertView, ViewGroup parent) {
+            int type = getItemViewType(position);
+            SpiderHelper.Vod v = data.get(position);
+            String name = v.vod_name == null ? "" : v.vod_name;
+            if (type == 2) {
+                // 极速文字流：只有标题行
+                TextHolder th;
+                if (convertView == null) {
+                    convertView = inflater.inflate(R.layout.item_spider_text, parent, false);
+                    th = new TextHolder();
+                    th.name = (TextView) convertView.findViewById(R.id.tv_name);
+                    convertView.setTag(th);
+                } else {
+                    th = (TextHolder) convertView.getTag();
+                }
+                th.name.setText(name.length() > 0 ? name : "未知");
+                th.name.setTextColor(theme.text);
+                return convertView;
+            }
+            if (type == 1) {
+                // 图文快选：56dp 缩略图 + 标题 + 副标题
+                RowHolder rh;
+                if (convertView == null) {
+                    convertView = inflater.inflate(R.layout.item_spider_row, parent, false);
+                    rh = new RowHolder();
+                    rh.poster = (ImageView) convertView.findViewById(R.id.iv_poster);
+                    rh.initial = (TextView) convertView.findViewById(R.id.tv_initial);
+                    rh.badge = (TextView) convertView.findViewById(R.id.tv_badge);
+                    rh.name = (TextView) convertView.findViewById(R.id.tv_name);
+                    rh.sub = (TextView) convertView.findViewById(R.id.tv_sub);
+                    convertView.setTag(rh);
+                } else {
+                    rh = (RowHolder) convertView.getTag();
+                }
+                rh.name.setText(name.length() > 0 ? name : "未知");
+                rh.name.setTextColor(theme.text);
+                rh.sub.setText(rowSub(v));
+                rh.sub.setTextColor(theme.textSub);
+                rh.initial.setText(name.length() > 0 ? String.valueOf(name.charAt(0)) : "?");
+                if (v.vod_remarks != null && v.vod_remarks.length() > 0) {
+                    rh.badge.setVisibility(View.VISIBLE);
+                    rh.badge.setText(v.vod_remarks);
+                } else {
+                    rh.badge.setVisibility(View.GONE);
+                }
+                PosterLoader.loadInto(rh.poster, v.vod_pic);
+                return convertView;
+            }
+            // 海报：3列 / 2列 / 巨幕（只改海报高度）
             Holder h;
             if (convertView == null) {
                 convertView = inflater.inflate(R.layout.item_spider_video, parent, false);
                 h = new Holder();
+                h.posterBox = (FrameLayout) convertView.findViewById(R.id.poster_box);
                 h.poster = (ImageView) convertView.findViewById(R.id.iv_poster);
                 h.initial = (TextView) convertView.findViewById(R.id.tv_initial);
                 h.badge = (TextView) convertView.findViewById(R.id.tv_badge);
@@ -682,9 +888,17 @@ public class SpiderHomeActivity extends Activity {
             } else {
                 h = (Holder) convertView.getTag();
             }
-            SpiderHelper.Vod v = data.get(position);
-            String name = v.vod_name == null ? "" : v.vod_name;
+            int posterH = 150;
+            if (SpiderTheme.LAYOUT_COMPACT.equals(layoutMode)) posterH = 200;
+            if (SpiderTheme.LAYOUT_FEED.equals(layoutMode)) posterH = 300;
+            ViewGroup.LayoutParams lp = h.posterBox.getLayoutParams();
+            int px = Math.round(posterH * activity.getResources().getDisplayMetrics().density);
+            if (lp.height != px) {
+                lp.height = px;
+                h.posterBox.setLayoutParams(lp);
+            }
             h.name.setText(name.length() > 0 ? name : "未知");
+            h.name.setTextColor(theme.text);
             h.initial.setText(name.length() > 0 ? String.valueOf(name.charAt(0)) : "?");
             if (v.vod_remarks != null && v.vod_remarks.length() > 0) {
                 h.badge.setVisibility(View.VISIBLE);
@@ -696,10 +910,37 @@ public class SpiderHomeActivity extends Activity {
             return convertView;
         }
 
+        private String rowSub(SpiderHelper.Vod v) {
+            StringBuilder sb = new StringBuilder();
+            if (v.vod_year != null && v.vod_year.length() > 0) sb.append(v.vod_year);
+            if (v.vod_area != null && v.vod_area.length() > 0) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(v.vod_area);
+            }
+            if (v.vod_remarks != null && v.vod_remarks.length() > 0) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(v.vod_remarks);
+            }
+            return sb.toString();
+        }
+
         private static class Holder {
+            FrameLayout posterBox;
             ImageView poster;
             TextView initial;
             TextView badge;
+            TextView name;
+        }
+
+        private static class RowHolder {
+            ImageView poster;
+            TextView initial;
+            TextView badge;
+            TextView name;
+            TextView sub;
+        }
+
+        private static class TextHolder {
             TextView name;
         }
     }

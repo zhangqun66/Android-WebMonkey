@@ -5,6 +5,11 @@
 
   <uses-permission android:name="android.permission.INTERNET" />
 
+  <!-- 第 6 期：后台播放要起前台 Service（Android 9+ 要求 FOREGROUND_SERVICE 权限；
+       Android 14+ 还要求 FOREGROUND_SERVICE_MEDIA_PLAYBACK） -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
   <!-- 第 1 期：读 /storage/emulated/0/lz/sojar.jar 需要所有文件访问权限（Android 11+） -->
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
@@ -85,6 +90,13 @@
       android:name=".spider.SpiderPlayerActivity"
       android:label="影视"
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:supportsPictureInPicture="true"
+      android:exported="false" />
+
+    <!-- 第 6 期：后台播放服务（前台 Service，mediaPlayback 类型，不导出） -->
+    <service
+      android:name=".spider.SpiderPlaybackService"
+      android:foregroundServiceType="mediaPlayback"
       android:exported="false" />
 
     <activity

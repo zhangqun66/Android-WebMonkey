@@ -3,13 +3,23 @@ package com.github.warren_bank.webmonkey.spider;
 import com.github.warren_bank.webmonkey.R;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -24,37 +34,62 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
- * SpiderPlayerActivity：第 5 期原生播放页（替代 WebView 版 index.html 的 #/play）。
+ * SpiderPlayerActivity：第 6 期原生播放页（SurfaceView + MediaPlayer + 功能按钮）。
  *
- * 关键修复：网页版 <video> 发不出 playerContent 里带的自定义请求头
+ * 关键修复（第 5 期已有）：网页版 <video> 发不出 playerContent 里带的自定义请求头
  * （User-Agent / Referer），央视 HLS 拿不到数据所以播不了。
  * 这里用 android.media.MediaPlayer + SurfaceView，
  * setDataSource(Context, Uri, headers) 把 header 原样带上，站内就能直接播。
  *
+ * 第 6 期新增的控制条功能按钮：
+ *   倍速（0.5/0.75/1/1.25/1.5/2 循环，API 23+ 才调，低版本提示不支持）/
+ *   后台播放（交给 SpiderPlaybackService 前台 Service 继续播，同一时间只存在一个
+ *   MediaPlayer；Activity 退出/按 Home 后声音继续，通知栏能暂停/停止）/
+ *   小窗 PiP（API 26+ 才调，进画中画后隐藏控制条）/
+ *   全屏切换（横竖屏切换）/ 下一集（同源下一集，没有就提示）/ 外部播放器（已有）。
  * parse=1 的地址要先解析才能播，不是直链——不硬播，只显示提示 + 外部播放器按钮。
  * 旋转不重建（manifest 里配了 configChanges），Surface 重建后重新挂 display 接着播。
  */
 public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Callback {
+
+    private static final float[] SPEEDS = new float[] { 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
+    private static final String[] SPEED_LABELS = new String[] {
+            "0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x" };
 
     private String siteKey;
     private String flag;
     private String epUrl;
     private String title;
     private String epName;
+    private ArrayList<SpiderHelper.Episode> eps = new ArrayList<SpiderHelper.Episode>();
+    private int epIndex = -1;
 
     private MediaPlayer player;
     private boolean surfaceReady = false;
     private boolean prepared = false;
     private boolean wasPlaying = false;
     private String playUrl = "";
+    private Map<String, String> playHeaders = new HashMap<String, String>();
+    private int parseFlag = 0;
     private int videoW = 0;
     private int videoH = 0;
     private int adjustRetries = 0;
+    private int speedIdx = 2;
+    private int pendingSeek = -1;
 
+    // 后台播放（Service 接管后，Activity 里不再持有自己的 MediaPlayer）
+    private boolean bgActive = false;
+    private boolean bound = false;
+    private SpiderPlaybackService bgService;
+    private int pendingBgPos = 0;
+
+    private SpiderTheme theme;
     private FrameLayout videoBox;
     private SurfaceView surfaceView;
     private SurfaceHolder holder;
@@ -63,12 +98,19 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private TextView tvError;
     private Button btnExtBig;
     private Button btnBackErr;
+    private LinearLayout controlsBox;
     private TextView tvTitle;
     private TextView tvSub;
     private TextView tvNotice;
     private Button btnPlay;
     private SeekBar seekBar;
     private TextView tvTime;
+    private Button btnSpeed;
+    private Button btnBg;
+    private Button btnPip;
+    private Button btnFull;
+    private Button btnNext;
+    private Button btnStopBg;
     private Button btnExt;
     private Button btnBack;
 
@@ -81,11 +123,40 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }
     };
 
+    private ServiceConnection bgConn = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            bgService = ((SpiderPlaybackService.LocalBinder) service).getService();
+            bound = true;
+            bgActive = true;
+            bgService.play(playUrl, playHeaders, pendingBgPos, title, epName);
+            if (surfaceReady) bgService.attachSurface(holder);
+            btnStopBg.setVisibility(View.VISIBLE);
+            btnBg.setText("后台播放中");
+            btnPlay.setText("暂停");
+            handler.removeCallbacks(progressUpdater);
+            handler.post(progressUpdater);
+            SpiderLog.log("native player bg bound pos=" + pendingBgPos);
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            bgService = null;
+            bound = false;
+            bgActive = false;
+            btnStopBg.setVisibility(View.GONE);
+            btnBg.setText("后台播放");
+            SpiderLog.log("native player bg disconnected");
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         SpiderLog.init(this);
+
+        theme = SpiderTheme.load(this);
 
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
                 | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
@@ -93,6 +164,10 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(theme.topBg);
+            getWindow().setNavigationBarColor(theme.bg);
+        }
 
         Intent in = getIntent();
         siteKey = in.getStringExtra("siteKey");
@@ -105,7 +180,15 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         if (epUrl == null) epUrl = "";
         if (title == null) title = "";
         if (epName == null) epName = "";
-        SpiderLog.log("native player onCreate flag=" + flag + " title=" + title + " ep=" + epName);
+        try {
+            ArrayList<SpiderHelper.Episode> got =
+                    (ArrayList<SpiderHelper.Episode>) in.getSerializableExtra("eps");
+            if (got != null) eps = got;
+        } catch (Throwable ignored) {
+        }
+        epIndex = in.getIntExtra("epIndex", -1);
+        SpiderLog.log("native player onCreate flag=" + flag + " title=" + title
+                + " ep=" + epName + " idx=" + epIndex + " eps=" + eps.size());
 
         setContentView(R.layout.activity_spider_player);
 
@@ -118,17 +201,24 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         tvError = (TextView) findViewById(R.id.tv_error);
         btnExtBig = (Button) findViewById(R.id.btn_ext_big);
         btnBackErr = (Button) findViewById(R.id.btn_back_err);
+        controlsBox = (LinearLayout) findViewById(R.id.controls_box);
         tvTitle = (TextView) findViewById(R.id.tv_title);
         tvSub = (TextView) findViewById(R.id.tv_sub);
         tvNotice = (TextView) findViewById(R.id.tv_notice);
         btnPlay = (Button) findViewById(R.id.btn_play);
         seekBar = (SeekBar) findViewById(R.id.seek);
         tvTime = (TextView) findViewById(R.id.tv_time);
+        btnSpeed = (Button) findViewById(R.id.btn_speed);
+        btnBg = (Button) findViewById(R.id.btn_bg);
+        btnPip = (Button) findViewById(R.id.btn_pip);
+        btnFull = (Button) findViewById(R.id.btn_full);
+        btnNext = (Button) findViewById(R.id.btn_next);
+        btnStopBg = (Button) findViewById(R.id.btn_stop_bg);
         btnExt = (Button) findViewById(R.id.btn_ext);
         btnBack = (Button) findViewById(R.id.btn_back);
 
-        tvTitle.setText(title + (epName.length() > 0 ? " · " + epName : ""));
-        tvSub.setText("来源：" + flag);
+        applyTheme();
+        updateTitleViews();
 
         btnPlay.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -139,8 +229,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser && prepared && player != null) {
-                    tvTime.setText(fmt(progress) + " / " + fmt(player.getDuration()));
+                if (fromUser) {
+                    int dur = currentDuration();
+                    if (dur > 0) tvTime.setText(fmt(progress) + " / " + fmt(dur));
                 }
             }
 
@@ -150,9 +241,47 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
-                if (prepared && player != null) {
+                if (bgActive && bgService != null) {
+                    bgService.seekTo(seekBar.getProgress());
+                } else if (prepared && player != null) {
                     player.seekTo(seekBar.getProgress());
                 }
+            }
+        });
+        btnSpeed.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cycleSpeed();
+            }
+        });
+        btnBg.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startBackground();
+            }
+        });
+        btnPip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                enterPip();
+            }
+        });
+        btnFull.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleFullscreen();
+            }
+        });
+        btnNext.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playNext();
+            }
+        });
+        btnStopBg.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopBackground(true);
             }
         });
         btnExt.setOnClickListener(new View.OnClickListener() {
@@ -183,6 +312,57 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         loadPlayUrl();
     }
 
+    private void applyTheme() {
+        controlsBox.setBackgroundColor(theme.topBg);
+        tvTitle.setTextColor(theme.text);
+        tvSub.setTextColor(theme.textSub);
+        tvTime.setTextColor(theme.textSub);
+        btnPlay.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnPlay.setTextColor(theme.text);
+        btnSpeed.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnSpeed.setTextColor(theme.text);
+        btnBg.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnBg.setTextColor(theme.text);
+        btnPip.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnPip.setTextColor(theme.text);
+        btnFull.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnFull.setTextColor(theme.text);
+        btnNext.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnNext.setTextColor(theme.text);
+        btnStopBg.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnStopBg.setTextColor(theme.accentText);
+        btnExt.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnExt.setTextColor(theme.accentText);
+        btnBack.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnBack.setTextColor(theme.text);
+        btnExtBig.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnExtBig.setTextColor(theme.accentText);
+        btnBackErr.setBackground(SpiderTheme.btnNormal(this, theme));
+        btnBackErr.setTextColor(theme.text);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            seekBar.setProgressTintList(ColorStateList.valueOf(theme.accent));
+            seekBar.setThumbTintList(ColorStateList.valueOf(theme.accent));
+        }
+        // 控制条底部留出导航栏高度，全屏时也不被导航栏遮住
+        int navH = navBarHeight();
+        controlsBox.setPadding(dp(14), dp(14), dp(14), dp(14) + navH);
+    }
+
+    private int navBarHeight() {
+        int id = getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+        if (id > 0) return getResources().getDimensionPixelSize(id);
+        return 0;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void updateTitleViews() {
+        tvTitle.setText(title + (epName.length() > 0 ? " · " + epName : ""));
+        tvSub.setText("来源：" + flag);
+    }
+
     // ---------------------------------------------------------------------------------------------
     // 取播放地址（后台线程调 spider）
     // ---------------------------------------------------------------------------------------------
@@ -190,7 +370,13 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private void loadPlayUrl() {
         progress.setVisibility(View.VISIBLE);
         errorBox.setVisibility(View.GONE);
-        SpiderLog.log("native player loadPlayUrl start flag=" + flag);
+        tvNotice.setVisibility(View.GONE);
+        btnPlay.setEnabled(true);
+        seekBar.setEnabled(true);
+        btnSpeed.setEnabled(true);
+        btnBg.setEnabled(true);
+        btnPip.setEnabled(true);
+        SpiderLog.log("native player loadPlayUrl start flag=" + flag + " ep=" + epName);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -213,6 +399,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                                 return;
                             }
                             playUrl = info.url;
+                            playHeaders = info.headers;
+                            parseFlag = info.parse;
+                            updateTitleViews();
                             tvSub.setText("来源：" + flag + "　·　"
                                     + (info.parse == 1 ? "需解析后播放" : "直链播放"));
                             if (info.parse == 1) {
@@ -223,6 +412,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                                         + "点下面的“外部播放器打开”，用系统播放器或浏览器打开解析链接。");
                                 btnPlay.setEnabled(false);
                                 seekBar.setEnabled(false);
+                                btnSpeed.setEnabled(false);
+                                btnBg.setEnabled(false);
+                                btnPip.setEnabled(false);
                                 return;
                             }
                             startPlayer(info.url, info.headers);
@@ -249,7 +441,7 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     }
 
     // ---------------------------------------------------------------------------------------------
-    // MediaPlayer
+    // 本地 MediaPlayer
     // ---------------------------------------------------------------------------------------------
 
     /** 建播放器、带 header、异步准备。setDataSource + prepareAsync 本身不连网阻塞，放主线程没事。 */
@@ -272,6 +464,14 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                     videoW = mp.getVideoWidth();
                     videoH = mp.getVideoHeight();
                     adjustSurfaceSize();
+                    if (pendingSeek >= 0) {
+                        try {
+                            mp.seekTo(pendingSeek);
+                        } catch (Throwable ignored) {
+                        }
+                        pendingSeek = -1;
+                    }
+                    applySpeedLocal();
                     startPlaybackIfReady();
                     SpiderLog.log("native player prepared video=" + videoW + "x" + videoH);
                 }
@@ -338,6 +538,11 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     }
 
     private void togglePlay() {
+        if (bgActive && bgService != null) {
+            bgService.togglePlay();
+            btnPlay.setText(bgService.isPlaying() ? "暂停" : "播放");
+            return;
+        }
         if (!prepared || player == null) return;
         try {
             if (player.isPlaying()) {
@@ -354,7 +559,41 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }
     }
 
+    private int currentDuration() {
+        if (bgActive && bgService != null) return bgService.getDuration();
+        if (!prepared || player == null) return 0;
+        try {
+            return player.getDuration();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private int currentPosition() {
+        if (bgActive && bgService != null) return bgService.getCurrentPosition();
+        if (!prepared || player == null) return 0;
+        try {
+            return player.getCurrentPosition();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     private void updateProgress() {
+        if (bgActive && bgService != null) {
+            int dur = bgService.getDuration();
+            int pos = bgService.getCurrentPosition();
+            if (dur > 0) {
+                seekBar.setEnabled(true);
+                seekBar.setMax(dur);
+                seekBar.setProgress(pos);
+                tvTime.setText(fmt(pos) + " / " + fmt(dur));
+            } else {
+                seekBar.setEnabled(false);
+                tvTime.setText(fmt(pos) + " / 直播");
+            }
+            return;
+        }
         if (!prepared || player == null) return;
         try {
             int dur = player.getDuration();
@@ -414,13 +653,160 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     }
 
     // ---------------------------------------------------------------------------------------------
+    // 功能按钮：倍速 / 后台播放 / 小窗 / 全屏 / 下一集
+    // ---------------------------------------------------------------------------------------------
+
+    private void cycleSpeed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            Toast.makeText(this, "倍速需要 Android 6+，当前系统不支持", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        speedIdx = (speedIdx + 1) % SPEEDS.length;
+        btnSpeed.setText("倍速 " + SPEED_LABELS[speedIdx]);
+        if (bgActive && bgService != null) {
+            bgService.setSpeed(SPEEDS[speedIdx]);
+        } else {
+            applySpeedLocal();
+        }
+        SpiderLog.log("native player speed=" + SPEED_LABELS[speedIdx]);
+    }
+
+    private void applySpeedLocal() {
+        if (player == null || !prepared) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                PlaybackParams params = new PlaybackParams();
+                params.setSpeed(SPEEDS[speedIdx]);
+                player.setPlaybackParams(params);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** 后台播放：先释放本地播放器（保证同时只有一个 MediaPlayer），再把地址+头+进度交给 Service。 */
+    private void startBackground() {
+        if (bgActive) {
+            Toast.makeText(this, "已经在后台播放了", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (parseFlag == 1 || playUrl.length() == 0) {
+            Toast.makeText(this, "这个地址站内播不了，不能后台播放", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!prepared || player == null) {
+            Toast.makeText(this, "还在准备播放，请稍等", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pendingBgPos = currentPosition();
+        releasePlayer();
+        btnPlay.setText("播放");
+        Intent svc = new Intent(this, SpiderPlaybackService.class);
+        startService(svc);
+        bindService(svc, bgConn, Context.BIND_AUTO_CREATE);
+        Toast.makeText(this, "已交给后台播放，按 Home 回桌面声音继续", Toast.LENGTH_LONG).show();
+        SpiderLog.log("native player startBackground pos=" + pendingBgPos);
+    }
+
+    /** 停止后台：停掉 Service；resumeLocal=true 时回前台用本地播放器从断点续播。 */
+    private void stopBackground(boolean resumeLocal) {
+        int pos = 0;
+        if (bgService != null) {
+            try {
+                pos = bgService.getCurrentPosition();
+                bgService.stopPlayback();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (bound) {
+            try {
+                unbindService(bgConn);
+            } catch (Throwable ignored) {
+            }
+            bound = false;
+        }
+        bgService = null;
+        bgActive = false;
+        try {
+            stopService(new Intent(this, SpiderPlaybackService.class));
+        } catch (Throwable ignored) {
+        }
+        btnStopBg.setVisibility(View.GONE);
+        btnBg.setText("后台播放");
+        if (resumeLocal) {
+            pendingSeek = pos;
+            loadPlayUrl();
+        }
+        SpiderLog.log("native player stopBackground resume=" + resumeLocal + " pos=" + pos);
+    }
+
+    private void enterPip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            Toast.makeText(this, "小窗需要 Android 8+，当前系统不支持", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (parseFlag == 1) {
+            Toast.makeText(this, "这个地址站内播不了，不能小窗", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            PictureInPictureParams params = new PictureInPictureParams.Builder().build();
+            enterPictureInPictureMode(params);
+            SpiderLog.log("native player enterPip");
+        } catch (Throwable e) {
+            Toast.makeText(this, "进小窗失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        // 进小窗隐藏控制条，出小窗恢复
+        controlsBox.setVisibility(isInPictureInPictureMode ? View.GONE : View.VISIBLE);
+        SpiderLog.log("native player pip=" + isInPictureInPictureMode);
+    }
+
+    private void toggleFullscreen() {
+        int orient = getResources().getConfiguration().orientation;
+        if (orient == Configuration.ORIENTATION_LANDSCAPE) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            btnFull.setText("全屏");
+        } else {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            btnFull.setText("退出全屏");
+        }
+        SpiderLog.log("native player fullscreen toggle orient=" + orient);
+    }
+
+    /** 下一集：同源下一集，没有就提示。 */
+    private void playNext() {
+        if (eps == null || eps.isEmpty() || epIndex < 0 || epIndex + 1 >= eps.size()) {
+            Toast.makeText(this, "已经是最后一集了", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (bgActive) stopBackground(false);
+        epIndex += 1;
+        SpiderHelper.Episode ep = eps.get(epIndex);
+        epUrl = ep.url;
+        epName = ep.name;
+        pendingSeek = -1;
+        updateTitleViews();
+        btnPlay.setText("播放");
+        SpiderLog.log("native player next idx=" + epIndex + " ep=" + epName);
+        loadPlayUrl();
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Surface + 生命周期
     // ---------------------------------------------------------------------------------------------
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady = true;
-        if (player != null) player.setDisplay(holder);
+        if (bgActive && bgService != null) {
+            bgService.attachSurface(holder);
+        } else if (player != null) {
+            player.setDisplay(holder);
+        }
         startPlaybackIfReady();
     }
 
@@ -431,12 +817,17 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
+        if (bgActive && bgService != null) bgService.detachSurface();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(progressUpdater);
+        if (bgActive) {
+            // 后台播放中：Service 继续播，Activity 只停进度刷新，不暂停
+            return;
+        }
         if (player != null && prepared) {
             try {
                 if (player.isPlaying()) {
@@ -452,6 +843,13 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     @Override
     protected void onResume() {
         super.onResume();
+        if (bgActive && bgService != null) {
+            if (surfaceReady) bgService.attachSurface(holder);
+            btnPlay.setText(bgService.isPlaying() ? "暂停" : "播放");
+            handler.removeCallbacks(progressUpdater);
+            handler.post(progressUpdater);
+            return;
+        }
         if (wasPlaying) {
             wasPlaying = false;
             startPlaybackIfReady();
@@ -462,6 +860,19 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacks(progressUpdater);
+        if (bgActive) {
+            // 后台播放中：只解绑不停止 Service，声音继续
+            if (surfaceReady && bgService != null) bgService.detachSurface();
+            if (bound) {
+                try {
+                    unbindService(bgConn);
+                } catch (Throwable ignored) {
+                }
+                bound = false;
+            }
+            bgService = null;
+            return;
+        }
         releasePlayer();
     }
 

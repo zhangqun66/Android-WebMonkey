@@ -13,7 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * PosterLoader：最小版异步海报加载器（不引 Glide/Picasso，项目不让加依赖）。
+ * PosterLoader：最小版异步海报加载器（不引第三方图片库，项目不让加依赖）。
  *
  * - 4 线程池下载，不堵主线程；
  * - 内存 LRU 缓存（最大内存的 1/8），滑回来不用重新下；
