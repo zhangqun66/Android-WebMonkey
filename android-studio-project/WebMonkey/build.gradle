@@ -1,5 +1,9 @@
 apply from: '../constants.gradle'
 apply plugin: 'com.android.application'
+// 第 2 期：Chaquopy（Python）插件。版本在根 build.gradle 的 buildscript 里声明
+// （com.chaquo.python:gradle:17.2.0，与 FongMi/TV 用的版本一致）。
+// 注意：Chaquopy 只能用在一个 module 里，就放在 WebMonkey 这个 app module。
+apply plugin: 'com.chaquo.python'
 
 android {
   namespace project.ext.applicationId
@@ -21,6 +25,17 @@ android {
     versionCode   project.ext.releaseVersionCode
 
     archivesBaseName += "-$versionName"
+
+    // 第 2 期：Chaquopy + quickjs 加进来后方法数很可能超过 64K dex 上限。
+    // minSdk 已升到 24，系统原生支持 multidex，只开这个开关就行，不用加依赖。
+    multiDexEnabled true
+
+    // 第 2 期：Chaquopy 的 Python 解释器是 native 的，必须指定 ABI。
+    // Python 3.10 支持 32 位和 64 位；arm64-v8a 是现在的主流手机，armeabi-v7a 覆盖老机器。
+    // （Python 3.12+ 只有 64 位，所以版本钉在 3.10，别升。）
+    ndk {
+      abiFilters "arm64-v8a", "armeabi-v7a"
+    }
   }
 
   flavorDimensions "languageResources", "adBlock"
@@ -88,4 +103,33 @@ dependencies {
   implementation project(':webview-gm-lib')
   implementation project(':webview-gm-ui')
   implementation project(':libs:catvod')
+
+  // 第 2 期：QuickJS（JS）运行时。sojar.jar 里的 JS spider（JsExternalSpider）
+  // import com.whl.quickjs.wrapper.*，之前就是缺它报 NoClassDefFoundError。
+  // 坐标：wang.harlon.quickjs:wrapper-android:3.2.3（Maven Central）。
+  // 已实测验证：这个 AAR 里 jni 有 arm64-v8a / armeabi-v7a / x86 / x86_64 四种
+  // libquickjs-android-wrapper.so；它依赖的 wrapper-java-3.2.3.jar 里有
+  // com/whl/quickjs/wrapper/MapCreator.class、QuickJSContext、JSObject、JSArray、
+  // JSFunction、JSCallFunction；.so 里的 JNI 符号是 Java_com_whl_quickjs_wrapper_*，
+  // 和 Java 包名一致；QuickJSLoader 有静态 init() 方法（jar 的加载逻辑就是先调它）。
+  // 注意：不要用 FongMi/TV 的 quickjs/libs/wrapper-java.jar——那是 FongMi 的 fork，
+  // 包名改成了 com.fongmi.quickjs，.so 的 JNI 符号也是 com_fongmi_*，jar 认不出来。
+  // 也不要用 0.21.1（bizhangjie 那个年代的版本）：它的 wrapper-java 里没有 MapCreator，
+  // 而 jar 是按 2025 年后的新版（带 MapCreator，2025-01-21 加入）编的。
+  implementation 'wang.harlon.quickjs:wrapper-android:3.2.3'
+}
+
+// 第 2 期：Chaquopy（Python）配置。Python 版本钉在 3.10（Chaquopy 17.2 的默认版本，
+// 也是 FongMi/TV 用的版本；3.10 支持 32 位 ABI，3.12+ 只有 64 位）。
+// 不装任何 pip 包：jar 里的 Python spider（PyExternalSpider、PY.java）
+// 只用 Python 标准库（builtins、json、types）+ jar 自己内嵌的 helper 代码，
+// 不需要 FongMi 那套 requirements.txt（lxml、requests、numpy……那是 FongMi
+// 自己的 spider 用的）。以后某个 .py 站点确实需要 requests 之类的包时，
+// 在下面的 pip { } 里加 install "requests" 即可，但那时编译机上必须装好
+// 同版本的 Python 3.10（buildPython），GitHub Actions 默认镜像里不一定有，
+// 到时再处理。没装 pip 包就不需要 buildPython。
+chaquopy {
+  defaultConfig {
+    version "3.10"
+  }
 }

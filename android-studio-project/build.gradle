@@ -1,12 +1,18 @@
 buildscript {
   repositories {
     google()
+    mavenCentral()
     jcenter()
   }
   dependencies {
     classpath 'com.android.tools.build:gradle:8.7.2'    // https://mvnrepository.com/artifact/com.android.tools.build/gradle?repo=google
                                                         // https://developer.android.com/build/releases/gradle-plugin#updating-gradle
                                                         // https://developer.android.com/build/releases/gradle-plugin#api-level-support
+    // 第 2 期：Chaquopy（Python）插件，17.2.0。
+    // 来源：FongMi/TV gradle/libs.versions.toml（chaquo-python = com.chaquo.python 17.2.0）
+    // 与 Chaquopy 官方文档 https://chaquo.com/chaquopy/doc/current/android.html 一致：
+    // 17.2.0 支持 AGP 7.3–9.5（本项目 8.7.2 在范围内），从 mavenCentral() 解析，不需要额外仓库。
+    classpath "com.chaquo.python:gradle:17.2.0"
   }
 }
 

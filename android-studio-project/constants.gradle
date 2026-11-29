@@ -3,7 +3,16 @@ project.ext {
     releaseVersionCode  = Integer.parseInt("004130211", 10)  //Integer.MAX_VALUE == 2147483647
     releaseVersion      = '004.13.02-11API'
     javaVersion         = JavaVersion.VERSION_1_8
-    minSdkVersion       = 11
+    // 第 2 期：minSdk 11 → 24。Chaquopy 17.2 强制要求 minSdk 至少 24
+    // （官方文档：https://chaquo.com/chaquopy/doc/current/android.html ，
+    // 版本表：17.2 支持 Python 3.10–3.15、AGP 7.3–9.5、最低 API 24）。
+    // 顺带也满足 quickjs AAR（wang.harlon.quickjs:wrapper-android:3.2.3，
+    // 其 AndroidManifest 声明 minSdk 21）。
+    // 代价：放弃 Android 7.0 以下的设备（约 1–2% 的存量机）。
+    // 如果以后不想升 minSdk，唯一的路是换旧版 Chaquopy（15.0 要求 minSdk 21，
+    // 但它只支持 AGP 到 8.5，和本项目 8.7.2 不匹配；12.0 要求 minSdk 16，
+    // 只支持 Python 3.8 和 AGP 到 7.2，同样不匹配）。所以 24 是唯一可行的选择。
+    minSdkVersion       = 24
     targetSdkVersion    = 35
     compileSdkVersion   = 35
     buildToolsVersion   = '35.0.0'
