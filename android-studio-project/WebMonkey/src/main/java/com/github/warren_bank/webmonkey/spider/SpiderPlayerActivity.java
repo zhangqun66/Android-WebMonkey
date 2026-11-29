@@ -3,10 +3,12 @@ package com.github.warren_bank.webmonkey.spider;
 import com.github.warren_bank.webmonkey.R;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.ActivityInfo;
@@ -172,17 +174,46 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }
     };
 
-    /** 准备超时（第 6 期 fix6）：prepareAsync 30 秒内既没 prepared 也没 error
+    /** 准备超时（第 6 期 fix6 建、fix8 改成弹框）：prepareAsync 30 秒内既没 prepared 也没 error
      *（比如 127.0.0.1:8765 的 Go 服务没跑，2160P 等了 37 秒、音乐等了 21 秒
-     * 都没反应），就记一行日志 + 弹个提示，不释放播放器——晚到的 prepared
-     * 还能接着播。prepared / error 到达时取消，换集时重新计时。 */
+     * 都没反应），就记一行日志 + 弹一个对话框，不释放播放器——晚到的 prepared
+     * 还能接着播。prepared / error 到达时取消，换集时重新计时。
+     * fix8：原来只有 Toast，用户在播放页等 30 秒才看到一句提示、还没有出口。
+     * 现在弹系统 AlertDialog（framework 的 android.app.AlertDialog，宿主是非
+     * AndroidX 工程，不引入新的支持库）：
+     * [外部播放器] 用当前 URL 调外部播放器打开，[知道了] 只关闭。Toast 不再弹，
+     * 免得框和 Toast 一起吵两次。 */
     private Runnable prepareTimeout = new Runnable() {
         @Override
         public void run() {
             if (prepared) return;
             SpiderLog.log("native player prepare timeout url=" + playUrl);
-            Toast.makeText(SpiderPlayerActivity.this,
-                    "播放超时，请换 1080P/720P 或用外部播放器", Toast.LENGTH_LONG).show();
+            if (isFinishing()) return;
+            try {
+                String sk = siteKey == null ? "" : siteKey;
+                String fl = flag == null ? "" : flag;
+                String msg = "「" + sk + " · " + fl + "」30 秒没有反应，可能是 Go 中继太慢或服务没起来。换个清晰度再试，或者用外部播放器打开。";
+                new AlertDialog.Builder(SpiderPlayerActivity.this)
+                        .setTitle("播放超时")
+                        .setMessage(msg)
+                        .setPositiveButton("外部播放器", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                SpiderLog.log("native player prepare timeout dialog external");
+                                openExternal(playUrl);
+                            }
+                        })
+                        .setNegativeButton("知道了", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                SpiderLog.log("native player prepare timeout dialog dismissed");
+                            }
+                        })
+                        .setCancelable(true)
+                        .show();
+            } catch (Throwable e) {
+                SpiderLog.log("native player prepare timeout dialog fail: " + e);
+            }
         }
     };
 

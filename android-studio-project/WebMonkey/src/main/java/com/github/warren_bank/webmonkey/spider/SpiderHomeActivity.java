@@ -81,6 +81,14 @@ public class SpiderHomeActivity extends Activity {
      * 相同的请求还在跑时直接跳过，见 loadCategory。只在主线程读写。 */
     private String inFlightKey = null;
 
+    /** 第 6 期 fix8：上一次跑完的 loadCategory 请求键 + 完成时间（毫秒）。
+     * 在途去重只挡“还在跑”的，不管“刚跑完”的：筛选芯片连点时前一次 1 秒就
+     * 回来了，下一次照样发，07:05 日志里华视影院 AVYYguoji5 就这样 8 秒连发
+     * 10 次。所以再加一道 burst 去重：同一个键刚完成不到 800ms 又来，直接跳过。
+     * 人正常点筛选两次间隔远大于 800ms，只有连点/滚动抖动才会撞上。只在主线程读写。 */
+    private String lastCompletedKey = null;
+    private long lastCompletedAt = 0;
+
     private boolean searchMode = false;
     private String searchKey = "";
 
@@ -578,6 +586,12 @@ public class SpiderHomeActivity extends Activity {
             SpiderLog.log("native home loadCategory dup skip tid=" + tid + " pg=" + pgForKey);
             return;
         }
+        // 第 6 期 fix8：burst 去重。见上面 lastCompletedKey 的注释。
+        if (reqKey.equals(lastCompletedKey)
+                && System.currentTimeMillis() - lastCompletedAt < 800) {
+            SpiderLog.log("native home loadCategory burst skip tid=" + tid + " pg=" + pgForKey);
+            return;
+        }
         inFlightKey = reqKey;
         if (reset) {
             currentTid = tid;
@@ -592,7 +606,11 @@ public class SpiderHomeActivity extends Activity {
         final String siteKey = currentSite == null ? "" : currentSite.getKey();
         final int pg = page;
         final String extJson = SpiderHelper.extendToJson(extend);
-        SpiderLog.log("native home loadCategory tid=" + tid + " pg=" + pg + " reset=" + reset + " seq=" + seq);
+        // 第 6 期 fix8：日志行里加上 extJson（截断 200 字符），下次看日志就能
+        // 分清连发到底是同一个筛选值被重复点了，还是每次换了不同的筛选值。
+        String extForLog = extJson.length() > 200 ? extJson.substring(0, 200) : extJson;
+        SpiderLog.log("native home loadCategory tid=" + tid + " pg=" + pg + " reset=" + reset
+                + " ext=" + extForLog + " seq=" + seq);
         if (reset) {
             showLoading(true);
             hideError();
@@ -613,6 +631,9 @@ public class SpiderHomeActivity extends Activity {
                             // 第 6 期 fix7：请求跑完就清在途键——过期那条也要清（网络调用
                             // 已经跑完了），不然下一次相同的请求会被一直挡住。
                             clearInFlightKey(reqKey);
+                            // 第 6 期 fix8：记下这次跑完的键 + 时间，给 burst 去重用。
+                            lastCompletedKey = reqKey;
+                            lastCompletedAt = System.currentTimeMillis();
                             if (seq != catSeq) {
                                 SpiderLog.log("native home category stale seq=" + seq + ", skip");
                                 return;
@@ -651,6 +672,9 @@ public class SpiderHomeActivity extends Activity {
                         @Override
                         public void run() {
                             clearInFlightKey(reqKey);
+                            // 第 6 期 fix8：失败也算跑完了，同样记给 burst 去重。
+                            lastCompletedKey = reqKey;
+                            lastCompletedAt = System.currentTimeMillis();
                             if (seq != catSeq) return;
                             showLoading(false);
                             showError("加载失败：" + e.getMessage(), new Runnable() {

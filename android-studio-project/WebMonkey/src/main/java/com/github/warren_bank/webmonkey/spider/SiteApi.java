@@ -82,7 +82,24 @@ public class SiteApi {
                 String cls = lower.endsWith(".py") ? "PyExternalSpider" : "JsExternalSpider";
                 SpiderLog.log("native line: py/js api resolved " + name + " -> " + resolved);
                 api = "csp_" + cls;
-                ext = resolved;
+                if (lower.endsWith(".py") && ext.length() > 0) {
+                    // 第 6 期 fix8：原来这里把站点的 JSON ext 整个丢掉、只传文件路径。
+                    // jar 的 PyExternalSpider.ExtendConfig.parse 支持 JSON 格式 ext：
+                    // {"path": "...", "extend": <配置>}，其中 extend 会原样传给 py
+                    // 脚本的 init(cfg)。bb.json 里华视影院（tg_api.py）的 ext 如果带
+                    // 配置（频道列表之类），丢掉它 py 脚本 init("") 就回落到内置默认
+                    // TG 频道，首页就成了 TG 分类（2026-11-30 07:04 日志：华视影院
+                    // class=12，第一分类 AVYYguoji5，和 tgvidio 一模一样）。所以 .py
+                    // 且原始 ext 非空时传 JSON 形式：path 是解析后的绝对路径，extend
+                    // 是原始 ext 原样（对象/数组直接嵌，普通字符串当字符串）。
+                    // JsExternalSpider 的 normalizePath 不解析 JSON、只把 ext 当纯
+                    // 路径（读 jar 源码核对过），所以 .js 保持纯路径不动。
+                    String rawExtForLog = ext.length() > 200 ? ext.substring(0, 200) : ext;
+                    SpiderLog.log("native line: py ext kept site=" + site.getKey() + " ext=" + rawExtForLog);
+                    ext = buildPyExtJson(resolved, ext);
+                } else {
+                    ext = resolved;
+                }
             }
         }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
@@ -99,6 +116,31 @@ public class SiteApi {
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loaded api=" + site.getApi());
         Log.i(TAG, "spider loaded: " + site.getKey() + " api=" + site.getApi());
         return spider;
+    }
+
+    /**
+     * 第 6 期 fix8：给 .py 路径源拼 JSON 格式的 ext。
+     * jar 的 PyExternalSpider.ExtendConfig.parse 认 {"path": "...", "extend": ...}：
+     * path 是脚本绝对路径，extend 原样传给 py 脚本的 init(cfg)。原始 ext 是 JSON
+     * 对象/数组就直接嵌进去，是普通字符串就当 extend 字符串。拼失败（原始 ext
+     * 不是合法 JSON 又长得像 JSON）就退回纯路径，保证不比原来更差。
+     */
+    private static String buildPyExtJson(String resolvedPath, String rawExt) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("path", resolvedPath);
+            String trimmed = rawExt.trim();
+            if (trimmed.startsWith("{")) {
+                obj.put("extend", new JSONObject(trimmed));
+            } else if (trimmed.startsWith("[")) {
+                obj.put("extend", new JSONArray(trimmed));
+            } else {
+                obj.put("extend", rawExt);
+            }
+            return obj.toString();
+        } catch (Throwable e) {
+            return resolvedPath;
+        }
     }
 
     /** 调指定站点的 homeContent，返回 JSON 字符串；失败时返回 "{}"，原因记在 lastError 里，不抛异常。 */
