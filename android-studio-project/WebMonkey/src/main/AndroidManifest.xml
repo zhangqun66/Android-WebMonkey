@@ -61,9 +61,28 @@
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
       android:exported="false" />
 
-    <!-- 第 3 期：Spider 界面（WebView 单页应用，见 spider-ui/index.html） -->
+    <!-- 第 3 期：Spider 界面（WebView 单页应用，见 spider-ui/index.html）——第 5 期起不再用，留着当备用，不删 -->
     <activity
       android:name=".spider.SpiderActivity"
+      android:label="影视"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <!-- 第 5 期：原生 Spider 界面（XML 布局 + MediaPlayer），菜单「影视」进这里 -->
+    <activity
+      android:name=".spider.SpiderHomeActivity"
+      android:label="影视"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
+      android:name=".spider.SpiderDetailActivity"
+      android:label="影视"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
+      android:name=".spider.SpiderPlayerActivity"
       android:label="影视"
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
       android:exported="false" />

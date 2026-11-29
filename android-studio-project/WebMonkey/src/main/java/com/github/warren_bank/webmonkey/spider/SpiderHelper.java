@@ -1,0 +1,306 @@
+package com.github.warren_bank.webmonkey.spider;
+
+import android.content.Context;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * SpiderHelper：第 5 期原生界面的共享小帮手。
+ *
+ * 只做三件事，不碰 spider 层本身：
+ * 1. 取 SiteApi（和 SpiderBridge.api() 同一套逻辑：优先用 SpiderRuntime 在 App 启动时
+ *    建好的那份，等不上才自己建一份）——必须在后台线程调，里面会睡几秒等 verify；
+ * 2. 解析 spider 返回的 JSON（字段名、切分规则和 WebView 版 index.html 一模一样）；
+ * 3. 放几个简单的数据 bean（Vod / Source / Episode / Category / Filter），
+ *    都实现 Serializable，方便用 Intent 在几个 Activity 之间传。
+ */
+public class SpiderHelper {
+
+    private static final String TAG = SpiderHelper.class.getSimpleName();
+
+    private static SiteApi sharedApi;
+
+    /** 和 SpiderBridge.api() 同一套逻辑。只能在后台线程调（会等 verify，最多睡 5 秒）。 */
+    public static synchronized SiteApi getApi(Context context) {
+        if (sharedApi != null) return sharedApi;
+        sharedApi = SpiderRuntime.getApi();
+        if (sharedApi != null) return sharedApi;
+        SpiderLog.log("native getApi: waiting for SpiderRuntime api (verify not finished yet)");
+        for (int i = 0; i < 50 && sharedApi == null; i++) {
+            try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
+            sharedApi = SpiderRuntime.getApi();
+        }
+        if (sharedApi != null) {
+            SpiderLog.log("native getApi: got shared api");
+            return sharedApi;
+        }
+        SpiderLog.log("native getApi: shared api still null after 5s, creating own SiteApi");
+        try {
+            SpiderConfig config = SpiderConfig.load(context, "spider-config.json");
+            sharedApi = new SiteApi(context, config);
+        } catch (Throwable e) {
+            Log.e(TAG, "create SiteApi failed", e);
+            SpiderLog.log("native getApi: create own SiteApi failed: " + e);
+        }
+        return sharedApi;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 数据 bean（字段名和 spider 返回的 JSON key 一一对应）
+    // ---------------------------------------------------------------------------------------------
+
+    /** 一个视频（category / detail / search 的 list 里的一项）。 */
+    public static class Vod implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public String vod_id = "";
+        public String vod_name = "";
+        public String vod_pic = "";
+        public String vod_remarks = "";
+        public String vod_year = "";
+        public String vod_area = "";
+        public String vod_director = "";
+        public String vod_actor = "";
+        public String vod_content = "";
+        public String vod_play_from = "";
+        public String vod_play_url = "";
+    }
+
+    /** 一个播放源（vod_play_from 里的一段）+ 它下面的剧集。 */
+    public static class Source implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public String from = "";
+        public List<Episode> eps = new ArrayList<Episode>();
+    }
+
+    /** 一集：名字 + 播放用的地址（vod_play_url 里 $ 后面的那段）。 */
+    public static class Episode implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public String name = "";
+        public String url = "";
+    }
+
+    /** 首页的一个分类（homeContent 的 class 数组里的一项）。 */
+    public static class Category implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public String typeId = "";
+        public String typeName = "";
+    }
+
+    /** 一个筛选组（homeContent 的 filters[tid] 里的一项）。 */
+    public static class Filter implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public String name = "";
+        public String key = "";
+        public List<FilterValue> values = new ArrayList<FilterValue>();
+    }
+
+    /** 筛选组里的一个可选项。 */
+    public static class FilterValue implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public String n = "";
+        public String v = "";
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // JSON 解析（和 index.html 的处理一模一样）
+    // ---------------------------------------------------------------------------------------------
+
+    public static Vod parseVod(JSONObject o) {
+        Vod v = new Vod();
+        if (o == null) return v;
+        v.vod_id = o.optString("vod_id", "");
+        v.vod_name = o.optString("vod_name", "");
+        v.vod_pic = o.optString("vod_pic", "");
+        v.vod_remarks = o.optString("vod_remarks", "");
+        v.vod_year = o.optString("vod_year", "");
+        v.vod_area = o.optString("vod_area", "");
+        v.vod_director = o.optString("vod_director", "");
+        v.vod_actor = o.optString("vod_actor", "");
+        v.vod_content = o.optString("vod_content", "");
+        v.vod_play_from = o.optString("vod_play_from", "");
+        v.vod_play_url = o.optString("vod_play_url", "");
+        return v;
+    }
+
+    /** category / search 返回的 {"list":[Vod]}。 */
+    public static List<Vod> parseVodList(String json) {
+        List<Vod> out = new ArrayList<Vod>();
+        try {
+            JSONObject obj = new JSONObject(json == null ? "{}" : json);
+            JSONArray arr = obj.optJSONArray("list");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                out.add(parseVod(arr.optJSONObject(i)));
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** detail 返回的 {"list":[Vod]}，取第 0 个；如果直接就是一个 Vod 对象，也认。 */
+    public static Vod parseDetail(String json) {
+        try {
+            JSONObject obj = new JSONObject(json == null ? "{}" : json);
+            JSONArray arr = obj.optJSONArray("list");
+            if (arr != null && arr.length() > 0) return parseVod(arr.optJSONObject(0));
+            if (obj.has("vod_name")) return parseVod(obj);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** homeContent 返回的 {"class":[{"type_id","type_name"}]}。 */
+    public static List<Category> parseClasses(String json) {
+        List<Category> out = new ArrayList<Category>();
+        try {
+            JSONObject obj = new JSONObject(json == null ? "{}" : json);
+            JSONArray arr = obj.optJSONArray("class");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Category c = new Category();
+                c.typeId = o.optString("type_id", "");
+                c.typeName = o.optString("type_name", "");
+                out.add(c);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * homeContent 返回的 {"filters":{tid:[{name,key,value:[{n,v}]}]}}，
+     * 按 tid 分组返回。cntv 的 filters 是 {}，返回空 map。
+     */
+    public static Map<String, List<Filter>> parseFilters(String json) {
+        Map<String, List<Filter>> out = new HashMap<String, List<Filter>>();
+        try {
+            JSONObject obj = new JSONObject(json == null ? "{}" : json);
+            JSONObject filters = obj.optJSONObject("filters");
+            if (filters == null) return out;
+            Iterator<String> keys = filters.keys();
+            while (keys.hasNext()) {
+                String tid = keys.next();
+                JSONArray arr = filters.optJSONArray(tid);
+                if (arr == null) continue;
+                List<Filter> list = new ArrayList<Filter>();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Filter f = new Filter();
+                    f.name = o.optString("name", "");
+                    f.key = o.optString("key", "");
+                    JSONArray vals = o.optJSONArray("value");
+                    if (vals != null) {
+                        for (int j = 0; j < vals.length(); j++) {
+                            JSONObject vo = vals.optJSONObject(j);
+                            if (vo == null) continue;
+                            FilterValue fv = new FilterValue();
+                            fv.n = vo.optString("n", "");
+                            fv.v = vo.optString("v", "");
+                            f.values.add(fv);
+                        }
+                    }
+                    list.add(f);
+                }
+                out.put(tid, list);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * 切播放源：和 index.html 的 splitSources 一模一样。
+     * vod_play_from / vod_play_url 按 $$$ 分源、# 分集、第一个 $ 分“集名$地址”；
+     * 没有 $ 的那段，集名和地址就是它本身；集名为空时叫“正片”。
+     */
+    public static List<Source> splitSources(String from, String url) {
+        List<Source> out = new ArrayList<Source>();
+        String[] froms = (from == null ? "" : from).split("\\$\\$\\$");
+        String[] urls = (url == null ? "" : url).split("\\$\\$\\$");
+        for (int i = 0; i < urls.length; i++) {
+            if (urls[i] == null || urls[i].length() == 0) continue;
+            Source s = new Source();
+            s.from = (i < froms.length && froms[i] != null && froms[i].length() > 0)
+                    ? froms[i] : ("源" + (i + 1));
+            String[] parts = urls[i].split("#");
+            for (int j = 0; j < parts.length; j++) {
+                String part = parts[j];
+                if (part == null || part.length() == 0) continue;
+                Episode ep = new Episode();
+                int p = part.indexOf('$');
+                if (p < 0) {
+                    ep.name = part;
+                    ep.url = part;
+                } else {
+                    ep.name = part.substring(0, p);
+                    if (ep.name.length() == 0) ep.name = "正片";
+                    ep.url = part.substring(p + 1);
+                }
+                s.eps.add(ep);
+            }
+            if (!s.eps.isEmpty()) out.add(s);
+        }
+        return out;
+    }
+
+    /** 筛选条件 map → {"key":"value"}，给 categoryContent 用。 */
+    public static String extendToJson(Map<String, String> extend) {
+        try {
+            JSONObject obj = new JSONObject();
+            if (extend != null) {
+                for (Map.Entry<String, String> e : extend.entrySet()) {
+                    obj.put(e.getKey(), e.getValue());
+                }
+            }
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return "{}";
+        }
+    }
+
+    /** playerContent 返回的 header 对象 → Map，给 MediaPlayer.setDataSource 用。 */
+    public static Map<String, String> headersToMap(JSONObject obj) {
+        Map<String, String> out = new HashMap<String, String>();
+        if (obj == null) return out;
+        try {
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                out.put(k, obj.optString(k, ""));
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** playerContent 返回的 {"url","parse","jx","header"} 解析结果。 */
+    public static class PlayInfo {
+        public String url = "";
+        public int parse = 0;
+        public Map<String, String> headers = new HashMap<String, String>();
+    }
+
+    public static PlayInfo parsePlay(String json) {
+        PlayInfo info = new PlayInfo();
+        try {
+            JSONObject obj = new JSONObject(json == null ? "{}" : json);
+            info.url = obj.optString("url", "");
+            info.parse = obj.optInt("parse", 0);
+            info.headers = headersToMap(obj.optJSONObject("header"));
+        } catch (Throwable ignored) {
+        }
+        return info;
+    }
+}
