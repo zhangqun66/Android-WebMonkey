@@ -399,10 +399,10 @@ public class SpiderDetailActivity extends Activity {
         return row;
     }
 
-    /** 进播放页：整条源的剧集列表 + 当前集下标一起传过去（下一集功能需要）。 */
+    /** 进播放页：第 7 期 fix6 起默认用 MPV 播。整条源的剧集列表 + 当前集下标一起传过去（下一集功能需要）。 */
     private void openPlayer(SpiderHelper.Source src, SpiderHelper.Episode ep, int epIndex) {
         SpiderLog.log("native detail openPlayer flag=" + src.from + " ep=" + ep.name + " idx=" + epIndex);
-        Intent in = new Intent(this, SpiderPlayerActivity.class);
+        Intent in = new Intent(this, SpiderMpvPlayerActivity.class);
         in.putExtra("siteKey", siteKey);
         in.putExtra("flag", src.from);
         in.putExtra("epUrl", ep.url);

@@ -842,6 +842,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             Toast.makeText(this, "没有可播放的链接", Toast.LENGTH_SHORT).show();
             return;
         }
+        // 第 7 期 fix6：跳出去之前先停掉本地 MediaPlayer、取消 30 秒超时计时，
+        // 不然 MPV/网页已经在播了，老播放器的超时对话框还会弹出来。
+        releasePlayer();
         try {
             Intent intent = new Intent(this, SpiderWebPlayerActivity.class);
             intent.putExtra("playUrl", url);
@@ -857,6 +860,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             Toast.makeText(this, "没有可播放的链接", Toast.LENGTH_SHORT).show();
             return;
         }
+        // 第 7 期 fix6：跳出去之前先停掉本地 MediaPlayer、取消 30 秒超时计时，
+        // 不然 MPV 已经在播了，老播放器的超时对话框还会弹出来。
+        releasePlayer();
         try {
             Intent intent = new Intent(this, SpiderMpvPlayerActivity.class);
             intent.putExtra("playUrl", url);

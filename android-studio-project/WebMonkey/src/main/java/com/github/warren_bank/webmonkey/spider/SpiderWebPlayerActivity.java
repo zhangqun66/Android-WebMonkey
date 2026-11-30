@@ -4,10 +4,16 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 /**
  * SpiderWebPlayerActivity：第 6 期 fix10，播放器的“网页播放”退路。
@@ -56,8 +62,55 @@ public class SpiderWebPlayerActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         // autoplay 带声音：不关掉手势限制就播不出来（minSdk 24，API 17+ 都有这个方法）。
         settings.setMediaPlaybackRequiresUserGesture(false);
+        // 第 7 期 fix6：有些播放页要用到 DOM 存储；混内容也放行（Go 中继是 http，
+        // 页面里万一嵌了 https 资源也不能被拦）。manifest 里本来就有
+        // usesCleartextTraffic=true + networkSecurityConfig，http 被拦不是原因。
+        settings.setDomStorageEnabled(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+        // 第 7 期 fix6：之前这里是黑盒——只打出 open 一行，失败没有任何上报。
+        // 现在加载错误、HTTP 错误、console 消息都写进 spider-debug.txt。
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request,
+                    WebResourceError error) {
+                String url = request == null || request.getUrl() == null
+                        ? "" : request.getUrl().toString();
+                int code = error == null ? -1 : error.getErrorCode();
+                String desc = error == null ? "" : String.valueOf(error.getDescription());
+                SpiderLog.log("native webplayer error code=" + code + " desc=" + desc
+                        + " url=" + url);
+                Toast.makeText(SpiderWebPlayerActivity.this,
+                        "网页播放出错：" + desc, Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description,
+                    String failingUrl) {
+                SpiderLog.log("native webplayer error code=" + errorCode + " desc=" + description
+                        + " url=" + failingUrl);
+                Toast.makeText(SpiderWebPlayerActivity.this,
+                        "网页播放出错：" + description, Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                    WebResourceResponse errorResponse) {
+                String url = request == null || request.getUrl() == null
+                        ? "" : request.getUrl().toString();
+                int code = errorResponse == null ? -1 : errorResponse.getStatusCode();
+                SpiderLog.log("native webplayer http error code=" + code + " url=" + url);
+            }
+        });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage msg) {
+                String text = msg == null ? "" : String.valueOf(msg.message());
+                SpiderLog.log("native webplayer console " + text);
+                return true;
+            }
+
             @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
                 // <video> 点全屏按钮时，Chrome 会把视频画面以 custom view 交过来：
@@ -96,7 +149,17 @@ public class SpiderWebPlayerActivity extends Activity {
                 + "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;}"
                 + "video{width:100%;height:100%;background:#000;object-fit:contain;}</style>"
                 + "</head><body>"
-                + "<video src=\"" + src + "\" controls autoplay playsinline></video>"
+                // 第 7 期 fix6：视频报错 / 卡住 / play() 被拒都经 console.error 上报，
+                // 再由 WebChromeClient.onConsoleMessage 写进日志，不再黑盒。
+                + "<video id=\"v\" src=\"" + src + "\" controls autoplay playsinline></video>"
+                + "<script>"
+                + "var v=document.getElementById('v');"
+                + "v.addEventListener('error',function(){"
+                + "console.error('video error code='+(v.error?v.error.code:-1));});"
+                + "v.addEventListener('stalled',function(){console.error('video stalled');});"
+                + "var p=v.play();"
+                + "if(p&&p.catch){p.catch(function(e){console.error('video play failed: '+e);});}"
+                + "</script>"
                 + "</body></html>";
     }
 
