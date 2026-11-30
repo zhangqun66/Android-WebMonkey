@@ -129,12 +129,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 才打 logPipDiag("surfaceChanged")，窗口动画里连调多次不刷屏。
     private int lastPipSurfaceW = -1;
     private int lastPipSurfaceH = -1;
-    // 第 11 期 fix16：小窗 VO 没跟上尺寸时的 vid 重建节流——每种尺寸
-    // 只做一次，两次尝试至少隔 800ms；进小窗时重置，允许本次小窗
-    // 会话做一次。
-    private int lastVidReinitW = -1;
-    private int lastVidReinitH = -1;
-    private long lastVidReinitAtMs = 0;
+    // 第 11 期 fix19：小窗 VO 切换节流——每种尺寸只做一次，两次尝试至少
+    // 隔 800ms；进小窗时重置，允许本次小窗会话做一次。
+    private int lastVoSwitchW = -1;
+    private int lastVoSwitchH = -1;
+    private long lastVoSwitchAtMs = 0;
     // 第 11 期 fix12：播放比例档位（0 自动 / 1 4:3 / 2 16:9 / 3 全框），
     // 记在 SharedPreferences "spider_ui" 的 "mpv_aspect_mode" 里，
     // 重进播放页、旋转、切集都保持，不回自动。
@@ -2526,28 +2525,31 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     }
 
     /**
-     * fix16（A）：fix15 设了 android-surface-size 也没用——实测日志里
-     * "surface-size set 774x324" 打了两次，画面还是只有一半/三分之二。
-     * mpv 0.42.0 源码：这个选项只在 android_reconfig()（video/out/
-     * opengl/context_android.c）里读，设属性理论上应触发
-     * VOCTRL_EXTERNAL_RESIZE 让 VO 重算 viewport，但手机上显然没生效
-     * （属性没生效 / reconfig 没跑，两环缺读回无法区分）。所以这里设完
-     * 立刻读回验证：android-surface-size 原值 + VO 当前显示尺寸
-     * dwidth/dheight（command.c:4796-7，video-out-params 的别名）。
-     * VO 没跟上新尺寸时，把视频轨 vid 切 no 再切回 auto，强制视频链
-     * 重建（只动视频，音频不停；每种尺寸只做一次，800ms 节流）。
-     * 全程不 detach、不 attach surface（fix12 证明那会把画面弄死）。
-     *
-     * fix17：fix16 的日志钉死——属性读回是对的（set=575x347），但 VO
-     * 的 dwidth/dheight 还是视频尺寸（1930x1158），reconfig 根本没跑；
-     * vid 切 no/on 都跑了（三次小窗会话各一次），但 check2 读得太早
-     * （刚开视频链还没建好）读了个 null，什么也证明不了。所以这里改
-     * 扎实：关之前先记下当前视频轨号再恢复（不用 auto），等 500ms 确
-     * 认拆干净（dw/dh 为 null）再开，重建好 1200ms 后再设一次尺寸并
-     * 读 check3——VO 重建时可能丢了 android-surface-size 选项值，
-     * 这里补设一次；check3 就是最终结论。
+     * fix19：小窗一半的真修（调研结论，见 APPLY_PHASE11_FIX19.md）。
+     * fix15 设 android-surface-size 没用、fix16/17 的 vid 切换没用，
+     * 原因都在 mpv 0.42.0 源码里钉死了：
+     * - android-surface-size 只在 android_reconfig() 里读，设属性理论上
+     *   应触发 VOCTRL_EXTERNAL_RESIZE，但对已建好的 VO 实测不生效；而且
+     *   android_reconfig 从不重建 EGL surface（只在 VO 初始化时建一次），
+     *   所以即使 reconfig 跑了也换不掉已建好的 surface 尺寸。
+     * - vid 切 no/on 根本不重建 VO（player/video.c 的 reinit 只在
+     *   video_out 为 NULL 时才建新 VO；uninit 只拆解码器/滤镜链，注释写
+     *   明不释放 VO；同尺寸参数跳过 vo_reconfig2）——视频回来还是老尺寸，
+     *   这就是“视频在但一半”。vid 切换就此作废。
+     * 真正能强制 VO 重算的运行时调用是切 `vo` 属性：`vo` 选项带
+     * UPDATE_VO 标志，处理器调 uninit_video_out（vo_destroy，
+     * video_out=NULL），随后 reinit_video_chain 建全新 VO；新 VO 的
+     * android_init 把 buffer 几何重置为窗口当前尺寸并新建对应尺寸的
+     * EGL surface，选项缓存从核心配置继承已设好的 android-surface-size。
+     * 这正是官方 mpv-android 在 surface 销毁/重建时做的事（surfaceDestroyed：
+     * vo=null + detach；surfaceCreated：attach + 恢复 vo）——小窗里
+     * surface 只改尺寸不销毁，所以那个循环从不触发；这里用 vo 切换模拟
+     * 它，但全程不 detach、不 attach surface（fix12 证明那会把画面弄死）。
+     * 顺序关键：先设 android-surface-size（调用点已做），再切 vo。
+     * 代价：VO + 解码器完整重建，画面黑约 1-3 秒，音频链不动。
+     * 全程不 detach、不 attach surface。
      */
-    private void checkSurfaceSizeAndMaybeReinit(int w, int h) {
+    private void switchVoForPip(int w, int h) {
         if (mpv == null || w <= 0 || h <= 0) return;
         String setBack = "?";
         String dw = "?";
@@ -2580,46 +2582,43 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             dhInt = Integer.parseInt(dh);
         } catch (Throwable ignored) {
         }
-        // 读不到 VO 尺寸就不猜，不重建；VO 已跟上也不用重建。
+        // 读不到 VO 尺寸就不猜，不切换；VO 已跟上也不用切换。
         if (dwInt < 0 || dhInt < 0) return;
         if (dwInt == w && dhInt == h) return;
         // 每种尺寸只做一次，两次尝试至少隔 800ms（窗口动画里连调不刷屏）。
-        if (w == lastVidReinitW && h == lastVidReinitH) return;
+        if (w == lastVoSwitchW && h == lastVoSwitchH) return;
         long now = System.currentTimeMillis();
-        if (now - lastVidReinitAtMs < 800) return;
-        // 纯音频没有视频轨时不碰 vid，只记一行。
+        if (now - lastVoSwitchAtMs < 800) return;
+        // 纯音频没有视频轨时不碰 vo，只记一行。
         if (!fileLoaded || videoW <= 0 || videoH <= 0) {
-            SpiderLog.log("native mpvplayer pip vid reinit skipped no video track");
+            SpiderLog.log("native mpvplayer pip vo switch skipped no video track");
             return;
         }
-        lastVidReinitW = w;
-        lastVidReinitH = h;
-        lastVidReinitAtMs = now;
-        // fix17：关之前先记下当前视频轨号，恢复时按原轨号开（不用 auto，
-        // 免得重选到别的轨）。轨号读不到就回落到 auto。
-        final String vidTrack;
-        int vidId = -1;
+        lastVoSwitchW = w;
+        lastVoSwitchH = h;
+        lastVoSwitchAtMs = now;
+        // 切 vo 之前先记下当前 vo 值，恢复时按原值开（一般是 gpu；读不到就回落到 gpu）。
+        final String voSaved;
+        String voCur = null;
         try {
-            Integer v = mpv.getPropertyInt("vid");
-            if (v != null) vidId = v.intValue();
+            voCur = mpv.getPropertyString("vo");
         } catch (Throwable ignored) {
         }
-        if (vidId > 0) {
-            vidTrack = String.valueOf(vidId);
+        if (voCur != null && voCur.length() > 0) {
+            voSaved = voCur;
         } else {
-            vidTrack = "auto";
+            voSaved = "gpu";
         }
         try {
-            mpv.setPropertyString("vid", "no");
-            SpiderLog.log("native mpvplayer pip vid reinit off track=" + vidTrack);
+            mpv.setPropertyString("vo", "null");
+            SpiderLog.log("native mpvplayer pip vo switch off vo=" + voSaved);
         } catch (Throwable e) {
-            SpiderLog.log("native mpvplayer fail vid reinit off " + e);
+            SpiderLog.log("native mpvplayer fail vo switch off " + e);
             return;
         }
-        // fix17：等 500ms 让视频链拆干净，先读一次确认拆掉了（dw/dh 应为
-        // null），再按原轨号把视频开回来；开回来 1200ms 后再设一次尺寸
-        // 并读 check3——VO 重建时可能丢了 android-surface-size 选项值，
-        // 这里补设一次，check3 就是最终结论。
+        // 等 300ms 让 VO 拆干净：先读一次确认 VO 已销毁（dw/dh 应为 null），
+        // 再把 vo 设回原值建新 VO；新 VO 按小窗尺寸建 EGL surface。1200ms 后
+        // 再读一次验证新 VO 是不是跟上了小窗尺寸。
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -2636,63 +2635,45 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 } catch (Throwable ignored) {
                     cdh = "fail";
                 }
-                SpiderLog.log("native mpvplayer pip vid reinit confirmed off dw=" + cdw + " dh=" + cdh);
+                SpiderLog.log("native mpvplayer pip vo switch confirmed off dw=" + cdw + " dh=" + cdh);
                 try {
-                    mpv.setPropertyString("vid", vidTrack);
-                    SpiderLog.log("native mpvplayer pip vid reinit on track=" + vidTrack);
+                    mpv.setPropertyString("vo", voSaved);
+                    SpiderLog.log("native mpvplayer pip vo switch on vo=" + voSaved);
                 } catch (Throwable e) {
-                    SpiderLog.log("native mpvplayer fail vid reinit on " + e);
+                    SpiderLog.log("native mpvplayer fail vo switch on " + e);
                     return;
                 }
-                // 重建后立刻再读一次，看 VO 这次跟上没有。
-                String dw2 = "?";
-                String dh2 = "?";
-                try {
-                    dw2 = String.valueOf(mpv.getPropertyInt("dwidth"));
-                } catch (Throwable ignored) {
-                    dw2 = "fail";
-                }
-                try {
-                    dh2 = String.valueOf(mpv.getPropertyInt("dheight"));
-                } catch (Throwable ignored) {
-                    dh2 = "fail";
-                }
-                SpiderLog.log("native mpvplayer pip surface-size check2 dw=" + dw2 + " dh=" + dh2);
                 handler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
                         if (mpv == null || destroyed) return;
-                        // 只在还处在小窗里时补设；出了小窗就不用了。
-                        if (!isPipNow() || surfaceView == null) return;
-                        int cw = surfaceView.getWidth();
-                        int ch = surfaceView.getHeight();
-                        if (cw <= 0 || ch <= 0) return;
-                        setMpvSurfaceSize(cw, ch);
-                        String setBack3 = "?";
-                        String dw3 = "?";
-                        String dh3 = "?";
+                        // 只在还处在小窗里时验证；出了小窗就不用了。
+                        if (!isPipNow()) return;
+                        String setBack2 = "?";
+                        String dw2 = "?";
+                        String dh2 = "?";
                         try {
-                            setBack3 = mpv.getPropertyString("android-surface-size");
-                            if (setBack3 == null) setBack3 = "?";
+                            setBack2 = mpv.getPropertyString("android-surface-size");
+                            if (setBack2 == null) setBack2 = "?";
                         } catch (Throwable ignored) {
-                            setBack3 = "fail";
+                            setBack2 = "fail";
                         }
                         try {
-                            dw3 = String.valueOf(mpv.getPropertyInt("dwidth"));
+                            dw2 = String.valueOf(mpv.getPropertyInt("dwidth"));
                         } catch (Throwable ignored) {
-                            dw3 = "fail";
+                            dw2 = "fail";
                         }
                         try {
-                            dh3 = String.valueOf(mpv.getPropertyInt("dheight"));
+                            dh2 = String.valueOf(mpv.getPropertyInt("dheight"));
                         } catch (Throwable ignored) {
-                            dh3 = "fail";
+                            dh2 = "fail";
                         }
-                        SpiderLog.log("native mpvplayer pip surface-size check3 set=" + setBack3
-                                + " dw=" + dw3 + " dh=" + dh3 + " want=" + cw + "x" + ch);
+                        SpiderLog.log("native mpvplayer pip vo switch check set=" + setBack2
+                                + " dw=" + dw2 + " dh=" + dh2 + " want=" + w + "x" + h);
                     }
                 }, 1200);
             }
-        }, 500);
+        }, 300);
     }
 
     // fix13：fix12 的 detach/attach 重挂已整段删掉——实测它把 MPV 的画面
@@ -2707,10 +2688,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         inPip = isInPictureInPictureMode;
         if (isInPictureInPictureMode) {
-            // fix16（A）：进小窗重置 vid 重建记录，允许本次小窗会话做一次重建。
-            lastVidReinitW = -1;
-            lastVidReinitH = -1;
-            lastVidReinitAtMs = 0;
+            // fix19：进小窗重置 vo 切换记录，允许本次小窗会话做一次切换。
+            lastVoSwitchW = -1;
+            lastVoSwitchH = -1;
+            lastVoSwitchAtMs = 0;
             // 小窗只留画面：控制条和下面详情区全藏，视频铺满
             if (topBar != null) topBar.setVisibility(View.GONE);
             if (bottomBar != null) bottomBar.setVisibility(View.GONE);
@@ -2734,12 +2715,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         logPipDiag("settled");
                         // fix15：窗口稳定后把当前 surface 尺寸告诉 MPV，让
                         // VO 按新尺寸重算 viewport；只在还处在小窗里时做。
-                        // fix16：设完立刻读回验证，VO 没跟上就 vid 重建。
+                        // fix19：设完立刻读回验证，VO 没跟上就切 vo 重建 VO。
                         if (isPipNow() && surfaceView != null) {
                             int sw = surfaceView.getWidth();
                             int sh = surfaceView.getHeight();
                             setMpvSurfaceSize(sw, sh);
-                            checkSurfaceSizeAndMaybeReinit(sw, sh);
+                            switchVoForPip(sw, sh);
                         }
                     }
                 }, 500);
@@ -2863,9 +2844,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             logPipDiag("surfaceChanged");
             // fix15：surface 尺寸一变就把新尺寸告诉 MPV（官方做法，见
             // setMpvSurfaceSize），让 VO 按新尺寸重算 viewport。
-            // fix16：设完立刻读回验证，VO 没跟上就 vid 重建。
+            // fix19：设完立刻读回验证，VO 没跟上就切 vo 重建 VO。
             setMpvSurfaceSize(width, height);
-            checkSurfaceSizeAndMaybeReinit(width, height);
+            switchVoForPip(width, height);
         }
     }
 
@@ -3006,6 +2987,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         cancelBgNotification();
         destroySniffer();
         destroyMpv();
+        SpiderLog.log("native mpvplayer onDestroy destroyMpv called");
         super.onDestroy();
     }
 }
