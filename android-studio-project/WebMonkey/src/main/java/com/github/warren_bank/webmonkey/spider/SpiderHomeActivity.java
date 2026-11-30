@@ -936,6 +936,12 @@ public class SpiderHomeActivity extends Activity {
             return;
         }
         inFlightKey = reqKey;
+        // 第 11 期 fix9（切源卡顿）：reset / clearListOnce 的清表挪到结果回来那一刻
+        //（下面结果处理里按 clearOnResult 清）。之前是请求一发就 videos.clear()，
+        // 点源后旧列表立刻变空白、只剩转圈，等 homeContent + categoryContent 两轮
+        // 回来才有新内容，切源就显得特别慢。现在旧内容一直留着（转圈盖在上面），
+        // 新数据一到才换；请求失败旧列表也不丢，只弹错误框。
+        final boolean clearOnResult = reset || clearListOnce;
         if (reset) {
             // 第 11 期 fix7：回到真实分类时，之前进搜索存的恢复位也要清掉。
             searchPrevTid = null;
@@ -945,11 +951,6 @@ public class SpiderHomeActivity extends Activity {
             page = 1;
             noMore = false;
             extend.clear();
-            videos.clear();
-            adapter.notifyDataSetChanged();
-        } else if (clearListOnce) {
-            videos.clear();
-            adapter.notifyDataSetChanged();
         }
         clearListOnce = false;
         final int seq = ++catSeq;
@@ -989,6 +990,18 @@ public class SpiderHomeActivity extends Activity {
                                 return;
                             }
                             showLoading(false);
+                            // 第 11 期 fix9：清表挪到这里——新数据（或空结果）到了才清旧列表，
+                            // 不是请求一发就清。空结果也要按 clearOnResult 清，不然筛选后 0 条
+                            // 时旧列表还留着，会被当成新数据。
+                            if (list.isEmpty()) {
+                                noMore = true;
+                                if (clearOnResult) {
+                                    videos.clear();
+                                }
+                            } else {
+                                if (clearOnResult) videos.clear();
+                                videos.addAll(list);
+                            }
                             if (reset && list.isEmpty() && videos.isEmpty()) {
                                 if (err.length() > 0) {
                                     showError("加载失败：" + err, new Runnable() {
@@ -1002,12 +1015,6 @@ public class SpiderHomeActivity extends Activity {
                                 }
                             } else {
                                 emptyView.setVisibility(View.GONE);
-                            }
-                            if (list.isEmpty()) {
-                                noMore = true;
-                            } else {
-                                if (reset) videos.clear();
-                                videos.addAll(list);
                             }
                             adapter.notifyDataSetChanged();
                             renderChipsSelected();

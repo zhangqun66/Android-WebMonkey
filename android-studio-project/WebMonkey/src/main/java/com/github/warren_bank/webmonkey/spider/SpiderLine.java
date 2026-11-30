@@ -169,14 +169,40 @@ public class SpiderLine {
      * 的 58 个站上。现在内置也照样重建 SiteApi。
      *
      * 读失败返回 false，调用方留在旧线路继续用，不要清掉已有 api。
-     * loadHome 每次都会调这里，重建 SiteApi 的代价只是重新解析配置，
-     * spider 是懒加载的，没问题。
      *
-     * 线路配置里没写 spider（jar 路径）时，沿用内置配置的 jar 路径，
-     * 免得一条只含 sites 的线路把 jar 弄丢。
+     * 第 11 期 fix9（切源卡顿）：loadHome 每次切源都调这里，之前线路没变
+     * 也照样重读配置、new 一个 SiteApi——spider 缓存、JarLoader 的
+     * DexClassLoader 全丢掉，下次 getSpider 重新拷 jar、重新加载、
+     * spider 重新 init，切一次源就白白重做一遍。线路没变时直接沿用
+     * 当前共用 SiteApi（配置解析、jar 加载、spider 实例全省掉），
+     * 切回之前用过的源连 spider 都是热的。缓存键 = 线路 pref + 文件签名
+     * （mtime|长度；内置线路没有文件，签名为空串）。url 线路不缓存，
+     * 每次都重新下载，和以前一样。换线路（pref 变了）或文件被改过
+     * （签名变了）就重新建，和以前一样。
      */
+    private static String cachedLinePref = null;
+    private static String cachedFileSig = null;
+
+    /** 文件线路的签名：mtime|长度；内置线路返回 ""；url 线路返回 null（不缓存）。 */
+    private static String lineFileSig(Line line) {
+        if (line == null || line.isBuiltin()) return "";
+        if (KIND_URL.equals(line.kind)) return null;
+        try {
+            File f = new File(line.value);
+            return f.lastModified() + "|" + f.length();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static boolean applyLine(Context ctx) {
         Line line = getSavedLine(ctx);
+        String pref = line.toPref();
+        String sig = lineFileSig(line);
+        if (sig != null && pref.equals(cachedLinePref) && sig.equals(cachedFileSig)) {
+            SpiderLog.log("native line apply cache hit: " + pref);
+            return true;
+        }
         try {
             SpiderConfig config = loadConfig(ctx, line);
             if (config.getSpiderJar() == null || config.getSpiderJar().length() == 0) {
@@ -193,6 +219,8 @@ public class SpiderLine {
             SpiderHelper.setApi(new SiteApi(ctx, config));
             SpiderLog.log("native line applied: " + line.toPref()
                     + " sites=" + config.getSites().size());
+            cachedLinePref = pref;
+            cachedFileSig = sig;
             return true;
         } catch (Throwable e) {
             SpiderLog.log("native line apply failed: " + line.toPref() + " err=" + e);

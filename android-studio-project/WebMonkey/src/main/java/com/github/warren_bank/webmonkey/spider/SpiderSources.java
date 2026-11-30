@@ -24,9 +24,12 @@ import java.util.TreeSet;
  * SpiderSources：源分组后端（Phase 11，不碰 UI）。
  *
  * 五组固定顺序 host、py、js、cj、xl，空组也保留。
- * 每次调用 scanGroups / mergeDynamicSites 都重新扫磁盘
- * （py/js 目录 + cj.json + 线路文件），不缓存——用户刚放进
- * Termux 的 .py，打开源弹窗就能看见。
+ * scanGroups 每次调用都重新扫磁盘（py/js 目录 + cj.json + 线路文件），不缓存
+ * ——用户刚放进 Termux 的 .py，打开源弹窗就能看见（这条是用户明确要求的，不动）。
+ * mergeDynamicSites（loadHome/applyLine 里调的合并）第 11 期 fix9 起带缓存：
+ * 缓存键是 py/js 目录 mtime + 各自文件个数 + cj.json mtime + 长度，没变就复用
+ * 上次的 Site 列表（Site 没有 setter，复用安全），变了（新文件放进来、文件删掉、
+ * cj.json 改了）就重新扫——新文件照样不用重启就能看见，只是切源时不再白扫两遍。
  * 第 11 期 fix2：弹窗改成 [线路]/Py/Js/采集源 4 个 tab，xl 组不再单独
  * 展示（线路文件本身就是 xl 的来源，[线路] tab 一级就是它），后端照旧。
  * 所有 IO 调用方都在工作线程，这里不自己开线程。
@@ -220,23 +223,81 @@ public class SpiderSources {
                     if (s != null && s.getKey() != null) existing.add(s.getKey());
                 }
             }
-            List<Source> dyn = new ArrayList<Source>();
-            dyn.addAll(scanDirSources(PY_DIR, ".py", TYPE_PY));
-            dyn.addAll(scanDirSources(JS_DIR, ".js", TYPE_JS));
-            dyn.addAll(scanCjSources());
+            List<Site> dyn;
+            String key = mergeKey();
+            if (key != null && key.equals(lastMergeKey) && lastMergeSites != null) {
+                // 第 11 期 fix9：文件没变，复用上次扫到的 Site 列表，不再重读 cj.json、
+                // 不再重列 77 个 py + 30 个 js。loadHome 每次切源都调这里，之前一次
+                // 切源要扫两遍（applyLine 里一遍、loadHome 里又一遍）。
+                dyn = lastMergeSites;
+                SpiderLog.log("native sources merge cache hit key=" + key);
+            } else {
+                List<Site> scanned = new ArrayList<Site>();
+                List<Source> py = scanDirSources(PY_DIR, ".py", TYPE_PY);
+                List<Source> js = scanDirSources(JS_DIR, ".js", TYPE_JS);
+                List<Source> cj = scanCjSources();
+                for (int i = 0; i < py.size(); i++) {
+                    if (py.get(i).site != null) scanned.add(py.get(i).site);
+                }
+                for (int i = 0; i < js.size(); i++) {
+                    if (js.get(i).site != null) scanned.add(js.get(i).site);
+                }
+                for (int i = 0; i < cj.size(); i++) {
+                    if (cj.get(i).site != null) scanned.add(cj.get(i).site);
+                }
+                if (key != null) {
+                    lastMergeKey = key;
+                    lastMergeSites = scanned;
+                }
+                dyn = scanned;
+            }
             int added = 0;
             for (int i = 0; i < dyn.size(); i++) {
-                Source src = dyn.get(i);
-                if (src.site == null || src.site.getKey() == null) continue;
-                if (existing.contains(src.site.getKey())) continue;
-                config.addSite(src.site);
-                existing.add(src.site.getKey());
+                Site site = dyn.get(i);
+                if (site == null || site.getKey() == null) continue;
+                if (existing.contains(site.getKey())) continue;
+                config.addSite(site);
+                existing.add(site.getKey());
                 added++;
             }
             SpiderLog.log("native sources merge dynamic added=" + added);
         } catch (Throwable e) {
             SpiderLog.log("native sources merge dynamic fail err=" + e);
         }
+    }
+
+    // 第 11 期 fix9：mergeDynamicSites 的缓存键（见上面注释）。算键本身只要几次
+    // stat（目录 mtime + 文件个数 + cj.json mtime/长度），不读文件内容；
+    // .py 内容改了不影响键——Site 条目只含路径和名字，脚本内容 spider 用时现读。
+    private static String lastMergeKey = null;
+    private static List<Site> lastMergeSites = null;
+
+    private static String mergeKey() {
+        try {
+            File pyDir = new File(PY_DIR);
+            File jsDir = new File(JS_DIR);
+            File cj = new File(CJ_FILE);
+            return pyDir.lastModified() + "|" + countSuffixFiles(pyDir, ".py")
+                    + "|" + jsDir.lastModified() + "|" + countSuffixFiles(jsDir, ".js")
+                    + "|" + cj.lastModified() + "|" + cj.length();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int countSuffixFiles(File dir, String suffix) {
+        int n = 0;
+        try {
+            File[] files = dir.listFiles();
+            if (files == null) return 0;
+            String lowerSuffix = suffix.toLowerCase();
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                if (f.isFile() && f.getName().toLowerCase().endsWith(lowerSuffix)) n++;
+            }
+        } catch (Throwable ignored) {
+        }
+        return n;
     }
 
     // ---------------------------------------------------------------------------------------------

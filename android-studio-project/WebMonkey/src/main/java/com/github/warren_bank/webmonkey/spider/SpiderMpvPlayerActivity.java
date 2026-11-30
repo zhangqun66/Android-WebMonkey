@@ -2,6 +2,7 @@ package com.github.warren_bank.webmonkey.spider;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,10 +14,13 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.text.TextUtils;
 import android.util.Rational;
 import android.view.Gravity;
@@ -24,10 +28,13 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -110,6 +117,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private TextView epsTitle;
     private HorizontalScrollView epsScroll;
     private LinearLayout epsRow;
+    // 第 11 期 fix9：行尾固定“更多”按钮（在滚动条外面，不跟着滚）。
+    private Button btnEpsMore;
     private LinearLayout srcRow;
     private TextView tvDesc;
     // 全屏模式：0 正常，1 横屏全屏（宽视频），2 竖屏放大（竖视频，不旋转）。
@@ -118,6 +127,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // FILE_LOADED 拿到的视频实际宽高（全屏判断和视频窗口比例用）。
     private int videoW = 0;
     private int videoH = 0;
+    // 第 11 期 fix9：纯音频播放时显示的封面图（详情页传 poster extra；没有就不显示）。
+    private ImageView ivCover;
+    private String posterUrl = "";
     private TextView tvTitle;
     private TextView tvCur;
     private TextView tvTotal;
@@ -215,6 +227,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             title = safeStr(in.getStringExtra("title"));
             epName = safeStr(in.getStringExtra("epName"));
             playUrl = safeStr(in.getStringExtra("playUrl"));
+            // 第 11 期 fix9：纯音频播放时显示的封面（详情页传 poster；老播放页
+            // 跳过来没有这个 extra，空着就行，播放页保持黑屏）。
+            posterUrl = safeStr(in.getStringExtra("poster"));
             epIndex = in.getIntExtra("epIndex", 0);
             // 老播放页跳过来的直传路径带的 header（没有就不设）。
             String extraUa = safeStr(in.getStringExtra("userAgent"));
@@ -273,6 +288,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         videoBox.addView(surfaceView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        // 第 11 期 fix9：纯音频封面图（FIT_CENTER 按比例居中、不拉伸），默认隐藏；
+        // 盖在 surface 上面、控制条下面，有视频画面时再藏起来。
+        ivCover = new ImageView(this);
+        ivCover.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ivCover.setVisibility(View.GONE);
+        videoBox.addView(ivCover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         root.addView(videoBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, defaultVideoHeight()));
         setContentView(root);
@@ -671,6 +694,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             mpv.setOptionString("gpu-context", "android");
             mpv.setOptionString("hwdec", "mediacodec");
             mpv.setOptionString("ao", "audiotrack");
+            // 第 11 期 fix9：显式保住宽高比——默认本就是 yes，但全屏/小窗被压扁
+            // 说明光靠默认不够（surface 被拉满窗口时 VO 可能跟着拉伸）；下面
+            // layoutSurfaceToVideoAspect() 会把 surface 本身按视频比例定尺寸，
+            // 这里再加一道保险，两处一起保证画面不变形。
+            mpv.setOptionString("keepaspect", "yes");
             // 第 7 期 fix9：libmpv 内嵌的 mbedTLS 在 Android 上没有可用 CA 证书包，
             // 所有 https 流都会报 "TLS certificate verification failed"（fix8 日志实测：
             // "[e][curl] TLS certificate verification failed."），mpv 自己也提示
@@ -733,6 +761,13 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             public void run() {
                                 updatePlayBtn();
                                 applyVideoAspect();
+                                // 第 11 期 fix9：纯音频（没有视频轨）显示封面图，
+                                // 有视频画面就藏起来；切集时每次 FILE_LOADED 都重算。
+                                if (videoW > 0 && videoH > 0) {
+                                    hideCover();
+                                } else {
+                                    showCover();
+                                }
                                 showControls();
                             }
                         });
@@ -972,11 +1007,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         root.addView(detailScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
-        // 选集区：标题 + 横向滚动行 + 尾部“全部”按钮
+        // 选集区：标题 + 横向滚动行 + 行尾固定“更多”按钮
         epsSection = new LinearLayout(this);
         epsSection.setOrientation(LinearLayout.VERTICAL);
         epsTitle = makeSectionTitle("选集");
         epsSection.addView(epsTitle);
+        LinearLayout epsBar = new LinearLayout(this);
+        epsBar.setOrientation(LinearLayout.HORIZONTAL);
+        epsBar.setGravity(Gravity.CENTER_VERTICAL);
         epsScroll = new HorizontalScrollView(this);
         epsScroll.setHorizontalScrollBarEnabled(false);
         epsRow = new LinearLayout(this);
@@ -984,7 +1022,32 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         epsRow.setPadding(0, dp(2), 0, dp(2));
         epsScroll.addView(epsRow, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        epsSection.addView(epsScroll);
+        epsBar.addView(epsScroll, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        // 第 11 期 fix9：“更多”入口看不见的根因——之前“全部”按钮是滚动行里
+        // 的最后一个子项，集一多就被滚出屏幕右边；renderEpsGrid 还会自动滚到
+        // 当前集（一般在中间），按钮更到不了眼前；滚动条又关了，连个提示都没有。
+        // 现在把它放滚动条外面固定在行尾，不管怎么滑都在这儿，点开带搜索的全集抽屉。
+        btnEpsMore = new Button(this);
+        btnEpsMore.setText("更多");
+        btnEpsMore.setTextSize(13);
+        btnEpsMore.setAllCaps(false);
+        btnEpsMore.setMinWidth(dp(56));
+        btnEpsMore.setPadding(dp(10), dp(6), dp(10), dp(6));
+        btnEpsMore.setMaxLines(1);
+        btnEpsMore.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.accent, 16));
+        btnEpsMore.setTextColor(theme.accent);
+        btnEpsMore.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEpisodesDrawer();
+            }
+        });
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        moreLp.leftMargin = dp(8);
+        epsBar.addView(btnEpsMore, moreLp);
+        epsSection.addView(epsBar);
 
         // 线路区：标题 + 横向线路 chips
         srcSection = new LinearLayout(this);
@@ -1091,33 +1154,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             if (i > 0) lp.leftMargin = dp(8);
             epsRow.addView(b, lp);
         }
-        // 尾部“全部”按钮：点开全集抽屉（抽屉本身会定位到当前集）。
-        Button all = new Button(this);
-        all.setText("全部");
-        all.setTextSize(13);
-        all.setAllCaps(false);
-        all.setMinWidth(dp(56));
-        all.setPadding(dp(10), dp(6), dp(10), dp(6));
-        all.setMaxLines(1);
-        all.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.accent, 16));
-        all.setTextColor(theme.accent);
-        all.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SpiderSheet.showEpisodesSheet(SpiderMpvPlayerActivity.this, theme, eps, epIndex,
-                        new SpiderSheet.EpisodeListener() {
-                    @Override
-                    public void onEpisodeSelected(int index) {
-                        playEpisode(index);
-                    }
-                });
-            }
-        });
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.leftMargin = dp(8);
-        epsRow.addView(all, alp);
+        // 第 11 期 fix9：旧“全部”按钮已删——它在滚动行尾，集多时滚出屏幕看不见；
+        // 现在行尾固定了一个“更多”按钮（buildDetailSections 里建的），点开同一个抽屉。
         // 渲染完滚到当前集可见（只滚刚好让它可见，别滚过头；越界不滚）。
         if (epIndex >= 0 && epIndex < eps.size()) {
             final View target = epsRow.getChildAt(epIndex);
@@ -1137,6 +1175,246 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     }
                 });
             }
+        }
+    }
+
+    /**
+     * 第 11 期 fix9：带搜索的全集抽屉（播放页本地实现）。
+     * 样式照 SpiderSheet.showEpisodesSheet 的抽屉（底部弹窗、圆角卡片、把手条、
+     * 同款分集 chip），但这里不动 SpiderSheet——那份抽屉详情页/老播放页也在用，
+     * 改它会影响别处。顶部多一个搜索框：输集名或集号过滤分集，不匹配的隐藏，
+     * 并滚到第一个匹配；不输时显示全部，打开自动滚到当前集。键盘默认不自动弹，
+     * 点搜索框再输。
+     */
+    private void showEpisodesDrawer() {
+        if (eps == null || eps.isEmpty()) return;
+        final Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final Window w = d.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            w.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        }
+        final ScrollView sv = new ScrollView(this);
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackground(SpiderTheme.card(this, theme, 18));
+        body.setPadding(dp(16), dp(10), dp(16), dp(24));
+        View handle = new View(this);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(40), dp(4));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        hlp.bottomMargin = dp(12);
+        handle.setLayoutParams(hlp);
+        handle.setBackground(SpiderTheme.rounded(this, theme.border, 2));
+        body.addView(handle);
+        TextView title = new TextView(this);
+        title.setText("选集 (" + eps.size() + ")");
+        title.setTextSize(15);
+        title.setTextColor(theme.text);
+        try {
+            title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        } catch (Throwable ignored) {
+        }
+        title.setPadding(0, dp(4), 0, dp(8));
+        body.addView(title);
+        // 搜索框：集名或集号，输完即滤。
+        final EditText etSearch = new EditText(this);
+        etSearch.setHint("输入集名或集号筛选");
+        etSearch.setHintTextColor(theme.textSub);
+        etSearch.setTextColor(theme.text);
+        etSearch.setTextSize(13);
+        etSearch.setSingleLine(true);
+        etSearch.setBackground(SpiderTheme.roundedStroke(this, theme.inputBg, theme.border, 10));
+        etSearch.setPadding(dp(12), dp(8), dp(12), dp(8));
+        body.addView(etSearch);
+        final LinearLayout flow = new LinearLayout(this);
+        flow.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams flowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        flowLp.topMargin = dp(10);
+        flow.setLayoutParams(flowLp);
+        body.addView(flow);
+        final int maxW = getResources().getDisplayMetrics().widthPixels - dp(64);
+        final View[] currentChip = new View[1];
+        buildEpisodeFlow(flow, maxW, currentChip, null, d);
+        sv.addView(body);
+        // 抽屉高最多 70% 屏高（照 SpiderSheet.finishSheet 的规矩）。
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.7f);
+        sv.measure(View.MeasureSpec.makeMeasureSpec(sw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+        int h = Math.min(sv.getMeasuredHeight(), maxH);
+        d.setContentView(sv, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, h));
+        d.show();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = sw;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            w.setAttributes(lp);
+        }
+        // 打开自动滚到当前集（和原来抽屉一样）。
+        if (currentChip[0] != null) {
+            final View target = currentChip[0];
+            sv.post(new Runnable() {
+                @Override
+                public void run() {
+                    scrollChipIntoView(sv, target);
+                }
+            });
+        }
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String q = s == null ? "" : s.toString().trim();
+                buildEpisodeFlow(flow, maxW, currentChip, q, d);
+                if (q.length() == 0) {
+                    // 清空恢复全部，滚回当前集。
+                    if (currentChip[0] != null) {
+                        final View target = currentChip[0];
+                        sv.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                scrollChipIntoView(sv, target);
+                            }
+                        });
+                    }
+                } else {
+                    // 有匹配就滚到第一个匹配；没匹配什么都不做。
+                    final View first = firstVisibleChip(flow);
+                    if (first != null) {
+                        sv.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                scrollChipIntoView(sv, first);
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        SpiderLog.log("native mpvplayer episodes drawer show count=" + eps.size());
+    }
+
+    /**
+     * 按 query 建一遍分集流式行：query 为空显示全部；否则只留集名含 query
+     * （不分大小写）或集号正好等于 query 的集。currentChip[0] 记下当前集的
+     * chip（打开/清空搜索时定位用）。每敲一个字重建一遍（只建 TextView，
+     * 没有 IO；搜索框在 flow 外面，重建不丢输入焦点）。
+     */
+    private void buildEpisodeFlow(LinearLayout flow, int maxW, View[] currentChip,
+            String query, final Dialog d) {
+        flow.removeAllViews();
+        if (currentChip != null) currentChip[0] = null;
+        if (eps == null) return;
+        String q = query == null ? "" : query.trim().toLowerCase();
+        int qNum = -1;
+        if (q.length() > 0) {
+            try {
+                qNum = Integer.parseInt(q);
+            } catch (Throwable ignored) {
+            }
+        }
+        LinearLayout row = newFlowRow();
+        int rowW = 0;
+        for (int i = 0; i < eps.size(); i++) {
+            SpiderHelper.Episode ep = eps.get(i);
+            String name = ep == null || ep.name == null ? "" : ep.name;
+            if (q.length() > 0) {
+                boolean hit = name.toLowerCase().contains(q);
+                if (!hit && qNum > 0 && i + 1 == qNum) hit = true;
+                if (!hit) continue;
+            }
+            final int idx = i;
+            final TextView chip = new TextView(this);
+            chip.setText(name);
+            chip.setTextSize(13);
+            chip.setSingleLine(true);
+            chip.setPadding(dp(13), dp(7), dp(13), dp(7));
+            boolean on = idx == epIndex;
+            if (on && currentChip != null) currentChip[0] = chip;
+            chip.setBackground(on ? SpiderTheme.chipOn(this, theme) : SpiderTheme.chipOff(this, theme));
+            chip.setTextColor(on ? theme.accentText : theme.textSub);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    d.dismiss();
+                    playEpisode(idx);
+                }
+            });
+            chip.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int w = chip.getMeasuredWidth();
+            if (w > maxW) w = maxW;
+            if (rowW > 0 && rowW + dp(8) + w > maxW) {
+                flow.addView(row);
+                row = newFlowRow();
+                rowW = 0;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (rowW > 0) lp.leftMargin = dp(8);
+            lp.bottomMargin = dp(8);
+            row.addView(chip, lp);
+            rowW += (rowW > 0 ? dp(8) : 0) + w;
+        }
+        if (row.getChildCount() > 0) flow.addView(row);
+    }
+
+    /** 流式行里的第一颗 chip（搜索后就是第一个匹配）。 */
+    private View firstVisibleChip(LinearLayout flow) {
+        if (flow == null) return null;
+        for (int i = 0; i < flow.getChildCount(); i++) {
+            View row = flow.getChildAt(i);
+            if (!(row instanceof ViewGroup)) continue;
+            ViewGroup g = (ViewGroup) row;
+            for (int j = 0; j < g.getChildCount(); j++) {
+                View c = g.getChildAt(j);
+                if (c.getVisibility() == View.VISIBLE) return c;
+            }
+        }
+        return null;
+    }
+
+    /** 分集流式行（一行放不下自动换行）。 */
+    private LinearLayout newFlowRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    /** 把目标 chip 滚到 ScrollView 可见区域里（照 SpiderSheet.scrollIntoView 的写法）。 */
+    private static void scrollChipIntoView(ScrollView sv, View target) {
+        if (sv == null || target == null) return;
+        int y = 0;
+        View v = target;
+        while (v != null && v != sv) {
+            y += v.getTop();
+            Object parent = v.getParent();
+            v = parent instanceof View ? (View) parent : null;
+        }
+        if (v == null) return;
+        int svH = sv.getHeight();
+        int curY = sv.getScrollY();
+        if (y < curY) {
+            sv.scrollTo(0, y);
+        } else if (y + target.getHeight() > curY + svH) {
+            sv.scrollTo(0, y + target.getHeight() - svH);
         }
     }
 
@@ -1242,19 +1520,90 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         if (fullscreenMode != 0 || inPip) {
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             videoBox.setLayoutParams(lp);
+        } else {
+            int w = getResources().getDisplayMetrics().widthPixels;
+            int h = defaultVideoHeight();
+            if (videoW > 0 && videoH > 0) {
+                h = (int) (w * (videoH / (double) videoW));
+                int minH = dp(200);
+                int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.6);
+                if (h < minH) h = minH;
+                if (h > maxH) h = maxH;
+            }
+            lp.height = h;
+            videoBox.setLayoutParams(lp);
+        }
+        // 第 11 期 fix9：窗口尺寸刚改完、还没量好，post 到布局完成后再按视频
+        // 比例定 surface 尺寸（全屏/小窗/转屏/换集都走这里，全覆盖）。
+        if (videoBox != null) {
+            videoBox.post(new Runnable() {
+                @Override
+                public void run() {
+                    layoutSurfaceToVideoAspect();
+                }
+            });
+        }
+    }
+
+    /**
+     * 第 11 期 fix9：全屏/小窗视频被压扁的根因。
+     * 之前 videoBox 全屏/小窗时宽高都是 MATCH_PARENT，SurfaceView 跟着铺满
+     * 整个窗口；MPV 的画面就按窗口比例拉伸——16:9 的视频在 2400x1080（2.22:1）
+     * 的横屏全屏里被横向拉扁，竖视频在小窗里也一样（小窗窗口比例由系统定，
+     * 不等于视频比例时同样拉伸）。normal 模式也有同款问题：窗口高被夹在
+     * 200dp~屏高 60% 之间，夹住的那一刻窗口比例就不等于视频比例了。
+     * 修法：videoBox 继续铺满窗口当黑底，SurfaceView 本身按视频真实宽高比
+     * 取窗口里能放下的最大矩形、居中；宁可留黑边，绝不拉伸。MPV 再怎么往
+     * surface 里画，surface 本身就是视频比例，画面不可能变形。
+     * 还没拿到视频尺寸（videoW/H 为 0）时保持铺满，等 FILE_LOADED 再调一次。
+     */
+    private void layoutSurfaceToVideoAspect() {
+        if (videoBox == null || surfaceView == null) return;
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (lp == null) return;
+        if (videoW <= 0 || videoH <= 0) {
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.gravity = Gravity.CENTER;
+                surfaceView.setLayoutParams(lp);
+            }
             return;
         }
-        int w = getResources().getDisplayMetrics().widthPixels;
-        int h = defaultVideoHeight();
-        if (videoW > 0 && videoH > 0) {
-            h = (int) (w * (videoH / (double) videoW));
-            int minH = dp(200);
-            int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.6);
-            if (h < minH) h = minH;
-            if (h > maxH) h = maxH;
+        int bw = videoBox.getWidth();
+        int bh = videoBox.getHeight();
+        if (bw <= 0 || bh <= 0) return;
+        int sw = bw;
+        int sh = (int) (bw * (videoH / (double) videoW));
+        if (sh > bh) {
+            sh = bh;
+            sw = (int) (bh * (videoW / (double) videoH));
         }
-        lp.height = h;
-        videoBox.setLayoutParams(lp);
+        if (lp.width != sw || lp.height != sh) {
+            lp.width = sw;
+            lp.height = sh;
+            lp.gravity = Gravity.CENTER;
+            surfaceView.setLayoutParams(lp);
+        }
+    }
+
+    /**
+     * 第 11 期 fix9：纯音频时在画面中央显示封面图（详情页传的 poster）。
+     * 用现成的 PosterLoader（异步下载 + 内存缓存，和列表/详情页同一套）：
+     * 没图（poster 为空）直接返回，保持黑屏；下载失败它自己把图藏起来
+     * （INVISIBLE），不闪退、不弹错；音频继续正常播。
+     */
+    private void showCover() {
+        if (ivCover == null) return;
+        if (posterUrl == null || posterUrl.length() == 0) return;
+        PosterLoader.loadInto(ivCover, posterUrl);
+    }
+
+    /** 有视频画面时把封面藏起来（切集时 FILE_LOADED 会重算）。 */
+    private void hideCover() {
+        if (ivCover != null) ivCover.setVisibility(View.GONE);
     }
 
     /** 下一集：同源下一集，没有就提示；切集走 playEpisode。 */

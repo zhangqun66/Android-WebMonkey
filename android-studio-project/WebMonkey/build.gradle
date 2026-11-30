@@ -35,10 +35,12 @@ android {
     multiDexEnabled true
 
     // 第 2 期：Chaquopy 的 Python 解释器是 native 的，必须指定 ABI。
-    // Python 3.10 支持 32 位和 64 位；arm64-v8a 是现在的主流手机，armeabi-v7a 覆盖老机器。
+    // 第 11 期 fix9：只要 arm64-v8a（用户手机是 arm64，瘦身；armeabi-v7a
+    // 从来用不上，白占一份原生库的体积——mpv、Chaquopy 运行时、lxml、
+    // cryptography 这些带 .so 的包之前都是两份）。
     // （Python 3.12+ 只有 64 位，所以版本钉在 3.10，别升。）
     ndk {
-      abiFilters "arm64-v8a", "armeabi-v7a"
+      abiFilters "arm64-v8a"
     }
   }
 
@@ -105,14 +107,13 @@ android {
   }
 
   // 第 7 期（mpv）：libmpv AAR 自带 libc++_shared.so，Chaquopy 的运行时
-  // 也带同名库；两个 .so 都打进 APK 时 Gradle 会报重复文件。先对
-  // arm64-v8a / armeabi-v7a 两档声明 pickFirst（取第一个），这是预防性
-  // 处理——如果构建时仍报重复文件错误，以 Actions 日志为准再调。
+  // 也带同名库；两个 .so 都打进 APK 时 Gradle 会报重复文件。声明 pickFirst
+  //（取第一个），这是预防性处理——如果构建时仍报重复文件错误，以 Actions 日志为准再调。
+  // 第 11 期 fix9：只要 arm64，armeabi-v7a 那行随 abiFilters 一起删掉。
   // （AGP 8 的新名字是 packaging，packagingOptions 已废弃。）
   packaging {
     jniLibs {
       pickFirsts += 'lib/arm64-v8a/libc++_shared.so'
-      pickFirsts += 'lib/armeabi-v7a/libc++_shared.so'
     }
   }
 }

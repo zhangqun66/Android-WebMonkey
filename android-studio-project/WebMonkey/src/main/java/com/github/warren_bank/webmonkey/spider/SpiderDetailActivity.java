@@ -419,6 +419,8 @@ public class SpiderDetailActivity extends Activity {
         in.putExtra("vodYear", vod == null || vod.vod_year == null ? "" : vod.vod_year);
         in.putExtra("vodDirector", vod == null || vod.vod_director == null ? "" : vod.vod_director);
         in.putExtra("vodPlayFrom", vod == null || vod.vod_play_from == null ? "" : vod.vod_play_from);
+        // 第 11 期 fix9：纯音频播放时播放页显示封面（vod_pic；没有就传空，播放页保持黑屏）。
+        in.putExtra("poster", vod == null || vod.vod_pic == null ? "" : vod.vod_pic);
         startActivity(in);
     }
 
