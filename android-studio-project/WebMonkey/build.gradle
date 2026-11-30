@@ -153,11 +153,31 @@ dependencies {
 // 注意：装了 pip 包后，编译机上必须有同版本的 Python 3.10（buildPython），
 // CI 里用 actions/setup-python 装 3.10（见 .github/workflows/build.yml），
 // 本地编译也要保证 python 命令是 3.10。
+// 第 11 期 fix3：再装 beautifulsoup4——/lz/py/sy/123TV.py import bs4，
+// 没装时 init 报 ModuleNotFoundError: No module named 'bs4'（2026-11-30 15:26
+// 日志），和第 6 期 fix5 装 requests 是同一个毛病。bs4 是纯 Python 包，
+// pip 直接装，不用列别的。
+// 补漏包追加：再装 pycryptodome——py 蜘蛛里常见的 Crypto 解密（from Crypto.Cipher
+// import AES 之类）要靠它，没装就报 ModuleNotFoundError: No module named 'Crypto'。
+// pycryptodome 带 C 扩展，Chaquopy 有它的 Android 预编译轮子，pip 直接装就行。
+// 2026-11-30 查 FongMi/TV 官方清单（chaquo/runtime/requirements.txt，TVBox 自己给
+// py 蜘蛛装的包）补齐蜘蛛常用包：cryptography（另一套解密，from cryptography...）、
+// lxml（from lxml import etree，XPath 解析很常见）、pyquery（from pyquery import
+// PyQuery）、ujson、cachetools。它们的依赖（cssselect、soupsieve、cffi、pycparser、
+// certifi、idna、urllib3、charset-normalizer）pip 自动装，不用列。没加 numpy——
+// 蜘蛛基本不用，又大又重；万一哪个蜘蛛真要，单独加一行就行。
 chaquopy {
   defaultConfig {
     version "3.10"
     pip {
       install "requests"
+      install "beautifulsoup4"
+      install "pycryptodome"
+      install "cryptography"
+      install "lxml"
+      install "pyquery"
+      install "ujson"
+      install "cachetools"
     }
   }
 }
