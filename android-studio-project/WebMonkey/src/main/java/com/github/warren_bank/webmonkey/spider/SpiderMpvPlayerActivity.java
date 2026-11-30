@@ -461,6 +461,30 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     if (eventId == MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED) {
                         fileLoaded = true;
                         SpiderLog.log("native mpvplayer started");
+                        // 第 7 期 fix10：started 时也打一次 mpv 日志（失败时才打
+                        // 看不到 VO 初始化和视频流信息；这轮文件已加载开始播了，
+                        // 但用户说没画面，要看看到底有没有视频轨道、用什么解码）。
+                        dumpMpvLog();
+                        String w = prop("video-params/w");
+                        String h = prop("video-params/h");
+                        String vcodec = prop("video-codec");
+                        String vfmt = prop("video-format");
+                        String hwdec = prop("hwdec-current");
+                        String acodec = prop("audio-codec");
+                        SpiderLog.log("native mpvplayer video w=" + w + " h=" + h
+                                + " codec=" + vcodec + " fmt=" + vfmt
+                                + " hwdec=" + hwdec + " acodec=" + acodec);
+                        if (w == null || w.length() == 0 || "?".equals(w) || "0".equals(w)) {
+                            SpiderLog.log("native mpvplayer video no video track w=" + w);
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    Toast.makeText(SpiderMpvPlayerActivity.this,
+                                            "MPV 已开播但没有视频画面（可能是视频格式问题）",
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
                         setButtonsEnabled(true);
                     }
                 }
@@ -557,6 +581,20 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     }
 
     /**
+     * 第 7 期 fix10：读一个 MPV 属性，失败或 null 就记 "?"。
+     * observer 回调不在主线程，getPropertyString 本身也要包住。
+     */
+    private String prop(String name) {
+        try {
+            if (mpv == null) return "?";
+            String v = mpv.getPropertyString(name);
+            return v == null ? "?" : v;
+        } catch (Throwable ignored) {
+            return "?";
+        }
+    }
+
+    /**
      * 第 7 期 fix8：把 MPV 自己的日志文件最后 40 行打进 spider-debug
      *（每行截到 200 字符；文件不存在或读失败也不崩，只打一行失败日志）。
      */
@@ -598,6 +636,19 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             SpiderLog.log("native mpvplayer fail empty url");
             showFailDialog("没有可播放的链接");
             return;
+        }
+        // 第 7 期 fix11：详情页先进解析再建 MPV，surface 往往比 MPV 先建好——
+        // surfaceCreated 触发时 mpv 还是 null，attachSurface 被跳过，之后再也没
+        // 人补调，MPV 拿不到画面输出口（有声没画面）。loadfile 之前在这里补调一次，
+        // 覆盖所有时序；surface 后建的情况 surfaceCreated 里已经 attach 过，
+        // 这里重复 attach 同一个 surface 是无害的。
+        if (surfaceReady && holder != null) {
+            try {
+                mpv.attachSurface(holder.getSurface());
+                SpiderLog.log("native mpvplayer attach surface before loadfile");
+            } catch (Throwable e) {
+                SpiderLog.log("native mpvplayer fail attachSurface before loadfile " + e);
+            }
         }
         try {
             mpv.command(new String[]{"loadfile", currentPlayUrl});
