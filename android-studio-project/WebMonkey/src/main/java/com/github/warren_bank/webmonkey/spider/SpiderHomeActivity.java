@@ -527,6 +527,17 @@ public class SpiderHomeActivity extends Activity {
                         postHomeError(seq, "站点列表为空，请检查线路配置", "");
                         return;
                     }
+                    // 第 11 期 fix2：先把本次扫到的 py/js/cj 动态站点并进当前配置
+                    // （现场重扫、无缓存、异常不抛），再按 pendingPick / 上次选中定位。
+                    // applyLine 里已经并过一次，这里再并一次是防两件事：
+                    // (1) applyLine 失败时留的是旧配置，刚放进 /lz/py/sy/ 的 .py 不在里面，
+                    //     选了也定位不到、回落默认源；(2) 换线路之后才放进来的新文件。
+                    try {
+                        SpiderSources.mergeDynamicSites(api.getConfig());
+                        SpiderLog.log("native home pick merge done sites=" + api.getConfig().getSites().size());
+                    } catch (Throwable e) {
+                        SpiderLog.log("native home pick merge fail " + e);
+                    }
                     // 第 11 期：源定位。pendingPick（源弹窗刚选的站）优先，在新配置里找；
                     // 找不到（文件刚被删了）就回落到第一个宿主源并提示。都没有且是第一次
                     // 加载时，试上次选中的源；再找不到也回落到第一个宿主源。
@@ -542,6 +553,9 @@ public class SpiderHomeActivity extends Activity {
                         target = api.getConfig().getSite(pick.key);
                         if (target != null) {
                             targetType = pick.type;
+                            SpiderLog.log("native home pick target found type=" + pick.type + " key=" + pick.key);
+                        } else {
+                            SpiderLog.log("native home pick target missing key=" + pick.key);
                         }
                     }
                     if (target == null && pick == null && applyLast) {
@@ -691,6 +705,13 @@ public class SpiderHomeActivity extends Activity {
         final List<Site> hostSites = new ArrayList<Site>(sites);
         final String type = currentSourceType;
         final String key = currentSite == null ? null : currentSite.getKey();
+        // 第 11 期 fix2：弹窗 4 个 tab，host/xl 旧值都归到“线路”。
+        final String tabType;
+        if (type == null || SpiderSources.TYPE_HOST.equals(type) || SpiderSources.TYPE_XL.equals(type)) {
+            tabType = SpiderSources.TYPE_LINE;
+        } else {
+            tabType = type;
+        }
         Toast.makeText(this, "正在扫描数据源…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
@@ -698,15 +719,23 @@ public class SpiderHomeActivity extends Activity {
                 try {
                     final List<SpiderSources.Group> groups =
                             SpiderSources.scanGroups(SpiderHomeActivity.this, hostSites);
+                    // 第 11 期 fix2：[线路] tab 一级要的线路文件列表和当前线路，一起扫好带过去。
+                    final List<SpiderLine.Line> lines = SpiderLine.scanLocalLines();
+                    final SpiderLine.Line currentLine = SpiderLine.getSavedLine(SpiderHomeActivity.this);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             sourcePickerDialog = SpiderSheet.showSourcePicker(
-                                    SpiderHomeActivity.this, theme, groups, type, key,
+                                    SpiderHomeActivity.this, theme, groups, lines, currentLine,
+                                    tabType, key,
                                     new SpiderSheet.SourcePickerListener() {
                                 @Override
                                 public void onSourcePicked(SpiderSources.Source src) {
-                                    onSourcePicked(src);
+                                    // 第 11 期 fix2：这里必须写外层类限定。
+                                    // 之前是无限定 onSourcePicked(src)，Java 把它解析成匿名类
+                                    // 自己的方法，自己调自己无限递归，StackOverflowError，
+                                    // 点任何源都马上闪退（2026-11-30 15:13 用户贴的堆栈）。
+                                    SpiderHomeActivity.this.onSourcePicked(src);
                                 }
                             });
                         }
@@ -725,22 +754,42 @@ public class SpiderHomeActivity extends Activity {
         }).start();
     }
 
-    /** 源弹窗里选了一个源：xl 存线路后 loadHome；否则记 pendingPick 再 loadHome。 */
+    /** 源弹窗里选了一个源：xl 存线路后 loadHome；否则记 pendingPick 再 loadHome。
+     * 第 11 期 fix2：整段包 try/catch，出错只弹提示、绝不闪退；每步打日志，
+     * 下次再死能从 Download/spider-debug.txt 看到死在哪一步之前。
+     * （[线路] tab 里点线路文件不走这里——弹窗内部直接切二级；
+     * 这里留着 src.line 分支只是兜底。） */
     private void onSourcePicked(SpiderSources.Source src) {
-        if (src == null) return;
-        currentSourceType = src.type == null ? SpiderSources.TYPE_HOST : src.type;
-        extend.clear();
-        exitSearchModeUi();
-        if (src.line != null) {
-            SpiderLine.saveLine(this, src.line);
-            currentSite = null;
-            currentTid = null;
-        } else {
-            SpiderSources.saveLastSelected(this, src.type, src.key, src.name);
-            pendingPick = src;
+        try {
+            if (src == null) {
+                SpiderLog.log("native home pick null");
+                return;
+            }
+            SpiderLog.log("native home pick tap type=" + src.type + " key=" + src.key + " name=" + src.name);
+            currentSourceType = src.type == null ? SpiderSources.TYPE_HOST : src.type;
+            extend.clear();
+            SpiderLog.log("native home pick extend ok");
+            exitSearchModeUi();
+            SpiderLog.log("native home pick exit search ok");
+            if (src.line != null) {
+                SpiderLine.saveLine(this, src.line);
+                currentSite = null;
+                currentTid = null;
+                SpiderLog.log("native home pick line saved " + src.line.toPref());
+            } else {
+                SpiderSources.saveLastSelected(this, src.type, src.key, src.name);
+                pendingPick = src;
+                SpiderLog.log("native home pick saved last");
+            }
+            updateSitePill();
+            SpiderLog.log("native home pick pill ok");
+            loadHome();
+            SpiderLog.log("native home pick loadHome called");
+        } catch (Throwable e) {
+            SpiderLog.log("native home pick fail " + e);
+            Toast.makeText(this, "切换失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()),
+                    Toast.LENGTH_LONG).show();
         }
-        updateSitePill();
-        loadHome();
     }
 
     /** 筛选 FAB：只在当前分类有 filters 时显示。 */

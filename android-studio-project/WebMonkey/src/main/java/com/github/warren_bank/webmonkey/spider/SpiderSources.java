@@ -27,6 +27,8 @@ import java.util.TreeSet;
  * 每次调用 scanGroups / mergeDynamicSites 都重新扫磁盘
  * （py/js 目录 + cj.json + 线路文件），不缓存——用户刚放进
  * Termux 的 .py，打开源弹窗就能看见。
+ * 第 11 期 fix2：弹窗改成 [线路]/Py/Js/采集源 4 个 tab，xl 组不再单独
+ * 展示（线路文件本身就是 xl 的来源，[线路] tab 一级就是它），后端照旧。
  * 所有 IO 调用方都在工作线程，这里不自己开线程。
  * 目录不存在、文件缺失、解析失败一律返回空结果，不崩。
  */
@@ -37,6 +39,8 @@ public class SpiderSources {
     public static final String TYPE_JS = "js";
     public static final String TYPE_CJ = "cj";
     public static final String TYPE_XL = "xl";
+    /** 第 11 期 fix2：源弹窗的 [线路] tab（两级：线路文件 → 该线路的源）。不是 scanGroups 的一组，弹窗自己拼。 */
+    public static final String TYPE_LINE = "line";
 
     public static final String PY_DIR = "/storage/emulated/0/lz/py/sy/";
     public static final String JS_DIR = "/storage/emulated/0/lz/js/";
@@ -326,12 +330,13 @@ public class SpiderSources {
     // 类型徽章颜色（模板 type-badge 的值）
     // ---------------------------------------------------------------------------------------------
 
-    /** 类型徽章颜色（模板 type-badge 的值）：host 底 0xFF1E88E5 字白；py 底 0xFFFFB300 字 0xFF212121；js 底 0xFF00E676 字 0xFF0C3830；cj 底 0xFF9C27B0 字白；xl 底 0xFFE65100 字白。 */
+    /** 类型徽章颜色（模板 type-badge 的值）：host 底 0xFF1E88E5 字白；py 底 0xFFFFB300 字 0xFF212121；js 底 0xFF00E676 字 0xFF0C3830；cj 底 0xFF9C27B0 字白；xl 底 0xFFE65100 字白；line（线路文件行）底 0xFF607D8B 字白。 */
     public static int badgeBgColor(String type) {
         if (TYPE_PY.equals(type)) return 0xFFFFB300;
         if (TYPE_JS.equals(type)) return 0xFF00E676;
         if (TYPE_CJ.equals(type)) return 0xFF9C27B0;
         if (TYPE_XL.equals(type)) return 0xFFE65100;
+        if (TYPE_LINE.equals(type)) return 0xFF607D8B;
         return 0xFF1E88E5; // host 及未知：蓝底
     }
 
