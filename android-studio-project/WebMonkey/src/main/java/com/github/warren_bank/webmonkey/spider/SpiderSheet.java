@@ -3,7 +3,10 @@ package com.github.warren_bank.webmonkey.spider;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,7 +19,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * SpiderSheet：第 6 期底抽屉（framework Dialog 实现，不用 BottomSheetDialog）。
@@ -47,10 +54,13 @@ public class SpiderSheet {
         void onLineSelected(SpiderLine.Line line);
     }
 
-    /** 三栏格的格宽：内容区宽（屏宽 - 抽屉左右留白 32dp）减掉 2 个 8dp 间距，再除以 3。 */
-    private static int gridCellWidth(Activity activity) {
-        int sw = activity.getResources().getDisplayMetrics().widthPixels;
-        return (sw - dp(activity, 32) - dp(activity, 16)) / 3;
+    public interface FilterSheetListener {
+        void onFilterSelected(String key, String value);
+        void onFiltersReset();
+    }
+
+    public interface SourcePickerListener {
+        void onSourcePicked(SpiderSources.Source src);
     }
 
     private static LinearLayout newGridRow(Activity activity) {
@@ -88,8 +98,13 @@ public class SpiderSheet {
      * show() 之后再设一次才稳。
      */
     private static void finishSheet(Activity activity, Dialog d, ScrollView sv) {
+        finishSheet(activity, d, sv, 0.7f);
+    }
+
+    /** 可传最大高度比例的版本：全部分类 65%、筛选/主题抽屉 60%。 */
+    private static void finishSheet(Activity activity, Dialog d, ScrollView sv, float maxRatio) {
         int sw = activity.getResources().getDisplayMetrics().widthPixels;
-        int maxH = activity.getResources().getDisplayMetrics().heightPixels * 7 / 10;
+        int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * maxRatio);
         sv.measure(View.MeasureSpec.makeMeasureSpec(sw, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
         int h = Math.min(sv.getMeasuredHeight(), maxH);
@@ -105,6 +120,12 @@ public class SpiderSheet {
             lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
             w.setAttributes(lp);
         }
+    }
+
+    private static int navBarHeight(Activity activity) {
+        int id = activity.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+        if (id > 0) return activity.getResources().getDimensionPixelSize(id);
+        return 0;
     }
 
     /** 抽屉外壳：圆角顶 + card 底色的 ScrollView 内容区，带一个小拖把。 */
@@ -123,12 +144,43 @@ public class SpiderSheet {
         return body;
     }
 
+    /** 抽屉外壳：顶部圆角 22dp（只要上面两个角）+ 1.5dp accent 顶边 + topBg 底色。
+     * padding 单位 dp：上 / 左 / 右 / 下（调用方按模板给：筛选 16/20/20/30，
+     * 全部分类 16/18/18/(24+导航栏)，主题 14/16/16/26）。 */
+    private static LinearLayout makeSheetBodyTop(Activity activity, SpiderTheme t,
+            int padTopDp, int padLeftDp, int padRightDp, int padBottomDp) {
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackground(SpiderTheme.roundedTop(activity, t.topBg, t.accent, 1.5f, 22));
+        body.setPadding(dp(activity, padLeftDp), dp(activity, padTopDp),
+                dp(activity, padRightDp), dp(activity, padBottomDp));
+        View handle = new View(activity);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(activity, 40), dp(activity, 4));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        hlp.bottomMargin = dp(activity, 12);
+        handle.setLayoutParams(hlp);
+        handle.setBackground(SpiderTheme.rounded(activity, t.border, 2));
+        body.addView(handle);
+        return body;
+    }
+
     private static TextView makeSectionTitle(Activity activity, SpiderTheme t, String text) {
         TextView tv = new TextView(activity);
         tv.setText(text);
         tv.setTextSize(15);
         tv.setTextColor(t.text);
         tv.setPadding(0, dp(activity, 6), 0, dp(activity, 10));
+        return tv;
+    }
+
+    /** 抽屉小标题（第 11 期）：12.5sp 加粗 accent 色。 */
+    private static TextView makeSheetSectionTitle(Activity activity, SpiderTheme t, String text) {
+        TextView tv = new TextView(activity);
+        tv.setText(text);
+        tv.setTextSize(12.5f);
+        tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tv.setTextColor(t.accent);
+        tv.setPadding(0, dp(activity, 12), 0, dp(activity, 7));
         return tv;
     }
 
@@ -157,65 +209,93 @@ public class SpiderSheet {
             final String currentLayout, final HomeSheetListener listener) {
         final Dialog d = makeBottomDialog(activity, t);
         ScrollView sv = new ScrollView(activity);
-        LinearLayout body = makeSheetBody(activity, t);
+        LinearLayout body = makeSheetBodyTop(activity, t, 14, 16, 16, 26);
 
-        body.addView(makeSectionTitle(activity, t, "📐 排版模式"));
+        // 排版布局：5 个按钮，2 列网格，第 5 个占满整行宽。
+        body.addView(makeSheetSectionTitle(activity, t, "排版布局"));
         String[] layouts = new String[] {
                 SpiderTheme.LAYOUT_POSTER, SpiderTheme.LAYOUT_COMPACT, SpiderTheme.LAYOUT_FEED,
                 SpiderTheme.LAYOUT_LIST_IMG, SpiderTheme.LAYOUT_LIST_TEXT };
+        int gap = dp(activity, 7);
+        int cellW = (activity.getResources().getDisplayMetrics().widthPixels
+                - dp(activity, 32) - gap) / 2;
+        LinearLayout layoutGrid = new LinearLayout(activity);
+        layoutGrid.setOrientation(LinearLayout.VERTICAL);
+        body.addView(layoutGrid);
+        LinearLayout layoutRow = null;
         for (int i = 0; i < layouts.length; i++) {
+            if (i % 2 == 0) {
+                layoutRow = newGridRow(activity);
+                layoutGrid.addView(layoutRow);
+            }
             final String layout = layouts[i];
-            TextView row = makeOptionRow(activity, t,
-                    SpiderTheme.layoutLabel(layout), layout.equals(currentLayout));
-            row.setOnClickListener(new View.OnClickListener() {
+            boolean selected = layout.equals(currentLayout);
+            TextView cell = new TextView(activity);
+            cell.setText(SpiderTheme.layoutLabel(layout) + (selected ? " ✓" : ""));
+            cell.setTextSize(11.5f);
+            cell.setSingleLine(true);
+            cell.setEllipsize(TextUtils.TruncateAt.END);
+            cell.setGravity(Gravity.CENTER);
+            cell.setPadding(dp(activity, 6), dp(activity, 8), dp(activity, 6), dp(activity, 8));
+            cell.setBackground(selected
+                    ? SpiderTheme.rounded(activity, t.accent, 10)
+                    : SpiderTheme.roundedStroke(activity, t.pillBg, t.border, 10));
+            cell.setTextColor(selected ? t.accentText : t.text);
+            cell.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     d.dismiss();
                     listener.onLayoutSelected(layout);
                 }
             });
-            body.addView(row);
+            LinearLayout.LayoutParams lp;
+            if (i == layouts.length - 1 && i % 2 == 0) {
+                // 第 5 个按钮占满整行宽
+                lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            } else {
+                lp = new LinearLayout.LayoutParams(
+                        cellW, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i % 2 == 0) lp.rightMargin = gap;
+            }
+            lp.bottomMargin = gap;
+            layoutRow.addView(cell, lp);
         }
 
-        body.addView(makeSectionTitle(activity, t, "✨ 全光谱流光主题"));
-        // 第 6 期 fix2：主题改成 3 栏固定格（色点 + 小字名字），11 款排 4 行。
-        int cellW = gridCellWidth(activity);
-        int gap = dp(activity, 8);
+        // 全光谱主题色系：11 个按钮，2 列网格，前面加一个 10dp 的色点圆点。
+        body.addView(makeSheetSectionTitle(activity, t, "全光谱主题色系"));
         LinearLayout themeGrid = new LinearLayout(activity);
         themeGrid.setOrientation(LinearLayout.VERTICAL);
         body.addView(themeGrid);
         LinearLayout themeRow = null;
         for (int i = 0; i < SpiderTheme.ALL.length; i++) {
-            if (i % 3 == 0) {
+            if (i % 2 == 0) {
                 themeRow = newGridRow(activity);
                 themeGrid.addView(themeRow);
             }
             final SpiderTheme item = SpiderTheme.ALL[i];
             boolean selected = item.key.equals(t.key);
             LinearLayout cell = new LinearLayout(activity);
-            cell.setOrientation(LinearLayout.VERTICAL);
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setOrientation(LinearLayout.HORIZONTAL);
+            cell.setGravity(Gravity.CENTER_VERTICAL);
             cell.setBackground(selected
-                    ? SpiderTheme.roundedStroke(activity, t.pillBg, t.accent, 10)
-                    : SpiderTheme.rounded(activity, t.pillBg, 10));
-            cell.setPadding(dp(activity, 4), dp(activity, 10), dp(activity, 4), dp(activity, 10));
-            // 色点：accent 色的圆点
+                    ? SpiderTheme.rounded(activity, t.accent, 10)
+                    : SpiderTheme.roundedStroke(activity, t.pillBg, t.border, 10));
+            cell.setPadding(dp(activity, 6), dp(activity, 8), dp(activity, 6), dp(activity, 8));
             View dot = new View(activity);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(activity, 18), dp(activity, 18));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(activity, 10), dp(activity, 10));
+            dlp.rightMargin = dp(activity, 5);
             dot.setLayoutParams(dlp);
-            dot.setBackground(SpiderTheme.rounded(activity, item.accent, 9));
+            dot.setBackground(SpiderTheme.rounded(activity, item.accent, 5));
             cell.addView(dot);
             TextView name = new TextView(activity);
             name.setText(item.label + (selected ? " ✓" : ""));
-            name.setTextSize(12);
+            name.setTextSize(11.5f);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            name.setGravity(Gravity.CENTER);
-            name.setTextColor(selected ? t.accent : t.text);
-            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            nlp.topMargin = dp(activity, 6);
-            cell.addView(name, nlp);
+            name.setTextColor(selected ? t.accentText : t.text);
+            cell.addView(name, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             cell.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -225,13 +305,13 @@ public class SpiderSheet {
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     cellW, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i % 3 != 2) lp.rightMargin = gap;
+            if (i % 2 == 0) lp.rightMargin = gap;
             lp.bottomMargin = gap;
             themeRow.addView(cell, lp);
         }
 
         sv.addView(body);
-        finishSheet(activity, d, sv);
+        finishSheet(activity, d, sv, 0.6f);
         SpiderLog.log("native sheet home show layout=" + currentLayout + " theme=" + t.key);
     }
 
@@ -244,14 +324,45 @@ public class SpiderSheet {
             final CategoryListener listener) {
         final Dialog d = makeBottomDialog(activity, t);
         ScrollView sv = new ScrollView(activity);
-        LinearLayout body = makeSheetBody(activity, t);
+        int navH = navBarHeight(activity);
+        int navHdp = Math.round(navH / activity.getResources().getDisplayMetrics().density);
+        LinearLayout body = makeSheetBodyTop(activity, t, 16, 18, 18, 24 + navHdp);
         int n = cats == null ? 0 : cats.size();
-        body.addView(makeSectionTitle(activity, t, "☰ 全部分类 (" + n + ")"));
-        // 第 6 期 fix2：分类改成 3 栏固定格，每格等宽、一行 3 个，文字单行超长截断。
-        int cellW = gridCellWidth(activity);
-        int gap = dp(activity, 8);
+        // 标题行：“☰ 全部分类 (N)”+ 右侧 "✕"（点一下关弹窗）
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(activity);
+        title.setText("☰ 全部分类 (" + n + ")");
+        title.setTextSize(15);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(t.accent);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        header.addView(title, tlp);
+        TextView close = new TextView(activity);
+        close.setText("✕");
+        close.setTextSize(15);
+        close.setTextColor(t.accent);
+        close.setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 8), dp(activity, 4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                d.dismiss();
+            }
+        });
+        header.addView(close);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.bottomMargin = dp(activity, 12);
+        body.addView(header, hlp);
+        // 3 列网格，行高 40dp，间距 10dp，网格 padding 4dp 2dp 30dp 2dp
+        int gap = dp(activity, 10);
+        int cellW = (activity.getResources().getDisplayMetrics().widthPixels
+                - dp(activity, 36) - dp(activity, 4) - gap * 2) / 3;
         LinearLayout grid = new LinearLayout(activity);
         grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(dp(activity, 2), dp(activity, 4), dp(activity, 2), dp(activity, 30));
         body.addView(grid);
         if (cats != null) {
             LinearLayout row = null;
@@ -267,10 +378,10 @@ public class SpiderSheet {
                 chip.setSingleLine(true);
                 chip.setEllipsize(TextUtils.TruncateAt.END);
                 chip.setGravity(Gravity.CENTER);
-                chip.setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), dp(activity, 8));
+                chip.setPadding(dp(activity, 6), 0, dp(activity, 6), 0);
                 boolean on = c.typeId.equals(currentTid);
                 chip.setBackground(on ? SpiderTheme.chipOn(activity, t) : SpiderTheme.chipOff(activity, t));
-                chip.setTextColor(on ? t.accentText : t.textSub);
+                chip.setTextColor(on ? t.accentText : t.text);
                 chip.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -279,15 +390,485 @@ public class SpiderSheet {
                     }
                 });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        cellW, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        cellW, dp(activity, 40));
                 if (i % 3 != 2) lp.rightMargin = gap;
                 lp.bottomMargin = gap;
                 row.addView(chip, lp);
             }
         }
         sv.addView(body);
-        finishSheet(activity, d, sv);
+        finishSheet(activity, d, sv, 0.65f);
         SpiderLog.log("native sheet categories show count=" + n);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 筛选抽屉（第 11 期）：FAB 点开，底部弹窗，最大高度 60% 屏高
+    // ---------------------------------------------------------------------------------------------
+
+    public static void showFilterSheet(final Activity activity, final SpiderTheme t,
+            final List<SpiderHelper.Filter> filters, final Map<String, String> extend,
+            final FilterSheetListener listener) {
+        final Dialog d = makeBottomDialog(activity, t);
+        ScrollView sv = new ScrollView(activity);
+        LinearLayout body = makeSheetBodyTop(activity, t, 16, 20, 20, 30);
+        // 标题“影视筛选”+ 右侧 "重置"（accent 色可点）
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(activity);
+        title.setText("影视筛选");
+        title.setTextSize(15);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(t.text);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        header.addView(title, tlp);
+        TextView reset = new TextView(activity);
+        reset.setText("重置");
+        reset.setTextSize(13);
+        reset.setTextColor(t.accent);
+        reset.setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 8), dp(activity, 4));
+        reset.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                d.dismiss();
+                listener.onFiltersReset();
+            }
+        });
+        header.addView(reset);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.bottomMargin = dp(activity, 14);
+        body.addView(header, hlp);
+        if (filters == null || filters.isEmpty()) {
+            TextView hint = new TextView(activity);
+            hint.setText("当前分类没有可筛选的项目");
+            hint.setTextSize(12);
+            hint.setTextColor(t.textSub);
+            body.addView(hint);
+        } else {
+            for (int i = 0; i < filters.size(); i++) {
+                final SpiderHelper.Filter f = filters.get(i);
+                TextView groupTitle = new TextView(activity);
+                groupTitle.setText(f.name);
+                groupTitle.setTextSize(12);
+                groupTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                groupTitle.setTextColor(t.accent);
+                groupTitle.setPadding(0, dp(activity, 4), 0, dp(activity, 8));
+                body.addView(groupTitle);
+                HorizontalScrollView hsv = new HorizontalScrollView(activity);
+                hsv.setHorizontalScrollBarEnabled(false);
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                hsv.addView(row);
+                String cur = extend == null ? null : extend.get(f.key);
+                if (f.values != null) {
+                    for (int j = 0; j < f.values.size(); j++) {
+                        final SpiderHelper.FilterValue fv = f.values.get(j);
+                        final TextView chip = new TextView(activity);
+                        chip.setText(fv.n);
+                        chip.setTextSize(12);
+                        chip.setSingleLine(true);
+                        chip.setPadding(dp(activity, 14), dp(activity, 5), dp(activity, 14), dp(activity, 5));
+                        boolean on = (fv.v != null && fv.v.equals(cur))
+                                || (cur == null && (fv.v == null || fv.v.length() == 0));
+                        chip.setBackground(on ? SpiderTheme.chipOn(activity, t)
+                                : SpiderTheme.chipOff(activity, t));
+                        chip.setTextColor(on ? t.accentText : t.text);
+                        chip.setOnClickListener(new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                d.dismiss();
+                                listener.onFilterSelected(f.key, fv.v);
+                            }
+                        });
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                        if (j > 0) lp.leftMargin = dp(activity, 8);
+                        row.addView(chip, lp);
+                    }
+                }
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(activity, 14);
+                body.addView(hsv, rlp);
+            }
+        }
+        sv.addView(body);
+        finishSheet(activity, d, sv, 0.6f);
+        SpiderLog.log("native sheet filter show groups=" + (filters == null ? 0 : filters.size()));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 源选择弹窗（第 11 期）：居中卡片对话框（不是贴底抽屉），宽 92% 屏宽（最大 420dp），
+    // 高 78% 屏高，圆角 24dp，1.5dp accent 边。tab（5 组）+ 子 tab（已选/全部）+ 搜索 + 源列表。
+    // 点项选源（调 listener 后关弹窗）；点每项右侧开关只切换排除状态，不切源。
+    // 返回 Dialog，调用方（首页）记下来，onDestroy 里 dismiss。
+    // ---------------------------------------------------------------------------------------------
+
+    public static Dialog showSourcePicker(final Activity activity, final SpiderTheme t,
+            final List<SpiderSources.Group> groups, final String currentType,
+            final String currentKey, final SourcePickerListener listener) {
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final String[] types = new String[] { SpiderSources.TYPE_HOST, SpiderSources.TYPE_PY,
+                SpiderSources.TYPE_JS, SpiderSources.TYPE_CJ, SpiderSources.TYPE_XL };
+        final String[] typeNames = new String[] { "宿主", "Py", "Js", "采集源", "额外线路" };
+        final String[] activeTab = new String[] { currentType };
+        if (activeTab[0] == null) activeTab[0] = SpiderSources.TYPE_HOST;
+        boolean knownTab = false;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i].equals(activeTab[0])) knownTab = true;
+        }
+        if (!knownTab) activeTab[0] = SpiderSources.TYPE_HOST;
+        final String[] subTab = new String[] { "selected" };
+        final String[] kw = new String[] { "" };
+
+        GradientDrawable cardBg = SpiderTheme.rounded(activity, t.topBg, 24);
+        cardBg.setStroke(Math.round(1.5f * activity.getResources().getDisplayMetrics().density),
+                t.accent);
+        final LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(cardBg);
+
+        // 标题行：“数据源选择 (N)”+ 右侧 "✕"
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(activity, 18), dp(activity, 14), dp(activity, 18), dp(activity, 4));
+        final TextView title = new TextView(activity);
+        title.setText("数据源选择 (0)");
+        title.setTextSize(15);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(t.accent);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        header.addView(title, tlp);
+        TextView close = new TextView(activity);
+        close.setText("✕");
+        close.setTextSize(15);
+        close.setTextColor(t.accent);
+        close.setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 8), dp(activity, 4));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                d.dismiss();
+            }
+        });
+        header.addView(close);
+        card.addView(header);
+
+        // tab 栏：5 个 tab，横向可滑
+        final HorizontalScrollView tabScroll = new HorizontalScrollView(activity);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        final LinearLayout tabRow = new LinearLayout(activity);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setBackground(SpiderTheme.rounded(activity, t.pillBg, 14));
+        tabRow.setPadding(dp(activity, 3), dp(activity, 3), dp(activity, 3), dp(activity, 3));
+        tabScroll.addView(tabRow);
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabLp.setMargins(dp(activity, 14), dp(activity, 10), dp(activity, 14), dp(activity, 6));
+        card.addView(tabScroll, tabLp);
+
+        // 子 tab 栏：已选源 / 全部源 + 右侧“全部选中/取消全选”
+        final LinearLayout subRow = new LinearLayout(activity);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+        subRow.setBackground(SpiderTheme.rounded(activity, t.pillBg, 10));
+        subRow.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.setMargins(dp(activity, 14), dp(activity, 4), dp(activity, 14), dp(activity, 6));
+        card.addView(subRow, subLp);
+
+        // 搜索框
+        final EditText search = new EditText(activity);
+        search.setHint("输入源名称快速过滤...");
+        search.setTextSize(12);
+        search.setTextColor(t.text);
+        search.setHintTextColor(t.textSub);
+        search.setSingleLine(true);
+        search.setBackground(SpiderTheme.roundedStroke(activity, t.inputBg, t.border, 17));
+        search.setPadding(dp(activity, 14), 0, dp(activity, 14), 0);
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 34));
+        searchLp.setMargins(dp(activity, 14), dp(activity, 4), dp(activity, 14), dp(activity, 8));
+        card.addView(search, searchLp);
+
+        // 源列表
+        final ScrollView listScroll = new ScrollView(activity);
+        final LinearLayout listBox = new LinearLayout(activity);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(dp(activity, 14), dp(activity, 4), dp(activity, 14), dp(activity, 20));
+        listScroll.addView(listBox);
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        card.addView(listScroll, listLp);
+
+        final Runnable[] refresh = new Runnable[1];
+        refresh[0] = new Runnable() {
+            @Override
+            public void run() {
+                // tab 栏：每组总数
+                tabRow.removeAllViews();
+                for (int i = 0; i < types.length; i++) {
+                    final String type = types[i];
+                    List<SpiderSources.Source> list = groupSites(groups, type);
+                    int n = list == null ? 0 : list.size();
+                    final TextView tab = new TextView(activity);
+                    tab.setText(typeNames[i] + " (" + n + ")");
+                    tab.setTextSize(11.5f);
+                    tab.setSingleLine(true);
+                    tab.setGravity(Gravity.CENTER);
+                    tab.setPadding(dp(activity, 8), dp(activity, 7), dp(activity, 8), dp(activity, 7));
+                    boolean on = type.equals(activeTab[0]);
+                    tab.setBackground(on ? SpiderTheme.rounded(activity, t.accent, 10)
+                            : SpiderTheme.rounded(activity, 0x00000000, 10));
+                    tab.setTextColor(on ? t.accentText : t.textSub);
+                    tab.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            activeTab[0] = type;
+                            kw[0] = "";
+                            search.setText("");
+                            refresh[0].run();
+                        }
+                    });
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (i > 0) lp.leftMargin = dp(activity, 4);
+                    tabRow.addView(tab, lp);
+                }
+                // 子 tab 栏
+                subRow.removeAllViews();
+                List<SpiderSources.Source> curList = groupSites(groups, activeTab[0]);
+                if (curList == null) curList = new ArrayList<SpiderSources.Source>();
+                Set<String> ex = getExcludedSafe(activity, activeTab[0]);
+                final int selectedCount = Math.max(0, curList.size() - ex.size());
+                final boolean allSelected = ex.isEmpty();
+                final TextView subSelected = new TextView(activity);
+                subSelected.setText("已选源 (" + selectedCount + ")");
+                subSelected.setTextSize(11);
+                subSelected.setSingleLine(true);
+                subSelected.setGravity(Gravity.CENTER);
+                subSelected.setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6));
+                boolean selOn = "selected".equals(subTab[0]);
+                subSelected.setBackground(selOn ? SpiderTheme.rounded(activity, t.accent, 8)
+                        : SpiderTheme.rounded(activity, 0x00000000, 8));
+                subSelected.setTextColor(selOn ? t.accentText : t.textSub);
+                subSelected.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        subTab[0] = "selected";
+                        refresh[0].run();
+                    }
+                });
+                LinearLayout.LayoutParams subSelLp = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                subRow.addView(subSelected, subSelLp);
+                final TextView subAll = new TextView(activity);
+                subAll.setText("全部源 (" + curList.size() + ")");
+                subAll.setTextSize(11);
+                subAll.setSingleLine(true);
+                subAll.setGravity(Gravity.CENTER);
+                subAll.setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6));
+                boolean allOn = "all".equals(subTab[0]);
+                subAll.setBackground(allOn ? SpiderTheme.rounded(activity, t.accent, 8)
+                        : SpiderTheme.rounded(activity, 0x00000000, 8));
+                subAll.setTextColor(allOn ? t.accentText : t.textSub);
+                subAll.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        subTab[0] = "all";
+                        refresh[0].run();
+                    }
+                });
+                LinearLayout.LayoutParams subAllLp = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                subRow.addView(subAll, subAllLp);
+                final TextView toggleAll = new TextView(activity);
+                toggleAll.setText(allSelected ? "取消全选" : "全部选中");
+                toggleAll.setTextSize(11);
+                toggleAll.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                toggleAll.setSingleLine(true);
+                toggleAll.setTextColor(t.accent);
+                toggleAll.setPadding(dp(activity, 12), dp(activity, 6), dp(activity, 12), dp(activity, 6));
+                toggleAll.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        List<SpiderSources.Source> list = groupSites(groups, activeTab[0]);
+                        Set<String> next = new HashSet<String>();
+                        if (allSelected && list != null) {
+                            for (int i = 0; i < list.size(); i++) next.add(list.get(i).key);
+                        }
+                        SpiderSources.setExcluded(activity, activeTab[0], next);
+                        refresh[0].run();
+                    }
+                });
+                subRow.addView(toggleAll);
+                // 源列表：子 tab + 搜索过滤
+                List<SpiderSources.Source> filtered = new ArrayList<SpiderSources.Source>();
+                String q = kw[0] == null ? "" : kw[0].trim().toLowerCase();
+                Set<String> excluded = getExcludedSafe(activity, activeTab[0]);
+                for (int i = 0; i < curList.size(); i++) {
+                    SpiderSources.Source s = curList.get(i);
+                    if ("selected".equals(subTab[0]) && excluded.contains(s.key)) continue;
+                    if (q.length() > 0) {
+                        String name = s.name == null ? "" : s.name.toLowerCase();
+                        String key = s.key == null ? "" : s.key.toLowerCase();
+                        if (!name.contains(q) && !key.contains(q)) continue;
+                    }
+                    filtered.add(s);
+                }
+                title.setText("数据源选择 (" + filtered.size() + ")");
+                listBox.removeAllViews();
+                if (filtered.isEmpty()) {
+                    TextView empty = new TextView(activity);
+                    empty.setText("selected".equals(subTab[0])
+                            ? "未选择任何源，请到「全部源」页选中" : "无数据");
+                    empty.setTextSize(12);
+                    empty.setTextColor(t.textSub);
+                    empty.setGravity(Gravity.CENTER);
+                    empty.setPadding(0, dp(activity, 30), 0, dp(activity, 30));
+                    listBox.addView(empty);
+                } else {
+                    for (int i = 0; i < filtered.size(); i++) {
+                        final SpiderSources.Source s = filtered.get(i);
+                        final boolean isCurrent = s.key != null && s.key.equals(currentKey)
+                                && s.type != null && s.type.equals(currentType);
+                        final LinearLayout item = new LinearLayout(activity);
+                        item.setOrientation(LinearLayout.HORIZONTAL);
+                        item.setGravity(Gravity.CENTER_VERTICAL);
+                        GradientDrawable itemBg = SpiderTheme.rounded(activity, t.pillBg, 12);
+                        itemBg.setStroke(dp(activity, 1), isCurrent ? t.accent : t.border);
+                        item.setBackground(itemBg);
+                        item.setPadding(dp(activity, 14), dp(activity, 10),
+                                dp(activity, 14), dp(activity, 10));
+                        TextView badge = new TextView(activity);
+                        badge.setText(s.type == null ? "" : s.type);
+                        badge.setTextSize(9.5f);
+                        badge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                        badge.setPadding(dp(activity, 4), dp(activity, 1), dp(activity, 4), dp(activity, 1));
+                        badge.setBackground(SpiderTheme.rounded(activity,
+                                SpiderSources.badgeBgColor(s.type), 5));
+                        badge.setTextColor(SpiderSources.badgeTextColor(s.type));
+                        item.addView(badge);
+                        TextView name = new TextView(activity);
+                        name.setText(s.name == null ? (s.key == null ? "" : s.key) : s.name);
+                        name.setTextSize(13.5f);
+                        name.setSingleLine(true);
+                        name.setEllipsize(TextUtils.TruncateAt.END);
+                        name.setTextColor(isCurrent ? t.accent : t.text);
+                        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                        nlp.leftMargin = dp(activity, 8);
+                        item.addView(name, nlp);
+                        if (isCurrent) {
+                            TextView check = new TextView(activity);
+                            check.setText("✓");
+                            check.setTextSize(14);
+                            check.setTextColor(t.accent);
+                            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                            clp.leftMargin = dp(activity, 6);
+                            item.addView(check, clp);
+                        }
+                        final boolean checked = !excluded.contains(s.key);
+                        final TextView toggle = new TextView(activity);
+                        toggle.setText(checked ? "✅" : "⭕");
+                        toggle.setTextSize(18);
+                        toggle.setPadding(dp(activity, 4), dp(activity, 4),
+                                dp(activity, 4), dp(activity, 4));
+                        toggle.setOnClickListener(new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                Set<String> next = getExcludedSafe(activity, activeTab[0]);
+                                if (next.contains(s.key)) {
+                                    next.remove(s.key);
+                                } else {
+                                    next.add(s.key);
+                                }
+                                SpiderSources.setExcluded(activity, activeTab[0], next);
+                                refresh[0].run();
+                            }
+                        });
+                        LinearLayout.LayoutParams tglp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                        tglp.leftMargin = dp(activity, 8);
+                        item.addView(toggle, tglp);
+                        item.setOnClickListener(new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                d.dismiss();
+                                listener.onSourcePicked(s);
+                            }
+                        });
+                        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                        ilp.bottomMargin = dp(activity, 7);
+                        listBox.addView(item, ilp);
+                    }
+                }
+                SpiderLog.log("native sheet source picker tab=" + activeTab[0]
+                        + " sub=" + subTab[0] + " count=" + filtered.size());
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                kw[0] = s == null ? "" : s.toString();
+                refresh[0].run();
+            }
+        });
+        refresh[0].run();
+        d.setContentView(card, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        d.show();
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            int sw = activity.getResources().getDisplayMetrics().widthPixels;
+            int sh = activity.getResources().getDisplayMetrics().heightPixels;
+            lp.width = Math.min((int) (sw * 0.92), dp(activity, 420));
+            lp.height = (int) (sh * 0.78);
+            lp.gravity = Gravity.CENTER;
+            w.setAttributes(lp);
+        }
+        SpiderLog.log("native sheet source picker show current=" + currentType + "/" + currentKey);
+        return d;
+    }
+
+    private static List<SpiderSources.Source> groupSites(List<SpiderSources.Group> groups, String type) {
+        if (groups == null || type == null) return null;
+        for (int i = 0; i < groups.size(); i++) {
+            SpiderSources.Group g = groups.get(i);
+            if (g != null && type.equals(g.type)) return g.sites;
+        }
+        return null;
+    }
+
+    /** getExcluded 的空安全版：后端返回 null 时当成空集。 */
+    private static Set<String> getExcludedSafe(Activity activity, String type) {
+        try {
+            Set<String> s = SpiderSources.getExcluded(activity, type);
+            if (s != null) return new HashSet<String>(s);
+        } catch (Throwable ignored) {
+        }
+        return new HashSet<String>();
     }
 
     // ---------------------------------------------------------------------------------------------

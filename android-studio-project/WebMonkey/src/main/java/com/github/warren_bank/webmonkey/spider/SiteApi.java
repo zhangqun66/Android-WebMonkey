@@ -63,6 +63,12 @@ public class SiteApi {
         if (site == null) throw new IllegalArgumentException("site is null");
         Spider spider = spiders.get(site.getKey());
         if (spider != null) return spider;
+        if (site.getType() == Site.TYPE_CMS) {
+            SpiderCms cms = new SpiderCms(site.getApi(), site.getExt());
+            spiders.put(site.getKey(), cms);
+            SpiderLog.log("native cms spider create key=" + site.getKey());
+            return cms;
+        }
         if (site.getType() != 3) {
             throw new IllegalArgumentException("phase 1 only supports type 3 (jar spider), site " + site.getKey() + " type=" + site.getType());
         }

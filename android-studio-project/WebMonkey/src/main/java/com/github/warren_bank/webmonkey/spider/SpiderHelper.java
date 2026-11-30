@@ -46,6 +46,7 @@ public class SpiderHelper {
         SpiderLog.log("native getApi: shared api still null after 5s, creating own SiteApi");
         try {
             SpiderConfig config = SpiderConfig.load(context, "spider-config.json");
+            SpiderSources.mergeDynamicSites(config);
             sharedApi = new SiteApi(context, config);
         } catch (Throwable e) {
             Log.e(TAG, "create SiteApi failed", e);

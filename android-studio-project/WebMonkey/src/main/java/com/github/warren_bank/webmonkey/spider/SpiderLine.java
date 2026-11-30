@@ -188,6 +188,8 @@ public class SpiderLine {
                 } catch (Throwable ignored) {
                 }
             }
+            // 第 11 期：把本次扫到的 py/js/cj 动态站点并进配置（host 在前，按 key 去重），再建 SiteApi。
+            SpiderSources.mergeDynamicSites(config);
             SpiderHelper.setApi(new SiteApi(ctx, config));
             SpiderLog.log("native line applied: " + line.toPref()
                     + " sites=" + config.getSites().size());

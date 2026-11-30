@@ -159,4 +159,15 @@ public class SpiderConfig {
         }
         return null;
     }
+
+    /** 加一个站点：已有相同 key 的先删掉再加（去重），否则直接 append；sites 为 null 时先建一个。 */
+    public void addSite(Site s) {
+        if (s == null) return;
+        if (sites == null) sites = new ArrayList<Site>();
+        for (int i = sites.size() - 1; i >= 0; i--) {
+            Site old = sites.get(i);
+            if (old != null && s.getKey() != null && s.getKey().equals(old.getKey())) sites.remove(i);
+        }
+        sites.add(s);
+    }
 }

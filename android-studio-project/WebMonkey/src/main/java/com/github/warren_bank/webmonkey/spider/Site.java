@@ -1,5 +1,6 @@
 package com.github.warren_bank.webmonkey.spider;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 
 /**
@@ -14,6 +15,9 @@ import com.google.gson.JsonElement;
  */
 public class Site {
 
+    /** CMS 采集源（cj.json 的 api_site）。注意不要用 4：用户线路配置里的 type 4 是别的意思。 */
+    public static final int TYPE_CMS = 100;
+
     private String key;
     private String name;
     private int type;
@@ -22,6 +26,29 @@ public class Site {
     private int searchable;
     private int quickSearch;
     private int filterable;
+
+    /** Gson 还要用无参构造器。 */
+    public Site() {
+    }
+
+    public Site(String key, String name, int type, String api) {
+        this.key = key;
+        this.name = name;
+        this.type = type;
+        this.api = api;
+    }
+
+    /** extJson 是紧凑 JSON 文本（例如 cj 源的 {"detail":...}）；为空留 null，解析失败也留 null。 */
+    public Site(String key, String name, int type, String api, String extJson) {
+        this(key, name, type, api);
+        if (extJson != null && extJson.length() > 0) {
+            try {
+                this.ext = new Gson().fromJson(extJson, JsonElement.class);
+            } catch (Throwable ignored) {
+                this.ext = null;
+            }
+        }
+    }
 
     public String getKey() {
         return key;

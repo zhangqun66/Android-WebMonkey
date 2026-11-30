@@ -3,17 +3,21 @@ package com.github.warren_bank.webmonkey.spider;
 import com.github.warren_bank.webmonkey.R;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
@@ -24,8 +28,6 @@ import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.PopupWindow;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -36,22 +38,25 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * SpiderHomeActivity：第 6 期原生首页（网页版 index.html 设计语言的原生移植）。
+ * SpiderHomeActivity：第 11 期原生首页（builtin 模板 1:1 原生移植）。
  *
  * 布局是真 XML（activity_spider_home.xml）+ 流光背景 GlowBackgroundView：
- * 顶栏（品牌 ▶ 影视 + 圆角搜索框 + 搜索按钮 + 主题按钮 🎨）/
- * 站点下拉菜单（当前站点名 + ▼，点开列出当前线路的全部站点）/
- * 分类横滑条（单行）+ 右侧“☰”按钮（底抽屉列出全部）/
- * 筛选组 / 海报墙（5 种排版）/ 加载更多。
+ * 顶栏（源药丸 + 圆角搜索框 + 搜索按钮 + 主题按钮 🎨 + 关闭 ✕）/
+ * 分类横滑条（单行，末尾一个搜索 chip）+ 右侧“▦”按钮（底抽屉列出全部）/
+ * 筛选 FAB（有筛选时才显示，点开筛选抽屉）/ 海报墙（5 种排版）/ 加载更多。
+ * 源药丸点开源选择弹窗（SpiderSources 现场扫 host/py/js/cj/xl 五组），
+ * 选源后 loadHome 里按 pendingPick / 上次选中恢复站点，找不到回落到第一个宿主源。
+ * homeContent 的 "list" 非空时分类最前面加一个“推荐”tab，不发网络直接显示。
  * 进影视前先在 BrowserActivity_Base 里选线路（SpiderLine），
  * 首页后台线程里先 applyLine() 再拿 SiteApi；换线路后新 SiteApi
  * 自带全新的 spider 缓存。
- * 主题按钮点开底抽屉：📐 排版模式 + ✨ 全光谱流光主题（11 款），存在
+ * 主题按钮点开底抽屉：排版布局（5 种）+ 全光谱流光主题（11 款），存在
  * SharedPreferences "spider_ui"，切主题后重建 Activity 生效，切排版即时生效。
  * 点视频直接 Intent 进 SpiderDetailActivity，不走 WebView 的 hash 路由。
+ * 网格左右滑动切换分类（和 chip 点击同一条路，文件夹栈清掉）。
  *
- * 安全区：根布局 fitsSystemWindows + 状态栏/导航栏按主题着色（API 21+ 才调），
- * GridView 和加载更多条底部留出导航栏高度；不用全屏 immersive 模式。
+ * 安全区：根布局不 fitsSystemWindows，顶栏上 padding = 状态栏高 + 6dp；
+ * GridView 和加载更多条底部留出导航栏高度 + 85dp；不用全屏 immersive 模式。
  * 所有 spider 调用都在后台线程做，结果回主线程画；失败返回 "{}"，原因用
  * SiteApi.getLastError() 取出来显示。序号（seq）用来丢弃过期结果。
  */
@@ -101,17 +106,18 @@ public class SpiderHomeActivity extends Activity {
 
     private GlowBackgroundView glowBg;
     private LinearLayout headerBar;
-    private TextView tvBrand;
+    private View headerDivider;
+    private LinearLayout sitePill;
+    private TextView pillBadge;
+    private TextView pillName;
     private EditText etSearch;
     private Button btnSearch;
     private Button btnTheme;
+    private Button btnClose;
     private Button btnAllCats;
-    private Button btnSite;
-    private PopupWindow sitePopup;
+    private Button btnFilterFab;
     private LinearLayout chipsRow;
     private HorizontalScrollView chipsScroll;
-    private LinearLayout filterBox;
-    private TextView tvSection;
     private LinearLayout searchBar;
     private TextView tvSearchTitle;
     private Button btnBackToCat;
@@ -123,6 +129,17 @@ public class SpiderHomeActivity extends Activity {
     private LinearLayout moreBar;
     private TextView tvMoreStatus;
     private Button btnRetry;
+
+    /** 第 11 期：当前源的类型（host/py/js/cj/xl），源药丸徽章和源弹窗默认 tab 都用它。 */
+    private String currentSourceType = SpiderSources.TYPE_HOST;
+    /** 第 11 期：源弹窗里刚选中的源，等 loadHome 后台线程解析完新配置再定位；xl 不走这里。 */
+    private SpiderSources.Source pendingPick = null;
+    /** 第 11 期：homeContent 的 "list"（推荐 tab 的数据），不发网络直接显示。 */
+    private List<SpiderHelper.Vod> homeList = new ArrayList<SpiderHelper.Vod>();
+    /** 第 11 期：只有第一次 loadHome 才用上次选中的源恢复；换源/换线路后不再回读。 */
+    private boolean firstHomeLoad = true;
+    /** 第 11 期：打开的源选择弹窗，onDestroy 里 dismiss。 */
+    private Dialog sourcePickerDialog = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -151,16 +168,18 @@ public class SpiderHomeActivity extends Activity {
 
         glowBg = (GlowBackgroundView) findViewById(R.id.glow_bg);
         headerBar = (LinearLayout) findViewById(R.id.header_bar);
-        tvBrand = (TextView) findViewById(R.id.tv_brand);
+        headerDivider = findViewById(R.id.header_divider);
+        sitePill = (LinearLayout) findViewById(R.id.site_pill);
+        pillBadge = (TextView) findViewById(R.id.pill_badge);
+        pillName = (TextView) findViewById(R.id.pill_name);
         etSearch = (EditText) findViewById(R.id.et_search);
         btnSearch = (Button) findViewById(R.id.btn_search);
         btnTheme = (Button) findViewById(R.id.btn_theme);
+        btnClose = (Button) findViewById(R.id.btn_close);
         btnAllCats = (Button) findViewById(R.id.btn_all_cats);
-        btnSite = (Button) findViewById(R.id.btn_site);
+        btnFilterFab = (Button) findViewById(R.id.btn_filter_fab);
         chipsRow = (LinearLayout) findViewById(R.id.chips_row);
         chipsScroll = (HorizontalScrollView) findViewById(R.id.chips_scroll);
-        filterBox = (LinearLayout) findViewById(R.id.filter_box);
-        tvSection = (TextView) findViewById(R.id.tv_section);
         searchBar = (LinearLayout) findViewById(R.id.search_bar);
         tvSearchTitle = (TextView) findViewById(R.id.tv_search_title);
         btnBackToCat = (Button) findViewById(R.id.btn_back_to_cat);
@@ -205,6 +224,45 @@ public class SpiderHomeActivity extends Activity {
                 if (firstVisibleItem + visibleItemCount >= totalItemCount) {
                     loadMore();
                 }
+            }
+        });
+
+        // 第 11 期：网格左右滑动切换分类（和 chip 点击同一条路，文件夹栈清掉）。
+        // listener 一律返回 false，别吃掉 GridView 自己的滚动和点击。
+        grid.setOnTouchListener(new View.OnTouchListener() {
+            private float downX = 0f;
+            private float downY = 0f;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    downX = event.getX();
+                    downY = event.getY();
+                } else if (event.getAction() == MotionEvent.ACTION_UP) {
+                    float dx = event.getX() - downX;
+                    float dy = event.getY() - downY;
+                    float threshold = dp(55);
+                    if (!searchMode && cats != null && cats.size() > 1
+                            && Math.abs(dx) > threshold && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                        int idx = -1;
+                        for (int i = 0; i < cats.size(); i++) {
+                            if (cats.get(i).typeId.equals(currentTid)) {
+                                idx = i;
+                                break;
+                            }
+                        }
+                        if (idx >= 0) {
+                            SpiderHelper.Category next = null;
+                            if (dx < 0 && idx < cats.size() - 1) next = cats.get(idx + 1);
+                            if (dx > 0 && idx > 0) next = cats.get(idx - 1);
+                            if (next != null) {
+                                folderStack.clear();
+                                loadCategory(next.typeId, next.typeName, true);
+                            }
+                        }
+                    }
+                }
+                return false;
             }
         });
 
@@ -261,10 +319,44 @@ public class SpiderHomeActivity extends Activity {
                 });
             }
         });
-        btnSite.setOnClickListener(new View.OnClickListener() {
+        sitePill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showSitePopup();
+                openSourcePicker();
+            }
+        });
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        btnFilterFab.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                List<SpiderHelper.Filter> list = currentTid == null
+                        ? null : filtersByTid.get(currentTid);
+                if (list == null || list.isEmpty()) {
+                    Toast.makeText(SpiderHomeActivity.this, "当前分类没有可筛选的项目",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                SpiderSheet.showFilterSheet(SpiderHomeActivity.this, theme, list, extend,
+                        new SpiderSheet.FilterSheetListener() {
+                    @Override
+                    public void onFilterSelected(String key, String value) {
+                        extend.put(key, value);
+                        page = 1;
+                        noMore = false;
+                        loadCategory(currentTid, currentTidName, false);
+                    }
+
+                    @Override
+                    public void onFiltersReset() {
+                        extend.clear();
+                        loadCategory(currentTid, currentTidName, false);
+                    }
+                });
             }
         });
         btnRetry.setOnClickListener(new View.OnClickListener() {
@@ -286,12 +378,12 @@ public class SpiderHomeActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (sitePopup != null) {
+        if (sourcePickerDialog != null) {
             try {
-                sitePopup.dismiss();
+                sourcePickerDialog.dismiss();
             } catch (Throwable ignored) {
             }
-            sitePopup = null;
+            sourcePickerDialog = null;
         }
     }
 
@@ -303,18 +395,21 @@ public class SpiderHomeActivity extends Activity {
     private void applyTheme() {
         glowBg.setTheme(theme);
         headerBar.setBackgroundColor(theme.topBg);
-        tvBrand.setTextColor(theme.text);
-        etSearch.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.border, 20));
+        // 顶栏上 padding = 状态栏高 + 6dp（根布局不 fitsSystemWindows，自己留安全区）
+        int statusH = statusBarHeight();
+        headerBar.setPadding(dp(10), statusH + dp(6), dp(10), dp(8));
+        if (headerDivider != null) headerDivider.setBackgroundColor(theme.border);
+        sitePill.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.border, 18));
+        etSearch.setBackground(SpiderTheme.roundedStroke(this, theme.inputBg, theme.border, 16));
         etSearch.setTextColor(theme.text);
         etSearch.setHintTextColor(theme.textSub);
-        btnSearch.setBackground(SpiderTheme.btnPrimary(this, theme));
+        btnSearch.setBackground(SpiderTheme.rounded(this, theme.accent, 16));
         btnSearch.setTextColor(theme.accentText);
-        btnTheme.setBackground(SpiderTheme.btnNormal(this, theme));
-        btnAllCats.setBackground(SpiderTheme.btnNormal(this, theme));
-        btnAllCats.setTextColor(theme.text);
-        btnSite.setBackground(SpiderTheme.btnNormal(this, theme));
-        btnSite.setTextColor(theme.text);
-        tvSection.setTextColor(theme.text);
+        btnTheme.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.border, 16));
+        btnTheme.setTextColor(theme.text);
+        btnClose.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.border, 16));
+        btnClose.setTextColor(theme.text);
+        btnAllCats.setTextColor(theme.accent);
         tvSearchTitle.setTextColor(theme.text);
         btnBackToCat.setBackground(SpiderTheme.btnNormal(this, theme));
         btnBackToCat.setTextColor(theme.text);
@@ -322,36 +417,80 @@ public class SpiderHomeActivity extends Activity {
         btnRetry.setBackground(SpiderTheme.btnNormal(this, theme));
         btnRetry.setTextColor(theme.text);
         emptyView.setTextColor(theme.textSub);
+        // 筛选 FAB：48dp 圆，accent 底白字；右 20dp，下 30dp + 导航栏高
+        btnFilterFab.setBackground(SpiderTheme.rounded(this, theme.accent, 24));
+        btnFilterFab.setTextColor(0xFFFFFFFF);
+        ViewGroup.LayoutParams fabLp = btnFilterFab.getLayoutParams();
+        if (fabLp instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) fabLp;
+            flp.rightMargin = dp(20);
+            flp.bottomMargin = dp(30) + navBarHeight();
+            btnFilterFab.setLayoutParams(flp);
+        }
+        // 源名最大宽度：药丸总宽不超过 38% 屏宽（徽章 + ▼ 另占约 8%）
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        pillName.setMaxWidth((int) (sw * 0.30));
         // 底部留出导航栏高度，加载更多条不被导航栏遮住
         int navH = navBarHeight();
-        grid.setPadding(dp(14), dp(6), dp(14), dp(12) + navH);
         moreBar.setPadding(0, dp(6), 0, dp(12) + navH);
-        updateSiteButton();
+        updateSitePill();
         renderChips();
         renderChipsSelected();
+        updateFilterFab();
         if (adapter != null) adapter.setTheme(theme);
     }
 
-    /** 排版模式：3列/2列/巨幕 = GridView 列数 3/2/1 + 海报 item；图文快选/文字流 = 1 列行式/纯文字 item。 */
+    /** 排版模式（模板尺寸 1:1）：列数 + 间距 + grid padding（底部 85dp + 导航栏高）。 */
     private void applyLayoutMode() {
         int cols = 3;
-        if (SpiderTheme.LAYOUT_COMPACT.equals(layoutMode)) cols = 2;
-        if (SpiderTheme.LAYOUT_FEED.equals(layoutMode)
-                || SpiderTheme.LAYOUT_LIST_IMG.equals(layoutMode)
-                || SpiderTheme.LAYOUT_LIST_TEXT.equals(layoutMode)) cols = 1;
-        grid.setNumColumns(cols);
-        if (SpiderTheme.LAYOUT_LIST_IMG.equals(layoutMode)
-                || SpiderTheme.LAYOUT_LIST_TEXT.equals(layoutMode)) {
-            grid.setVerticalSpacing(dp(2));
-            grid.setHorizontalSpacing(dp(0));
-        } else {
-            grid.setVerticalSpacing(dp(12));
-            grid.setHorizontalSpacing(dp(12));
+        int vSpace = 4;
+        int hSpace = 5;
+        int padL = 6;
+        int padR = 6;
+        int padT = 6;
+        if (SpiderTheme.LAYOUT_COMPACT.equals(layoutMode)) {
+            cols = 2;
+            vSpace = 9;
+            hSpace = 6;
+            padL = 8;
+            padR = 8;
+            padT = 8;
+        } else if (SpiderTheme.LAYOUT_FEED.equals(layoutMode)) {
+            cols = 1;
+            vSpace = 12;
+            hSpace = 0;
+            padL = 8;
+            padR = 8;
+            padT = 8;
+        } else if (SpiderTheme.LAYOUT_LIST_IMG.equals(layoutMode)) {
+            cols = 1;
+            vSpace = 7;
+            hSpace = 0;
+            padL = 8;
+            padR = 8;
+            padT = 6;
+        } else if (SpiderTheme.LAYOUT_LIST_TEXT.equals(layoutMode)) {
+            cols = 1;
+            vSpace = 6;
+            hSpace = 0;
+            padL = 8;
+            padR = 8;
+            padT = 6;
         }
+        grid.setNumColumns(cols);
+        grid.setVerticalSpacing(dp(vSpace));
+        grid.setHorizontalSpacing(dp(hSpace));
+        grid.setPadding(dp(padL), dp(padT), dp(padR), dp(85) + navBarHeight());
         if (adapter != null) {
             adapter.setLayoutMode(layoutMode);
             adapter.notifyDataSetChanged();
         }
+    }
+
+    private int statusBarHeight() {
+        int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (id > 0) return getResources().getDimensionPixelSize(id);
+        return 0;
     }
 
     private int navBarHeight() {
@@ -388,17 +527,58 @@ public class SpiderHomeActivity extends Activity {
                         postHomeError(seq, "站点列表为空，请检查线路配置", "");
                         return;
                     }
-                    // 换了线路后，旧站点可能不在新配置里，要回到新线路的第一个站。
-                    if (currentSite == null
-                            || api.getConfig().getSite(currentSite.getKey()) == null) {
-                        currentSite = sites.get(0);
-                        currentTid = null;
+                    // 第 11 期：源定位。pendingPick（源弹窗刚选的站）优先，在新配置里找；
+                    // 找不到（文件刚被删了）就回落到第一个宿主源并提示。都没有且是第一次
+                    // 加载时，试上次选中的源；再找不到也回落到第一个宿主源。
+                    String oldKey = currentSite == null ? null : currentSite.getKey();
+                    String pickMsgTmp = null;
+                    SpiderSources.Source pick = pendingPick;
+                    pendingPick = null;
+                    boolean applyLast = firstHomeLoad;
+                    firstHomeLoad = false;
+                    Site target = null;
+                    String targetType = null;
+                    if (pick != null && pick.key != null) {
+                        target = api.getConfig().getSite(pick.key);
+                        if (target != null) {
+                            targetType = pick.type;
+                        }
                     }
+                    if (target == null && pick == null && applyLast) {
+                        try {
+                            String[] last = SpiderSources.getLastSelected(SpiderHomeActivity.this);
+                            if (last != null && last.length >= 2 && last[1] != null) {
+                                Site s = api.getConfig().getSite(last[1]);
+                                if (s != null) {
+                                    target = s;
+                                    targetType = last[0];
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (target != null) {
+                        if (oldKey == null || !target.getKey().equals(oldKey)) currentTid = null;
+                        currentSite = target;
+                        if (targetType != null) currentSourceType = targetType;
+                    } else {
+                        if (pick != null) pickMsgTmp = "源已失效，已切回默认源";
+                        // 换了线路后，旧站点可能不在新配置里，要回到新线路的第一个宿主站。
+                        if (currentSite == null
+                                || api.getConfig().getSite(currentSite.getKey()) == null) {
+                            currentSite = firstHostSite();
+                            currentTid = null;
+                        }
+                    }
+                    final String pickMsg = pickMsgTmp;
                     String json = api.homeContent(currentSite.getKey());
                     final String err = api.getLastError();
                     final List<SpiderHelper.Category> list = SpiderHelper.parseClasses(json);
                     final Map<String, List<SpiderHelper.Filter>> f = SpiderHelper.parseFilters(json);
-                    SpiderLog.log("native home homeContent done class=" + list.size() + " err=" + err);
+                    // 第 11 期：home 的 "list" 非空时留作推荐 tab 的数据。
+                    final List<SpiderHelper.Vod> home = SpiderHelper.parseVodList(json);
+                    SpiderLog.log("native home homeContent done class=" + list.size()
+                            + " homeList=" + home.size() + " err=" + err);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -411,7 +591,11 @@ public class SpiderHomeActivity extends Activity {
                                 Toast.makeText(SpiderHomeActivity.this,
                                         "线路加载失败，已用内置线路", Toast.LENGTH_LONG).show();
                             }
-                            if (list.isEmpty()) {
+                            if (pickMsg != null) {
+                                Toast.makeText(SpiderHomeActivity.this, pickMsg,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                            if (list.isEmpty() && home.isEmpty()) {
                                 showError("首页没有栏目" + (err.length() > 0 ? "\n" + err : ""), new Runnable() {
                                     @Override
                                     public void run() {
@@ -420,9 +604,22 @@ public class SpiderHomeActivity extends Activity {
                                 });
                                 return;
                             }
+                            homeList = home;
                             cats = list;
+                            if (!home.isEmpty()) {
+                                boolean hasHome = false;
+                                for (int i = 0; i < cats.size(); i++) {
+                                    if ("__home__".equals(cats.get(i).typeId)) hasHome = true;
+                                }
+                                if (!hasHome) {
+                                    SpiderHelper.Category homeCat = new SpiderHelper.Category();
+                                    homeCat.typeId = "__home__";
+                                    homeCat.typeName = "推荐";
+                                    cats.add(0, homeCat);
+                                }
+                            }
                             filtersByTid = f;
-                            updateSiteButton();
+                            updateSitePill();
                             renderChips();
                             if (currentTid == null) {
                                 loadCategory(cats.get(0).typeId, cats.get(0).typeName, true);
@@ -437,6 +634,20 @@ public class SpiderHomeActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** 第 11 期：第一个宿主源（type==3 且 api 不以 .py/.js 结尾的站；没有就用 sites.get(0)）。 */
+    private Site firstHostSite() {
+        if (sites != null) {
+            for (int i = 0; i < sites.size(); i++) {
+                Site s = sites.get(i);
+                if (s == null || s.getType() != 3) continue;
+                String a = s.getApi();
+                if (a == null || (!a.endsWith(".py") && !a.endsWith(".js"))) return s;
+            }
+            if (!sites.isEmpty()) return sites.get(0);
+        }
+        return null;
     }
 
     private void postHomeError(final int seq, final String msg, final String detail) {
@@ -455,85 +666,98 @@ public class SpiderHomeActivity extends Activity {
         });
     }
 
-    /** 站点下拉菜单按钮：当前站点名 + ▼。 */
-    private void updateSiteButton() {
-        btnSite.setText((currentSite == null ? "选择源" : currentSite.getName()) + " ▼");
+    /** 源药丸：类型徽章 + 源名 + ▼。 */
+    private void updateSitePill() {
+        String type = currentSourceType == null ? SpiderSources.TYPE_HOST : currentSourceType;
+        pillBadge.setText(type);
+        pillBadge.setBackground(SpiderTheme.rounded(this,
+                SpiderSources.badgeBgColor(type), 5));
+        pillBadge.setTextColor(SpiderSources.badgeTextColor(type));
+        pillName.setText(currentSite == null ? "选择源" : currentSite.getName());
+        pillName.setTextColor(theme.text);
     }
 
-    /** 点站点按钮弹出的下拉菜单：当前线路的全部站点，点一个切一个站。 */
-    private void showSitePopup() {
+    /** 点源药丸打开源选择弹窗：工作线程现场重扫，再回主线程弹。 */
+    private void openSourcePicker() {
         if (sites == null || sites.isEmpty()) {
             Toast.makeText(this, "还没有站点", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (sitePopup != null && sitePopup.isShowing()) {
-            sitePopup.dismiss();
+        if (sourcePickerDialog != null && sourcePickerDialog.isShowing()) {
+            sourcePickerDialog.dismiss();
+            sourcePickerDialog = null;
             return;
         }
-        ListView list = new ListView(this);
-        list.setBackground(SpiderTheme.card(this, theme, 12));
-        list.setDividerHeight(0);
-        list.setAdapter(new BaseAdapter() {
+        final List<Site> hostSites = new ArrayList<Site>(sites);
+        final String type = currentSourceType;
+        final String key = currentSite == null ? null : currentSite.getKey();
+        Toast.makeText(this, "正在扫描数据源…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
             @Override
-            public int getCount() {
-                return sites.size();
-            }
-
-            @Override
-            public Object getItem(int position) {
-                return sites.get(position);
-            }
-
-            @Override
-            public long getItemId(int position) {
-                return position;
-            }
-
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv;
-                if (convertView == null) {
-                    tv = new TextView(SpiderHomeActivity.this);
-                    tv.setTextSize(14);
-                    tv.setPadding(dp(16), dp(12), dp(16), dp(12));
-                } else {
-                    tv = (TextView) convertView;
+            public void run() {
+                try {
+                    final List<SpiderSources.Group> groups =
+                            SpiderSources.scanGroups(SpiderHomeActivity.this, hostSites);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            sourcePickerDialog = SpiderSheet.showSourcePicker(
+                                    SpiderHomeActivity.this, theme, groups, type, key,
+                                    new SpiderSheet.SourcePickerListener() {
+                                @Override
+                                public void onSourcePicked(SpiderSources.Source src) {
+                                    onSourcePicked(src);
+                                }
+                            });
+                        }
+                    });
+                } catch (final Throwable e) {
+                    SpiderLog.log("native home scanGroups fail: " + e);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(SpiderHomeActivity.this,
+                                    "扫描数据源失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
                 }
-                Site s = sites.get(position);
-                boolean on = currentSite != null && s.getKey().equals(currentSite.getKey());
-                tv.setText(s.getName() + (on ? "  ✓" : ""));
-                tv.setTextColor(on ? theme.accent : theme.text);
-                return tv;
             }
-        });
-        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                if (sitePopup != null) sitePopup.dismiss();
-                Site s = sites.get(position);
-                if (currentSite != null && s.getKey().equals(currentSite.getKey())) return;
-                currentSite = s;
-                currentTid = null;
-                extend.clear();
-                exitSearchModeUi();
-                updateSiteButton();
-                loadHome();
-            }
-        });
-        int w = Math.max(btnSite.getWidth(), dp(180));
-        int h = Math.min(sites.size() * dp(48), dp(320));
-        sitePopup = new PopupWindow(list, w, h, true);
-        sitePopup.setBackgroundDrawable(new ColorDrawable(0x00000000));
-        sitePopup.setOutsideTouchable(true);
-        sitePopup.showAsDropDown(btnSite);
-        SpiderLog.log("native home site popup show count=" + sites.size());
+        }).start();
     }
 
-    /** 分类横滑条：单行，只占一行，左右拉动（不要换行堆积）。 */
+    /** 源弹窗里选了一个源：xl 存线路后 loadHome；否则记 pendingPick 再 loadHome。 */
+    private void onSourcePicked(SpiderSources.Source src) {
+        if (src == null) return;
+        currentSourceType = src.type == null ? SpiderSources.TYPE_HOST : src.type;
+        extend.clear();
+        exitSearchModeUi();
+        if (src.line != null) {
+            SpiderLine.saveLine(this, src.line);
+            currentSite = null;
+            currentTid = null;
+        } else {
+            SpiderSources.saveLastSelected(this, src.type, src.key, src.name);
+            pendingPick = src;
+        }
+        updateSitePill();
+        loadHome();
+    }
+
+    /** 筛选 FAB：只在当前分类有 filters 时显示。 */
+    private void updateFilterFab() {
+        if (btnFilterFab == null) return;
+        if (searchMode || currentTid == null) {
+            btnFilterFab.setVisibility(View.GONE);
+            return;
+        }
+        List<SpiderHelper.Filter> list = filtersByTid.get(currentTid);
+        btnFilterFab.setVisibility(list != null && !list.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    /** 分类横滑条：单行，只占一行，左右拉动（不要换行堆积）；末尾追加一个搜索 chip。 */
     private void renderChips() {
         chipsRow.removeAllViews();
         if (cats == null) return;
-        tvSection.setText((currentSite == null ? "" : currentSite.getName()) + " · 栏目");
         for (final SpiderHelper.Category c : cats) {
             final TextView chip = makeChip(c.typeName);
             setChipOn(chip, c.typeId.equals(currentTid));
@@ -547,6 +771,25 @@ public class SpiderHomeActivity extends Activity {
             });
             chipsRow.addView(chip);
         }
+        // 搜索 chip：蓝色字/蓝色边；有字直接搜，没字让搜索框拿焦点弹键盘。
+        final TextView searchChip = makeChip("🔍 搜索");
+        searchChip.setTextColor(0xFF1E88E5);
+        searchChip.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, 0x4D1E88E5, 18));
+        searchChip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String key = etSearch.getText().toString().trim();
+                if (key.length() > 0) {
+                    doSearch();
+                } else {
+                    etSearch.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(
+                            INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(etSearch, 0);
+                }
+            }
+        });
+        chipsRow.addView(searchChip);
     }
 
     private TextView makeChip(String text) {
@@ -555,7 +798,7 @@ public class SpiderHomeActivity extends Activity {
         chip.setTextSize(13);
         chip.setTextColor(theme.textSub);
         chip.setBackground(SpiderTheme.chipOff(this, theme));
-        chip.setPadding(dp(13), dp(6), dp(13), dp(6));
+        chip.setPadding(dp(15), dp(6), dp(15), dp(6));
         chip.setSingleLine(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -574,6 +817,26 @@ public class SpiderHomeActivity extends Activity {
     // ---------------------------------------------------------------------------------------------
 
     private void loadCategory(final String tid, final String name, final boolean reset) {
+        // 第 11 期：推荐 tab 不发网络，直接显示 home 的 list（hasMore=false）。
+        if ("__home__".equals(tid)) {
+            currentTid = tid;
+            currentTidName = name;
+            page = 1;
+            noMore = true;
+            loadingMore = false;
+            videos.clear();
+            videos.addAll(homeList);
+            adapter.notifyDataSetChanged();
+            showLoading(false);
+            hideError();
+            emptyView.setVisibility(videos.isEmpty() ? View.VISIBLE : View.GONE);
+            renderChipsSelected();
+            scrollChipIntoView();
+            updateFilterFab();
+            updateMoreButton();
+            SpiderLog.log("native home loadCategory __home__ list=" + videos.size());
+            return;
+        }
         // 第 6 期 fix7：在途去重。证据（06:40:57–06:41:12 日志）：14 次完全相同的
         // loadCategory(tid=AVYYguoji5, pg=1, reset=false)，每条都新开线程在 py
         // 实例的单把锁上排队，后面发的 detailContent 等满 90 秒锁超时才返回空。
@@ -662,7 +925,7 @@ public class SpiderHomeActivity extends Activity {
                             adapter.notifyDataSetChanged();
                             renderChipsSelected();
                             scrollChipIntoView();
-                            renderFilters(tid);
+                            updateFilterFab();
                             updateMoreButton();
                         }
                     });
@@ -737,45 +1000,9 @@ public class SpiderHomeActivity extends Activity {
         });
     }
 
-    /** 筛选组：只画当前 tid 有的，每组一行“名字 + 横滑选项”。 */
-    private void renderFilters(final String tid) {
-        filterBox.removeAllViews();
-        if (searchMode) return;
-        List<SpiderHelper.Filter> list = filtersByTid.get(tid);
-        if (list == null || list.isEmpty()) return;
-        for (final SpiderHelper.Filter f : list) {
-            TextView label = new TextView(this);
-            label.setText(f.name);
-            label.setTextSize(12);
-            label.setTextColor(theme.textSub);
-            label.setPadding(0, dp(6), 0, dp(6));
-            filterBox.addView(label);
-            HorizontalScrollView hsv = new HorizontalScrollView(this);
-            hsv.setHorizontalScrollBarEnabled(false);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            hsv.addView(row);
-            for (final SpiderHelper.FilterValue fv : f.values) {
-                final TextView chip = makeChip(fv.n);
-                String cur = extend.get(f.key);
-                setChipOn(chip, fv.v != null && fv.v.equals(cur));
-                chip.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        extend.put(f.key, fv.v);
-                        page = 1;
-                        noMore = false;
-                        loadCategory(currentTid, currentTidName, false);
-                    }
-                });
-                row.addView(chip);
-            }
-            filterBox.addView(hsv);
-        }
-    }
-
     private void loadMore() {
-        if (searchMode || noMore || loadingMore || currentTid == null) return;
+        if (searchMode || noMore || loadingMore || currentTid == null
+                || "__home__".equals(currentTid)) return;
         loadingMore = true;
         page += 1;
         final String tid = currentTid;
@@ -854,10 +1081,9 @@ public class SpiderHomeActivity extends Activity {
         }
         searchMode = true;
         searchKey = key;
-        tvSection.setVisibility(View.GONE);
         chipsScroll.setVisibility(View.GONE);
         btnAllCats.setVisibility(View.GONE);
-        filterBox.setVisibility(View.GONE);
+        btnFilterFab.setVisibility(View.GONE);
         searchBar.setVisibility(View.VISIBLE);
         tvSearchTitle.setText("搜索「" + key + "」");
         moreBar.setVisibility(View.GONE);
@@ -926,11 +1152,10 @@ public class SpiderHomeActivity extends Activity {
     private void exitSearchModeUi() {
         searchMode = false;
         searchBar.setVisibility(View.GONE);
-        tvSection.setVisibility(View.VISIBLE);
         chipsScroll.setVisibility(View.VISIBLE);
         btnAllCats.setVisibility(View.VISIBLE);
-        filterBox.setVisibility(View.VISIBLE);
         emptyView.setText("这里什么都没有\n换个分类或站点试试");
+        updateFilterFab();
         updateMoreButton();
     }
 
@@ -1052,51 +1277,55 @@ public class SpiderHomeActivity extends Activity {
             int type = getItemViewType(position);
             SpiderHelper.Vod v = data.get(position);
             String name = v.vod_name == null ? "" : v.vod_name;
+            boolean isFolder = "folder".equals(v.vod_tag);
+            String remarks = v.vod_remarks == null ? "" : v.vod_remarks;
             if (type == 2) {
-                // 极速文字流：只有标题行
+                // 极速文字流：行首图标（视频 ▶ / 文件夹 📁）+ 标题行，行高 52dp，圆角 8dp
                 TextHolder th;
                 if (convertView == null) {
                     convertView = inflater.inflate(R.layout.item_spider_text, parent, false);
                     th = new TextHolder();
+                    th.icon = (TextView) convertView.findViewById(R.id.tv_icon);
                     th.name = (TextView) convertView.findViewById(R.id.tv_name);
                     convertView.setTag(th);
                 } else {
                     th = (TextHolder) convertView.getTag();
                 }
+                convertView.setBackground(SpiderTheme.card(activity, theme, 8));
+                th.icon.setText(isFolder ? "📁" : "▶");
+                th.icon.setTextColor(theme.accent);
                 th.name.setText(name.length() > 0 ? name : "未知");
                 th.name.setTextColor(theme.text);
                 return convertView;
             }
             if (type == 1) {
-                // 图文快选：56dp 缩略图 + 标题 + 副标题
+                // 图文快选：82x52dp 缩略图 + 标题（13sp 加粗）+ 备注（11sp accent 色），行高 62dp
                 RowHolder rh;
                 if (convertView == null) {
                     convertView = inflater.inflate(R.layout.item_spider_row, parent, false);
                     rh = new RowHolder();
                     rh.poster = (ImageView) convertView.findViewById(R.id.iv_poster);
                     rh.initial = (TextView) convertView.findViewById(R.id.tv_initial);
-                    rh.badge = (TextView) convertView.findViewById(R.id.tv_badge);
+                    rh.folder = (TextView) convertView.findViewById(R.id.tv_folder);
                     rh.name = (TextView) convertView.findViewById(R.id.tv_name);
                     rh.sub = (TextView) convertView.findViewById(R.id.tv_sub);
                     convertView.setTag(rh);
                 } else {
                     rh = (RowHolder) convertView.getTag();
                 }
+                convertView.setBackground(SpiderTheme.card(activity, theme, 10));
                 rh.name.setText(name.length() > 0 ? name : "未知");
                 rh.name.setTextColor(theme.text);
-                rh.sub.setText(rowSub(v));
-                rh.sub.setTextColor(theme.textSub);
+                rh.sub.setText(remarks);
+                rh.sub.setTextColor(theme.accent);
+                rh.sub.setVisibility(remarks.length() > 0 ? View.VISIBLE : View.GONE);
+                rh.folder.setVisibility(isFolder ? View.VISIBLE : View.GONE);
                 rh.initial.setText(name.length() > 0 ? String.valueOf(name.charAt(0)) : "?");
-                if (v.vod_remarks != null && v.vod_remarks.length() > 0) {
-                    rh.badge.setVisibility(View.VISIBLE);
-                    rh.badge.setText(v.vod_remarks);
-                } else {
-                    rh.badge.setVisibility(View.GONE);
-                }
                 PosterLoader.loadInto(rh.poster, v.vod_pic);
                 return convertView;
             }
-            // 海报：3列 / 2列 / 巨幕（只改海报高度）
+            // 海报：poster 图 150dp 标题 11.5sp 居中 / compact 图 225dp 标题 13sp 居中 /
+            // feed 图高 54% 屏宽（180~260dp）标题 15sp 加粗左对齐，卡片圆角 14dp
             Holder h;
             if (convertView == null) {
                 convertView = inflater.inflate(R.layout.item_spider_video, parent, false);
@@ -1104,65 +1333,85 @@ public class SpiderHomeActivity extends Activity {
                 h.posterBox = (FrameLayout) convertView.findViewById(R.id.poster_box);
                 h.poster = (ImageView) convertView.findViewById(R.id.iv_poster);
                 h.initial = (TextView) convertView.findViewById(R.id.tv_initial);
-                h.badge = (TextView) convertView.findViewById(R.id.tv_badge);
+                h.folder = (TextView) convertView.findViewById(R.id.tv_folder);
+                h.remark = (TextView) convertView.findViewById(R.id.tv_remark);
                 h.name = (TextView) convertView.findViewById(R.id.tv_name);
                 convertView.setTag(h);
             } else {
                 h = (Holder) convertView.getTag();
             }
+            boolean isFeed = SpiderTheme.LAYOUT_FEED.equals(layoutMode);
+            boolean isCompact = SpiderTheme.LAYOUT_COMPACT.equals(layoutMode);
             int posterH = 150;
-            if (SpiderTheme.LAYOUT_COMPACT.equals(layoutMode)) posterH = 200;
-            if (SpiderTheme.LAYOUT_FEED.equals(layoutMode)) posterH = 300;
+            if (isCompact) {
+                posterH = 225;
+            } else if (isFeed) {
+                float density = activity.getResources().getDisplayMetrics().density;
+                float swDp = activity.getResources().getDisplayMetrics().widthPixels / density;
+                posterH = Math.round(swDp * 0.54f);
+                if (posterH < 180) posterH = 180;
+                if (posterH > 260) posterH = 260;
+            }
             ViewGroup.LayoutParams lp = h.posterBox.getLayoutParams();
             int px = Math.round(posterH * activity.getResources().getDisplayMetrics().density);
             if (lp.height != px) {
                 lp.height = px;
                 h.posterBox.setLayoutParams(lp);
             }
+            convertView.setBackground(isFeed ? SpiderTheme.card(activity, theme, 14) : null);
             h.name.setText(name.length() > 0 ? name : "未知");
             h.name.setTextColor(theme.text);
-            h.initial.setText(name.length() > 0 ? String.valueOf(name.charAt(0)) : "?");
-            if (v.vod_remarks != null && v.vod_remarks.length() > 0) {
-                h.badge.setVisibility(View.VISIBLE);
-                h.badge.setText(v.vod_remarks);
+            if (isFeed) {
+                h.name.setTextSize(15);
+                h.name.setTypeface(Typeface.DEFAULT_BOLD);
+                h.name.setGravity(Gravity.LEFT);
+                h.name.setPadding(dp(12), dp(10), dp(12), dp(12));
+            } else if (isCompact) {
+                h.name.setTextSize(13);
+                h.name.setTypeface(Typeface.DEFAULT_BOLD);
+                h.name.setGravity(Gravity.CENTER);
+                h.name.setPadding(dp(2), dp(4), dp(2), 0);
             } else {
-                h.badge.setVisibility(View.GONE);
+                h.name.setTextSize(11.5f);
+                h.name.setTypeface(Typeface.DEFAULT_BOLD);
+                h.name.setGravity(Gravity.CENTER);
+                h.name.setPadding(dp(1), dp(2), dp(1), 0);
+            }
+            h.initial.setText(name.length() > 0 ? String.valueOf(name.charAt(0)) : "?");
+            h.folder.setVisibility(isFolder ? View.VISIBLE : View.GONE);
+            if (remarks.length() > 0) {
+                h.remark.setVisibility(View.VISIBLE);
+                h.remark.setText(remarks);
+            } else {
+                h.remark.setVisibility(View.GONE);
             }
             PosterLoader.loadInto(h.poster, v.vod_pic);
             return convertView;
         }
 
-        private String rowSub(SpiderHelper.Vod v) {
-            StringBuilder sb = new StringBuilder();
-            if (v.vod_year != null && v.vod_year.length() > 0) sb.append(v.vod_year);
-            if (v.vod_area != null && v.vod_area.length() > 0) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(v.vod_area);
-            }
-            if (v.vod_remarks != null && v.vod_remarks.length() > 0) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(v.vod_remarks);
-            }
-            return sb.toString();
+        private int dp(int v) {
+            return Math.round(v * activity.getResources().getDisplayMetrics().density);
         }
 
         private static class Holder {
             FrameLayout posterBox;
             ImageView poster;
             TextView initial;
-            TextView badge;
+            TextView folder;
+            TextView remark;
             TextView name;
         }
 
         private static class RowHolder {
             ImageView poster;
             TextView initial;
-            TextView badge;
+            TextView folder;
             TextView name;
             TextView sub;
         }
 
         private static class TextHolder {
+            TextView icon;
             TextView name;
         }
     }

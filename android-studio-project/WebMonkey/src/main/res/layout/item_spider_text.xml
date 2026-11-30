@@ -1,24 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 极速文字流（list_text）：1 列纯文字，只有标题行 -->
+<!-- 极速文字流（list_text）：行高 52dp，无图，行首 14sp 图标（accent 色，视频 ▶ / 文件夹 📁）+ 标题 13sp，卡片圆角 8dp -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:paddingTop="10dp"
-    android:paddingBottom="10dp">
+    android:layout_height="52dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingLeft="12dp"
+    android:paddingRight="12dp">
+
+    <TextView
+        android:id="@+id/tv_icon"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="▶"
+        android:textColor="#64FFDA"
+        android:textSize="14sp" />
 
     <TextView
         android:id="@+id/tv_name"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginLeft="10dp"
         android:textColor="#dfe3ee"
-        android:textSize="15sp"
+        android:textSize="13sp"
         android:maxLines="1"
         android:ellipsize="end" />
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginTop="10dp"
-        android:background="#1c2233" />
 </LinearLayout>
