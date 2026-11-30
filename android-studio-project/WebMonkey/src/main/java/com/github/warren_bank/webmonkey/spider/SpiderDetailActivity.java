@@ -259,7 +259,9 @@ public class SpiderDetailActivity extends Activity {
         if (v.vod_content != null && v.vod_content.length() > 0) {
             tvDescTitle.setVisibility(View.VISIBLE);
             tvDesc.setVisibility(View.VISIBLE);
-            tvDesc.setText(v.vod_content);
+            // 第 11 期 fix11：简介先去 HTML 标签再显示（有些站给的是
+            // "<p>&nbsp;一个虔诚的…</p>"，直接显示会把标签原样露出来）。
+            tvDesc.setText(SpiderHelper.stripHtml(v.vod_content));
             tvDesc.setMaxLines(4);
             descExpanded = false;
             btnDescToggle.setVisibility(View.VISIBLE);

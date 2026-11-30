@@ -66,6 +66,63 @@ public class SpiderHelper {
                 : ("sites=" + (api.getConfig() == null ? "?" : api.getConfig().getSites().size()))));
     }
 
+    /**
+     * 第 11 期 fix11：简介去 HTML 标签。
+     * 有些站的 vod_content 是整段 HTML（比如 "<p>&nbsp;一个虔诚的…</p>"），
+     * 直接 setText 会把标签原样显示出来。做法：<br> / </p> / </div> / </li>
+     * 先换成换行（免得两段话粘在一起），再去掉所有标签，再解常见实体
+     *（&nbsp; &amp; &lt; &gt; &quot; &#39; 和数字实体 &#123; / &#x1F;），
+     * 最后把多余空白折叠、首尾去空。没标签的纯文本原样返回，不会改坏。
+     * 纯字符串处理，不依赖 android.text.Html（不同版本行为有差异）。
+     */
+    public static String stripHtml(String s) {
+        if (s == null) return "";
+        String t = s;
+        t = t.replaceAll("(?i)<br[^>]*>", "\n");
+        t = t.replaceAll("(?i)</p\\s*>", "\n");
+        t = t.replaceAll("(?i)</div\\s*>", "\n");
+        t = t.replaceAll("(?i)</li\\s*>", "\n");
+        t = t.replaceAll("<[^>]+>", "");
+        t = t.replace("&nbsp;", " ");
+        t = t.replace("&amp;", "&");
+        t = t.replace("&lt;", "<");
+        t = t.replace("&gt;", ">");
+        t = t.replace("&quot;", "\"");
+        t = t.replace("&#39;", "'");
+        t = t.replace("&#x27;", "'");
+        t = t.replace("&apos;", "'");
+        // 数字实体：&#8230;（…）/ &#x2014;（—）这类，逐个解码；解不出的留空。
+        StringBuilder out = new StringBuilder(t.length());
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '&' && i + 1 < t.length() && t.charAt(i + 1) == '#') {
+                int semi = t.indexOf(';', i + 2);
+                if (semi > 0 && semi - i < 8) {
+                    String num = t.substring(i + 2, semi);
+                    try {
+                        int code;
+                        if (num.length() > 0 && (num.charAt(0) == 'x' || num.charAt(0) == 'X')) {
+                            code = Integer.parseInt(num.substring(1), 16);
+                        } else {
+                            code = Integer.parseInt(num);
+                        }
+                        if (code > 0 && code < 0x10000) {
+                            out.append((char) code);
+                            i = semi;
+                            continue;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            out.append(c);
+        }
+        t = out.toString();
+        t = t.replaceAll("[ \\t\\x0B\\f\\r]+", " ");
+        t = t.replaceAll("\\n[ \\t]*\\n+", "\n");
+        return t.trim();
+    }
+
     // ---------------------------------------------------------------------------------------------
     // 数据 bean（字段名和 spider 返回的 JSON key 一一对应）
     // ---------------------------------------------------------------------------------------------

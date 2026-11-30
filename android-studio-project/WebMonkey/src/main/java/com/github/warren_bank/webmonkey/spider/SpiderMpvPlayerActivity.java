@@ -1484,7 +1484,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         if (descSection != null) {
             if (vodContent != null && vodContent.length() > 0) {
                 descSection.setVisibility(View.VISIBLE);
-                if (tvDesc != null) tvDesc.setText(vodContent);
+                // 第 11 期 fix11：和详情页一样，简介先去 HTML 标签再显示。
+                if (tvDesc != null) tvDesc.setText(SpiderHelper.stripHtml(vodContent));
             } else {
                 descSection.setVisibility(View.GONE);
             }
@@ -1566,6 +1567,30 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         FrameLayout.LayoutParams lp =
                 (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
         if (lp == null) return;
+        // 第 11 期 fix11：小窗只剩画面下半截的修法。
+        // 之前小窗也走下面按 videoBox 尺寸算固定像素的路：进小窗时窗口尺寸是
+        // 系统随后才改的，surfaceChanged / videoBox.post() 的回调可能拿到
+        // 进小窗前的旧 videoBox 尺寸，surface 就被定成旧尺寸的固定像素、
+        // 再也不跟着小窗变，窗口一缩画面只剩下一半（用户截图：小窗上半截
+        // 是均匀的 (26,27,32) 纯色区、下半截才有画面；fix9/fix10 的注释也
+        // 承认这条路存在“回调跑在重布局之前、拿到旧尺寸”的竞态）。
+        // 小窗根本不需要这套算术：enterPip() 已经按视频比例定了小窗窗口
+        // 比例，surface 回到 MATCH_PARENT、跟着 videoBox 走就行，MPV 的
+        // keepaspect=yes 会在 surface 里自己留黑边、绝不拉伸。
+        if (inPip) {
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.gravity != Gravity.CENTER) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.gravity = Gravity.CENTER;
+                surfaceView.setLayoutParams(lp);
+                SpiderLog.log("native mpvplayer pip surface match_parent box="
+                        + videoBox.getWidth() + "x" + videoBox.getHeight()
+                        + " video=" + videoW + "x" + videoH);
+            }
+            return;
+        }
         if (videoW <= 0 || videoH <= 0) {
             if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
                     || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
@@ -2219,13 +2244,18 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 getWindow().setStatusBarColor(0xFF000000);
             }
-            // fix1：退全屏恢复 fitsSystemWindows，让状态栏那块内边距回来
-            //（小窗里不恢复，全屏时也不抢，小窗退出时再处理）。
+            // fix11：小窗时 onConfigurationChanged 也会走进来（manifest 声明了
+            // orientation|screenSize，进小窗就是一次尺寸变化），之前这里无条件
+            // 把详情区和控制条重新显示，会把小窗里的画面顶掉/盖住；小窗里保持
+            // 隐藏，出小窗时由 onPictureInPictureModeChanged 恢复。fits 的恢复
+            // 本来就有 !inPip 保护，这里把三行一起包进来。
             if (!inPip) {
+                // fix1：退全屏恢复 fitsSystemWindows，让状态栏那块内边距回来
+                //（小窗里不恢复，全屏时也不抢，小窗退出时再处理）。
                 setFitsSystemWindowsAll(true);
+                if (detailScroll != null) detailScroll.setVisibility(View.VISIBLE);
+                showControls();
             }
-            if (detailScroll != null) detailScroll.setVisibility(View.VISIBLE);
-            showControls();
         } else {
             // 第 10 期：真正沉浸式全屏——藏状态栏和导航栏，播放器占满整个界面。
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -2298,6 +2328,18 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             // fix1：小窗里同样关掉 fitsSystemWindows，不然顶部留一截空条。
             setFitsSystemWindowsAll(false);
             applyVideoAspect();
+            // fix11：进小窗时窗口尺寸是系统随后才改的，applyVideoAspect 里
+            // videoBox.post() 的回调可能跑在重布局之前、拿到旧尺寸；500ms 后
+            // 按最终尺寸再算一次（小窗里 layoutSurface 直接回 MATCH_PARENT，
+            // 重复调无害；surfaceChanged 触发时也会再算一次）。
+            if (videoBox != null) {
+                videoBox.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        layoutSurfaceToVideoAspect();
+                    }
+                }, 500);
+            }
         } else {
             // 出小窗：详情区和控制条按正常状态恢复
             if (detailScroll != null && fullscreenMode == 0) {
