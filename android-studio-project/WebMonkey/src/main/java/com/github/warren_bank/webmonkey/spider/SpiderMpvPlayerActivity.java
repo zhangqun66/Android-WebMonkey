@@ -180,14 +180,6 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             handler.postDelayed(this, 500);
         }
     };
-    // fix12：小窗 surface 重挂的防抖任务（窗口动画里 surface 尺寸连变，
-    // 每次都 detach/attach 会闪；只挂最后一次）。
-    private Runnable pipReattachRunnable = new Runnable() {
-        @Override
-        public void run() {
-            reattachSurfaceForPip();
-        }
-    };
 
     // 详情页传进来的源信息（下一集、内置播放回跳都需要）。
     private String siteKey = "";
@@ -2501,38 +2493,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
     }
 
-    /**
-     * fix12：小窗只剩一半的真修。fix11 只改 View 尺寸（MATCH_PARENT），
-     * 但 MPV 的 VO 拿着进小窗前的大 surface 尺寸在画，View 变小了、渲染
-     * 窗口没变，帧只画在 surface 下半截。窗口尺寸稳定后再把 surface 从
-     * MPV 上摘下来重挂一次，强迫 VO 按小窗尺寸重新协商；只补 attach、
-     * 不 loadfile，播放不断、进度不丢（和 fix10 的 maybeStart 同一条规矩）。
-     * surface 不可用（还没建好/已销毁）就跳过，等下一次 surfaceChanged 再约。
-     */
-    private void reattachSurfaceForPip() {
-        if (!isPipNow() || destroyed || isFinishing()) return;
-        logPipDiag("reattach");
-        if (mpv == null || holder == null) return;
-        try {
-            android.view.Surface s = holder.getSurface();
-            if (s == null || !s.isValid()) {
-                SpiderLog.log("native mpvplayer pip reattach skip surface invalid");
-                return;
-            }
-            mpv.detachSurface();
-            mpv.attachSurface(s);
-            SpiderLog.log("native mpvplayer pip reattach done");
-        } catch (Throwable e) {
-            SpiderLog.log("native mpvplayer pip reattach fail " + e);
-        }
-    }
-
-    /** 小窗里 surface 尺寸一变就约一次重挂（300ms 防抖：窗口动画里 surface
-     * 尺寸连变，每次都 detach/attach 会闪；只挂最后一次）。 */
-    private void schedulePipReattach() {
-        handler.removeCallbacks(pipReattachRunnable);
-        handler.postDelayed(pipReattachRunnable, 300);
-    }
+    // fix13：fix12 的 detach/attach 重挂已整段删掉——实测它把 MPV 的画面
+    // 彻底弄死（进小窗后画面不动、只有声音，退出小窗回正常界面也不恢复），
+    // 所以回滚到 fix11 的行为（小窗画面可能还是一半，但画面是动的、退出
+    // 小窗画面正常）。小窗一半问题下轮凭 logPipDiag("enter") 的日志再查，
+    // 不再动 surface。
 
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode,
@@ -2548,17 +2513,15 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             setFitsSystemWindowsAll(false);
             applyVideoAspect();
             logPipDiag("enter");
-            // fix12：进小窗时窗口尺寸是系统随后才改的，applyVideoAspect 里
+            // 进小窗时窗口尺寸是系统随后才改的，applyVideoAspect 里
             // videoBox.post() 的回调可能跑在重布局之前、拿到旧尺寸；500ms 后
-            // 按最终尺寸再算一次 View 布局，并约一次 surface 重挂（见
-            // reattachSurfaceForPip；窗口动画还没完、surface 还在变尺寸时，
-            // surfaceChanged 也会再约一次，300ms 防抖，只挂最后一次）。
+            // 按最终尺寸再算一次 View 布局。fix13：这里原来还约一次
+            // detach/attach 重挂，实测会把画面弄死，已删掉，只留重算布局。
             if (videoBox != null) {
                 videoBox.postDelayed(new Runnable() {
                     @Override
                     public void run() {
                         layoutSurfaceToVideoAspect();
-                        schedulePipReattach();
                     }
                 }, 500);
             }
@@ -2665,9 +2628,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 可能跑在重布局之前、拿到旧尺寸，这里是第二道保险；尺寸没变时
         // layoutSurfaceToVideoAspect() 内部直接返回，不会死循环。
         layoutSurfaceToVideoAspect();
-        // fix12：小窗里 surface 尺寸真变了，VO 还按旧尺寸画就是画面只剩
-        // 一半的根因——约一次重挂（防抖，见 schedulePipReattach）。
-        if (isPipNow()) schedulePipReattach();
+        // fix13：这里原来在小窗时约一次 detach/attach 重挂，实测会把画面
+        // 弄死，已删掉；只留重算 View 布局（fix10 的第二道保险）。
     }
 
     @Override
@@ -2758,7 +2720,6 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 第 8 期：进度轮询和自动隐藏的 Handler 必须在这里撤掉，不许泄漏。
         handler.removeCallbacks(progressUpdater);
         handler.removeCallbacks(hideControlsRunnable);
-        handler.removeCallbacks(pipReattachRunnable);
         cancelBgNotification();
         destroySniffer();
         destroyMpv();
