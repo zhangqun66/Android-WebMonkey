@@ -25,7 +25,9 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -71,6 +73,11 @@ import dev.jdtech.mpv.MPVLib;
  * -13 失败时把最后 40 行打进 spider-debug；第一次 -13 后嗅探重试一次（抓
  * 浏览器请求头合并进 header）；选择框改成三个显式按钮、全程打日志；
  * 控制条加「小窗」按钮（PiP）。
+ *
+ * 第 9 期：TVBox 式上下结构——上面视频窗口（默认 16:9，开播后按视频实际比例
+ * 改高度），下面详情区（选集网格 / 线路 / 简介 / 地区年份导演演员）；控制条
+ * 全部改成图标按钮，不用中文词；全屏智能判断（宽视频旋转横屏、竖视频不旋转
+ * 直接放大）；小窗只留画面，不留按钮。
  */
 public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.Callback {
 
@@ -78,9 +85,28 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private SurfaceHolder holder;
     private MPVLib mpv;
     private MPVLib.EventObserver observer;
-    // 第 8 期：TVBox 式控制界面（顶部条 + 底部区，两行按钮）。
+    private SpiderTheme theme;
+    // 第 8 期：TVBox 式控制界面（顶部条 + 底部区，两行图标按钮）。
     private LinearLayout topBar;
     private LinearLayout bottomBar;
+    // 第 9 期：上下结构——上面视频窗口、下面详情区。
+    private FrameLayout videoBox;
+    private ScrollView detailScroll;
+    private LinearLayout detailInner;
+    private LinearLayout epsSection;
+    private LinearLayout srcSection;
+    private LinearLayout descSection;
+    private LinearLayout infoSection;
+    private TextView epsTitle;
+    private LinearLayout epsBox;
+    private LinearLayout srcRow;
+    private TextView tvDesc;
+    // 全屏模式：0 正常，1 横屏全屏（宽视频），2 竖屏放大（竖视频，不旋转）。
+    private int fullscreenMode = 0;
+    private boolean inPip = false;
+    // FILE_LOADED 拿到的视频实际宽高（全屏判断和视频窗口比例用）。
+    private int videoW = 0;
+    private int videoH = 0;
     private TextView tvTitle;
     private TextView tvCur;
     private TextView tvTotal;
@@ -93,6 +119,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private Button btnNext;
     private Button btnPip;
     private Button btnSwitch;
+    private Button btnInfo;
     private boolean controlsVisible = true;
     private boolean seekDragging = false;
     private double lastDuration = -1;
@@ -126,6 +153,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private String epName = "";
     private ArrayList<SpiderHelper.Episode> eps;
     private int epIndex = 0;
+    // 第 9 期：详情页传进来的线路和简介信息（下面详情区用）。
+    private ArrayList<SpiderHelper.Source> sources;
+    private int srcIdx = 0;
+    private String vodContent = "";
+    private String vodArea = "";
+    private String vodActor = "";
+    private String vodYear = "";
+    private String vodDirector = "";
 
     // 老播放页跳过来时只带这一个已解析地址，直接播，不再解析。
     private String playUrl = "";
@@ -145,9 +180,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private volatile boolean retrySniffed = false;
     // 选择框（失败框 / 换播放器框）同一时间只弹一个。
     private boolean dialogShown = false;
+    // 第 9 期 fix1：视频信息框同一时间只弹一个（防连点）。
+    private boolean infoDialogShown = false;
 
-    // 根布局（嗅探 WebView 要挂在这里面）。
-    private FrameLayout root;
+    // 根布局（第 9 期：竖直 LinearLayout，上面视频窗口、下面详情 ScrollView）。
+    // 嗅探 WebView 挂在视频窗口 videoBox 里（SpiderSniffer 要求 FrameLayout）。
+    private LinearLayout root;
     // parse==1 时启动的内置 WebView 嗅探器。
     private SpiderSniffer sniffer;
 
@@ -175,6 +213,20 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 }
             } catch (Throwable ignored) {
             }
+            // 第 9 期：详情页传进来的线路和简介信息；缺哪个下面对应区就隐藏，不崩。
+            vodContent = safeStr(in.getStringExtra("vodContent"));
+            vodArea = safeStr(in.getStringExtra("vodArea"));
+            vodActor = safeStr(in.getStringExtra("vodActor"));
+            vodYear = safeStr(in.getStringExtra("vodYear"));
+            vodDirector = safeStr(in.getStringExtra("vodDirector"));
+            srcIdx = in.getIntExtra("srcIdx", 0);
+            try {
+                Object so = in.getSerializableExtra("sources");
+                if (so instanceof ArrayList) {
+                    sources = (ArrayList<SpiderHelper.Source>) so;
+                }
+            } catch (Throwable ignored) {
+            }
         }
         String logUrl = epUrl.length() > 0 ? epUrl : playUrl;
         if (logUrl.length() > 120) logUrl = logUrl.substring(0, 120);
@@ -194,13 +246,20 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             getWindow().setNavigationBarColor(0xFF000000);
         }
 
-        root = new FrameLayout(this);
+        theme = SpiderTheme.load(this);
+        // 第 9 期：上下结构——上面视频窗口、下面详情（选集/线路/简介/信息）。
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(0xFF000000);
+        root.setBackgroundColor(theme.bg);
+        videoBox = new FrameLayout(this);
+        videoBox.setBackgroundColor(0xFF000000);
         surfaceView = new SurfaceView(this);
-        root.addView(surfaceView, new FrameLayout.LayoutParams(
+        videoBox.addView(surfaceView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(videoBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, defaultVideoHeight()));
         setContentView(root);
 
         // 第 8 期：点画面切换控制条显/隐（TVBox 做法）；播放/暂停改由按钮控制。
@@ -219,8 +278,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.TOP);
         Button btnBack = new Button(this);
-        btnBack.setText("← 返回");
-        btnBack.setTextSize(14);
+        btnBack.setText("←");
+        btnBack.setTextSize(18);
         btnBack.setTextColor(0xFFFFFFFF);
         btnBack.setBackgroundColor(0x00000000);
         btnBack.setMinHeight(0);
@@ -246,7 +305,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         tvTitle.setLayoutParams(titleLp);
         topBar.addView(btnBack);
         topBar.addView(tvTitle);
-        root.addView(topBar, topLp);
+        videoBox.addView(topBar, topLp);
         updateTitle();
 
         // 底部悬浮区：进度行 + 两行按钮，半透明黑底，盖在画面底部。
@@ -313,10 +372,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         progressRow.addView(seekBar);
         progressRow.addView(tvTotal);
         bottomBar.addView(progressRow);
-        // 按钮行 1：播放/暂停、倍速、选集、下一集。
+        // 按钮行 1：播放/暂停、倍速、选集、下一集（第 9 期：全部图标，不用中文词）。
         LinearLayout btnRow1 = new LinearLayout(this);
         btnRow1.setOrientation(LinearLayout.HORIZONTAL);
-        btnPlay = makeCtlButton("❚❚ 暂停");
+        btnPlay = makeCtlButton("❚❚");
         btnPlay.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -332,15 +391,15 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 scheduleAutoHide();
             }
         });
-        btnEps = makeCtlButton("选集");
+        btnEps = makeCtlButton("▦");
         btnEps.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showEpisodes();
+                scrollToEpisodes();
                 scheduleAutoHide();
             }
         });
-        btnNext = makeCtlButton("下一集");
+        btnNext = makeCtlButton("⏭");
         btnNext.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -353,10 +412,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         btnRow1.addView(btnEps, ctlBtnLp());
         btnRow1.addView(btnNext, ctlBtnLp());
         bottomBar.addView(btnRow1);
-        // 按钮行 2：全屏、小窗、后台、换播放器。
+        // 按钮行 2：全屏、小窗、后台、换播放器（第 9 期：全部图标，不用中文词）。
         LinearLayout btnRow2 = new LinearLayout(this);
         btnRow2.setOrientation(LinearLayout.HORIZONTAL);
-        btnFull = makeCtlButton("全屏");
+        btnFull = makeCtlButton("⛶");
         btnFull.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -364,7 +423,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 scheduleAutoHide();
             }
         });
-        btnPip = makeCtlButton("小窗");
+        btnPip = makeCtlButton("❐");
         btnPip.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -372,7 +431,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 scheduleAutoHide();
             }
         });
-        btnBg = makeCtlButton("后台");
+        btnBg = makeCtlButton("☾");
         btnBg.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -380,7 +439,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 scheduleAutoHide();
             }
         });
-        btnSwitch = makeCtlButton("换播放器");
+        btnSwitch = makeCtlButton("⇄");
         btnSwitch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -388,13 +447,24 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 scheduleAutoHide();
             }
         });
+        // 第 9 期 fix1：视频信息按钮（ⓘ），点一下弹视频信息框，不暂停播放。
+        btnInfo = makeCtlButton("ⓘ");
+        btnInfo.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showVideoInfoDialog();
+                scheduleAutoHide();
+            }
+        });
         btnRow2.addView(btnFull, ctlBtnLp());
         btnRow2.addView(btnPip, ctlBtnLp());
         btnRow2.addView(btnBg, ctlBtnLp());
         btnRow2.addView(btnSwitch, ctlBtnLp());
+        btnRow2.addView(btnInfo, ctlBtnLp());
         bottomBar.addView(btnRow2);
-        root.addView(bottomBar, bottomLp);
-        applyFullscreenFlags();
+        videoBox.addView(bottomBar, bottomLp);
+        buildDetailSections();
+        applyFullscreenLayout();
         showControls();
         handler.post(progressUpdater);
 
@@ -436,6 +506,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 if (btnPip != null) btnPip.setEnabled(enabled);
                 if (btnBg != null) btnBg.setEnabled(enabled);
                 if (btnSwitch != null) btnSwitch.setEnabled(enabled);
+                if (btnInfo != null) btnInfo.setEnabled(enabled);
             }
         });
     }
@@ -568,7 +639,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         destroySniffer();
         resolving = true;
         setButtonsEnabled(false);
-        sniffer = new SpiderSniffer(this, root, new SpiderSniffer.Listener() {
+        sniffer = new SpiderSniffer(this, videoBox, new SpiderSniffer.Listener() {
             @Override
             public void onFound(final String foundUrl,
                     final Map<String, String> requestHeaders) {
@@ -663,6 +734,15 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         SpiderLog.log("native mpvplayer video w=" + w + " h=" + h
                                 + " codec=" + vcodec + " fmt=" + vfmt
                                 + " hwdec=" + hwdec + " acodec=" + acodec);
+                        // 第 9 期：记下视频实际宽高，视频窗口按比例改高度；
+                        // 全屏按钮靠它判断宽视频还是竖视频。
+                        try {
+                            videoW = Integer.parseInt(w);
+                            videoH = Integer.parseInt(h);
+                        } catch (Throwable ignored) {
+                            videoW = 0;
+                            videoH = 0;
+                        }
                         if (w == null || w.length() == 0 || "?".equals(w) || "0".equals(w)) {
                             SpiderLog.log("native mpvplayer video no video track w=" + w);
                             runOnUiThread(new Runnable() {
@@ -681,6 +761,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             @Override
                             public void run() {
                                 updatePlayBtn();
+                                applyVideoAspect();
                                 showControls();
                             }
                         });
@@ -885,19 +966,303 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
     }
 
-    /** 选集：第 8 期，照搬老播放页的调法，底抽屉列出全部剧集，点哪集跳哪集。 */
-    private void showEpisodes() {
+    // ---------------------------------------------------------------------------------------------
+    // 第 9 期：下面详情区（选集网格 / 线路 / 简介 / 地区年份导演演员）
+    // ---------------------------------------------------------------------------------------------
+
+    /** 建下面详情区：ScrollView 里依次是选集网格、线路、简介、信息行；没数据就整区隐藏。 */
+    private void buildDetailSections() {
+        detailScroll = new ScrollView(this);
+        detailScroll.setBackgroundColor(theme.bg);
+        detailInner = new LinearLayout(this);
+        detailInner.setOrientation(LinearLayout.VERTICAL);
+        detailInner.setPadding(dp(12), dp(4), dp(12), dp(12));
+        detailScroll.addView(detailInner, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(detailScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
+
+        // 选集区：标题 + 流式按钮网格
+        epsSection = new LinearLayout(this);
+        epsSection.setOrientation(LinearLayout.VERTICAL);
+        epsTitle = makeSectionTitle("选集");
+        epsSection.addView(epsTitle);
+        epsBox = new LinearLayout(this);
+        epsBox.setOrientation(LinearLayout.VERTICAL);
+        epsSection.addView(epsBox);
+        detailInner.addView(epsSection);
+
+        // 线路区：标题 + 横向线路 chips
+        srcSection = new LinearLayout(this);
+        srcSection.setOrientation(LinearLayout.VERTICAL);
+        srcSection.addView(makeSectionTitle("线路"));
+        HorizontalScrollView srcScroll = new HorizontalScrollView(this);
+        srcScroll.setHorizontalScrollBarEnabled(false);
+        srcRow = new LinearLayout(this);
+        srcRow.setOrientation(LinearLayout.HORIZONTAL);
+        srcRow.setPadding(0, dp(2), 0, dp(2));
+        srcScroll.addView(srcRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        srcSection.addView(srcScroll);
+        detailInner.addView(srcSection);
+        detailInner.addView(makeDivider());
+
+        // 简介区
+        descSection = new LinearLayout(this);
+        descSection.setOrientation(LinearLayout.VERTICAL);
+        descSection.addView(makeSectionTitle("简介"));
+        tvDesc = new TextView(this);
+        tvDesc.setTextSize(13);
+        tvDesc.setTextColor(theme.textSub);
+        tvDesc.setLineSpacing(0, 1.3f);
+        descSection.addView(tvDesc);
+        detailInner.addView(descSection);
+        detailInner.addView(makeDivider());
+
+        // 信息行：地区 / 年份 / 导演 / 演员（有值才显示）
+        infoSection = new LinearLayout(this);
+        infoSection.setOrientation(LinearLayout.VERTICAL);
+        infoSection.setPadding(0, dp(8), 0, 0);
+        detailInner.addView(infoSection);
+
+        renderEpsGrid();
+        renderSrcRow();
+        renderDescInfo();
+    }
+
+    /** 分区标题：15sp 加粗，主题文字色。 */
+    private TextView makeSectionTitle(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(15);
+        tv.setTextColor(theme.text);
+        try {
+            tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        } catch (Throwable ignored) {
+        }
+        tv.setPadding(0, dp(10), 0, dp(6));
+        return tv;
+    }
+
+    /** 分区间细分隔线（主题边框色）。 */
+    private View makeDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(theme.border);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        lp.topMargin = dp(10);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** 选集网格：当前集高亮，点哪集跳哪集；没有剧集信息就整区隐藏。 */
+    private void renderEpsGrid() {
+        if (epsBox == null || epsSection == null) return;
+        epsBox.removeAllViews();
+        if (eps == null || eps.isEmpty()) {
+            epsSection.setVisibility(View.GONE);
+            return;
+        }
+        epsSection.setVisibility(View.VISIBLE);
+        if (epsTitle != null) epsTitle.setText("选集 (" + eps.size() + ")");
+        ArrayList<Button> buttons = new ArrayList<Button>();
+        for (int i = 0; i < eps.size(); i++) {
+            final int idx = i;
+            SpiderHelper.Episode ep = eps.get(i);
+            Button b = new Button(this);
+            b.setText(ep == null || ep.name == null ? "" : ep.name);
+            b.setTextSize(13);
+            b.setAllCaps(false);
+            b.setMinWidth(dp(56));
+            b.setPadding(dp(10), dp(6), dp(10), dp(6));
+            b.setMaxLines(1);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            boolean cur = idx == epIndex;
+            b.setBackground(cur ? SpiderTheme.chipOn(this, theme)
+                    : SpiderTheme.chipOff(this, theme));
+            b.setTextColor(cur ? theme.accentText : theme.text);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    playEpisode(idx);
+                }
+            });
+            buttons.add(b);
+        }
+        addFlowButtons(epsBox, buttons);
+    }
+
+    /** 选集按钮：第 9 期不再弹抽屉，滚到下面选集区并刷新当前集高亮。 */
+    private void scrollToEpisodes() {
         if (eps == null || eps.isEmpty()) {
             Toast.makeText(this, "没有分集信息", Toast.LENGTH_SHORT).show();
             return;
         }
-        SpiderSheet.showEpisodesSheet(this, SpiderTheme.load(this), eps, epIndex,
-                new SpiderSheet.EpisodeListener() {
-                    @Override
-                    public void onEpisodeSelected(int index) {
-                        playEpisode(index);
+        renderEpsGrid();
+        if (detailScroll != null && epsSection != null) {
+            detailScroll.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        detailScroll.smoothScrollTo(0, epsSection.getTop());
+                    } catch (Throwable ignored) {
                     }
-                });
+                }
+            });
+        }
+        scheduleAutoHide();
+    }
+
+    /** 线路行：只有多条线路才显示；当前线路高亮，点一下切线路。 */
+    private void renderSrcRow() {
+        if (srcSection == null || srcRow == null) return;
+        srcRow.removeAllViews();
+        if (sources == null || sources.size() <= 1) {
+            srcSection.setVisibility(View.GONE);
+            return;
+        }
+        srcSection.setVisibility(View.VISIBLE);
+        for (int i = 0; i < sources.size(); i++) {
+            final int idx = i;
+            SpiderHelper.Source s = sources.get(i);
+            final TextView chip = new TextView(this);
+            chip.setText(s == null || s.from == null ? "" : s.from);
+            chip.setTextSize(13);
+            chip.setPadding(dp(13), dp(6), dp(13), dp(6));
+            chip.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            chip.setLayoutParams(lp);
+            boolean cur = idx == srcIdx;
+            chip.setBackground(cur ? SpiderTheme.chipOn(this, theme)
+                    : SpiderTheme.chipOff(this, theme));
+            chip.setTextColor(cur ? theme.accentText : theme.textSub);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    switchLine(idx);
+                }
+            });
+            srcRow.addView(chip);
+        }
+    }
+
+    /** 切线路：换该源的剧集列表，从第 1 集重新解析播放。 */
+    private void switchLine(int idx) {
+        if (sources == null || idx < 0 || idx >= sources.size()) return;
+        if (idx == srcIdx) return;
+        SpiderHelper.Source src = sources.get(idx);
+        if (src == null || src.eps == null || src.eps.isEmpty()) {
+            Toast.makeText(this, "这条线路没有剧集", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        srcIdx = idx;
+        flag = src.from == null ? "" : src.from;
+        eps = new ArrayList<SpiderHelper.Episode>(src.eps);
+        epIndex = 0;
+        epName = eps.get(0).name == null ? "" : eps.get(0).name;
+        updateTitle();
+        renderSrcRow();
+        renderEpsGrid();
+        SpiderLog.log("native mpvplayer switch line=" + flag + " eps=" + eps.size());
+        resolveEpisode(eps.get(0).url, 0);
+    }
+
+    /** 简介 + 信息行：没数据就整区隐藏。 */
+    private void renderDescInfo() {
+        if (descSection != null) {
+            if (vodContent != null && vodContent.length() > 0) {
+                descSection.setVisibility(View.VISIBLE);
+                if (tvDesc != null) tvDesc.setText(vodContent);
+            } else {
+                descSection.setVisibility(View.GONE);
+            }
+        }
+        if (infoSection != null) {
+            infoSection.removeAllViews();
+            addInfoRow(infoSection, "地区", vodArea);
+            addInfoRow(infoSection, "年份", vodYear);
+            addInfoRow(infoSection, "导演", vodDirector);
+            addInfoRow(infoSection, "演员", vodActor);
+            infoSection.setVisibility(infoSection.getChildCount() > 0
+                    ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void addInfoRow(LinearLayout parent, String label, String val) {
+        if (val == null || val.length() == 0) return;
+        TextView tv = new TextView(this);
+        tv.setText(label + "：" + val);
+        tv.setTextSize(13);
+        tv.setTextColor(theme.textSub);
+        tv.setPadding(0, dp(2), 0, dp(2));
+        parent.addView(tv);
+    }
+
+    /** 按钮流式排布（照搬详情页 addFlowButtons 的做法：按行排，超宽换行）。 */
+    private void addFlowButtons(LinearLayout parent, ArrayList<Button> buttons) {
+        int maxW = getResources().getDisplayMetrics().widthPixels - dp(28);
+        LinearLayout row = newFlowRow();
+        int rowW = 0;
+        for (Button b : buttons) {
+            b.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int w = b.getMeasuredWidth();
+            if (w > maxW) w = maxW;
+            if (rowW > 0 && rowW + dp(8) + w > maxW) {
+                parent.addView(row);
+                row = newFlowRow();
+                rowW = 0;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    w >= maxW ? ViewGroup.LayoutParams.MATCH_PARENT
+                            : ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (rowW > 0) lp.leftMargin = dp(8);
+            lp.bottomMargin = dp(8);
+            row.addView(b, lp);
+            rowW += (rowW > 0 ? dp(8) : 0) + w;
+        }
+        if (row.getChildCount() > 0) parent.addView(row);
+    }
+
+    private LinearLayout newFlowRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    /** 默认视频窗口高：屏宽 16:9。 */
+    private int defaultVideoHeight() {
+        int w = getResources().getDisplayMetrics().widthPixels;
+        return w * 9 / 16;
+    }
+
+    /** 按视频实际比例改视频窗口高（夹在 200dp 到屏高 60% 之间）；全屏/小窗时铺满。 */
+    private void applyVideoAspect() {
+        if (videoBox == null) return;
+        ViewGroup.LayoutParams lp = videoBox.getLayoutParams();
+        if (lp == null) return;
+        if (fullscreenMode != 0 || inPip) {
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            videoBox.setLayoutParams(lp);
+            return;
+        }
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = defaultVideoHeight();
+        if (videoW > 0 && videoH > 0) {
+            h = (int) (w * (videoH / (double) videoW));
+            int minH = dp(200);
+            int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.6);
+            if (h < minH) h = minH;
+            if (h > maxH) h = maxH;
+        }
+        lp.height = h;
+        videoBox.setLayoutParams(lp);
     }
 
     /** 下一集：同源下一集，没有就提示；切集走 playEpisode。 */
@@ -934,7 +1299,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             return;
         }
         epName = ep.name == null ? "" : ep.name;
+        epIndex = index;
         updateTitle();
+        renderEpsGrid();
         SpiderLog.log("native mpvplayer jump idx=" + index + " ep=" + epName);
         resolveEpisode(ep.url, index);
     }
@@ -946,6 +1313,70 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     /** 失败时弹一次：内置播放 / 网页播放 / 外部播放器 / 知道了。选完关本页。 */
     private void showFailDialog(final String reason) {
         showPlayerChoiceDialog("MPV 播不了", reason + "\n换个播放器试试？", true);
+    }
+
+    /**
+     * 第 9 期 fix1：视频信息框（TVBox 式）。现场从 MPV 属性读：分辨率、
+     * 编码、格式、帧率、硬解、音频编码、声道、采样率、码率、时长、链接。
+     * 每个读数都走 prop()/propDouble()（自带 try/catch，读不到是 "?" 或 -1），
+     * 弹框不暂停播放；信息按钮属于控制条，小窗时跟着控制条一起藏。
+     */
+    private void showVideoInfoDialog() {
+        if (infoDialogShown || destroyed || isFinishing()) return;
+        infoDialogShown = true;
+        String w = prop("video-params/w");
+        String h = prop("video-params/h");
+        String res = ("?".equals(w) || "?".equals(h)) ? "?" : w + " × " + h;
+        double fps = propDouble("container-fps");
+        if (fps < 0) fps = propDouble("estimated-vf-fps");
+        String fpsStr = fps < 0 ? "?"
+                : String.valueOf(Math.round(fps * 100.0) / 100.0);
+        double dur = propDouble("duration");
+        String durStr = dur < 0 ? "?" : (dur == 0 ? "直播" : fmtTime(dur));
+        String url = currentPlayUrl == null ? "" : currentPlayUrl;
+        if (url.length() > 300) url = url.substring(0, 300) + "…";
+        StringBuilder sb = new StringBuilder();
+        sb.append("分辨率：").append(res).append("\n");
+        sb.append("视频编码：").append(prop("video-codec")).append("\n");
+        sb.append("视频格式：").append(prop("video-format")).append("\n");
+        sb.append("帧率：").append(fpsStr).append("\n");
+        sb.append("硬解：").append(prop("hwdec-current")).append("\n");
+        sb.append("音频编码：").append(prop("audio-codec")).append("\n");
+        sb.append("声道：").append(prop("audio-params/channel-count")).append("\n");
+        sb.append("采样率：").append(prop("audio-params/samplerate")).append("\n");
+        sb.append("视频码率：").append(fmtBitrate(propDouble("video-bitrate"))).append("\n");
+        sb.append("音频码率：").append(fmtBitrate(propDouble("audio-bitrate"))).append("\n");
+        sb.append("时长：").append(durStr).append("\n");
+        sb.append("链接：").append(url.length() == 0 ? "?" : url);
+        SpiderLog.log("native mpvplayer info dialog");
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("视频信息");
+        b.setMessage(sb.toString());
+        b.setPositiveButton("知道了", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                // 只关框，不动播放。
+            }
+        });
+        b.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                infoDialogShown = false;
+            }
+        });
+        try {
+            b.show();
+        } catch (Throwable e) {
+            infoDialogShown = false;
+            SpiderLog.log("native mpvplayer fail info dialog show " + e);
+        }
+    }
+
+    /** 码率（bps）→ "1234 kbps"，读不到显示 "?"。 */
+    private static String fmtBitrate(double bps) {
+        if (bps < 0 || Double.isNaN(bps)) return "?";
+        long kbps = Math.round(bps / 1000.0);
+        return kbps + " kbps";
     }
 
     /** 「换播放器」按钮：直接弹选择框，不带错误内容；选完不关本页（返回还能继续看 MPV）。 */
@@ -1074,11 +1505,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 第 8 期：TVBox 式控制界面（顶部条 + 底部进度/按钮、点画面显隐、倍速、全屏、后台）
     // ---------------------------------------------------------------------------------------------
 
-    /** 控制条按钮统一样式：等宽一行 4 个，高 40dp，字 13sp。 */
+    /** 控制条图标按钮统一样式：第 9 期全部图标，等宽一行 4 个，高 40dp，符号字 18sp。 */
     private Button makeCtlButton(String text) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(13);
+        b.setTextSize(18);
         b.setTextColor(0xFFFFFFFF);
         b.setBackgroundColor(0xFF333333);
         b.setMinHeight(0);
@@ -1101,10 +1532,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         tvTitle.setText(t == null ? "" : t);
     }
 
-    /** 播放/暂停按钮文字跟着 paused 状态变。 */
+    /** 播放/暂停按钮图标跟着 paused 状态变（第 9 期：只显示符号，不带文字）。 */
     private void updatePlayBtn() {
         if (btnPlay == null) return;
-        btnPlay.setText(paused ? "▶ 播放" : "❚❚ 暂停");
+        btnPlay.setText(paused ? "▶" : "❚❚");
     }
 
     /** 显示全部控制条，并重新计时 4 秒自动隐藏。 */
@@ -1208,38 +1639,87 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         SpiderLog.log("native mpvplayer speed=" + SPEED_LABELS[speedIdx]);
     }
 
-    /** 全屏切换：横竖屏来回切（照搬老播放页；manifest 已配 configChanges，旋转不重建）。 */
+    /** 全屏按钮：第 9 期智能判断——宽视频旋转横屏放大，竖视频不旋转直接放大铺满。 */
     private void toggleFullscreen() {
-        int orient = getResources().getConfiguration().orientation;
-        if (orient == Configuration.ORIENTATION_LANDSCAPE) {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        } else {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        if (fullscreenMode != 0) {
+            exitFullscreen();
+            return;
         }
-        SpiderLog.log("native mpvplayer fullscreen orient=" + orient);
+        if (videoW > 0 && videoH > 0 && videoH >= videoW) {
+            // 竖视频：不旋转，竖屏直接放大
+            fullscreenMode = 2;
+            SpiderLog.log("native mpvplayer fullscreen mode=portrait-fill w=" + videoW
+                    + " h=" + videoH);
+        } else {
+            // 宽视频（或还没拿到尺寸，默认按宽视频处理）：旋转横屏
+            fullscreenMode = 1;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            SpiderLog.log("native mpvplayer fullscreen mode=landscape w=" + videoW
+                    + " h=" + videoH);
+        }
+        applyFullscreenLayout();
     }
 
-    /** 横竖屏切换：横屏隐藏状态栏、全屏按钮变“退出全屏”；竖屏恢复。 */
-    private void applyFullscreenFlags() {
-        int orient = getResources().getConfiguration().orientation;
-        if (orient == Configuration.ORIENTATION_LANDSCAPE) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            if (btnFull != null) btnFull.setText("退出全屏");
-        } else {
+    /** 退出全屏：回竖屏、显示详情区和状态栏。 */
+    private void exitFullscreen() {
+        fullscreenMode = 0;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        applyFullscreenLayout();
+        SpiderLog.log("native mpvplayer fullscreen off");
+    }
+
+    /** 按 fullscreenMode 同步状态栏、详情区、视频窗口尺寸（全屏按钮一直是 ⛶ 图标）。 */
+    private void applyFullscreenLayout() {
+        if (fullscreenMode == 0) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 getWindow().setStatusBarColor(0xFF000000);
             }
-            if (btnFull != null) btnFull.setText("全屏");
+            if (detailScroll != null) detailScroll.setVisibility(View.VISIBLE);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            if (detailScroll != null) detailScroll.setVisibility(View.GONE);
         }
+        applyVideoAspect();
+        if (btnFull != null) btnFull.setText("⛶");
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // 画面是 MATCH_PARENT 的 SurfaceView，旋转后自动铺满；只同步全屏状态。
-        applyFullscreenFlags();
+        // 竖屏放大模式下用户物理转横屏：改走横屏全屏；横屏全屏时转回竖屏是退出全屏
+        // 的 setRequestedOrientation(PORTRAIT) 触发的，mode 已是 0，直接同步布局。
+        if (fullscreenMode == 2
+                && newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            fullscreenMode = 1;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            SpiderLog.log("native mpvplayer fullscreen mode=landscape (rotated) w="
+                    + videoW + " h=" + videoH);
+        }
+        applyFullscreenLayout();
         SpiderLog.log("native mpvplayer configChanged orient=" + newConfig.orientation);
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode,
+            Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        inPip = isInPictureInPictureMode;
+        if (isInPictureInPictureMode) {
+            // 小窗只留画面：控制条和下面详情区全藏，视频铺满
+            if (topBar != null) topBar.setVisibility(View.GONE);
+            if (bottomBar != null) bottomBar.setVisibility(View.GONE);
+            if (detailScroll != null) detailScroll.setVisibility(View.GONE);
+            applyVideoAspect();
+        } else {
+            // 出小窗：详情区和控制条按正常状态恢复
+            if (detailScroll != null && fullscreenMode == 0) {
+                detailScroll.setVisibility(View.VISIBLE);
+            }
+            applyVideoAspect();
+            showControls();
+        }
+        SpiderLog.log("native mpvplayer pip=" + isInPictureInPictureMode);
     }
 
     /**
@@ -1380,6 +1860,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     @Override
     public void onBackPressed() {
+        // 第 9 期：全屏时返回键先退全屏（TVBox 做法），再按一次才退出。
+        if (fullscreenMode != 0) {
+            exitFullscreen();
+            return;
+        }
         destroyMpv();
         super.onBackPressed();
     }

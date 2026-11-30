@@ -410,6 +410,15 @@ public class SpiderDetailActivity extends Activity {
         in.putExtra("epName", ep.name);
         in.putExtra("eps", new ArrayList<SpiderHelper.Episode>(src.eps));
         in.putExtra("epIndex", epIndex);
+        // 第 9 期：下面详情区要用的数据（线路列表、简介、地区、演员、年份、导演）。
+        in.putExtra("sources", new ArrayList<SpiderHelper.Source>(sources));
+        in.putExtra("srcIdx", srcIdx);
+        in.putExtra("vodContent", vod == null || vod.vod_content == null ? "" : vod.vod_content);
+        in.putExtra("vodArea", vod == null || vod.vod_area == null ? "" : vod.vod_area);
+        in.putExtra("vodActor", vod == null || vod.vod_actor == null ? "" : vod.vod_actor);
+        in.putExtra("vodYear", vod == null || vod.vod_year == null ? "" : vod.vod_year);
+        in.putExtra("vodDirector", vod == null || vod.vod_director == null ? "" : vod.vod_director);
+        in.putExtra("vodPlayFrom", vod == null || vod.vod_play_from == null ? "" : vod.vod_play_from);
         startActivity(in);
     }
 
