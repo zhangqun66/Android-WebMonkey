@@ -125,6 +125,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 全屏模式：0 正常，1 横屏全屏（宽视频），2 竖屏放大（竖视频，不旋转）。
     private int fullscreenMode = 0;
     private boolean inPip = false;
+    // 第 11 期 fix14：小窗 surfaceChanged 诊断防抖——只在尺寸真的变了时
+    // 才打 logPipDiag("surfaceChanged")，窗口动画里连调多次不刷屏。
+    private int lastPipSurfaceW = -1;
+    private int lastPipSurfaceH = -1;
     // 第 11 期 fix12：播放比例档位（0 自动 / 1 4:3 / 2 16:9 / 3 全框），
     // 记在 SharedPreferences "spider_ui" 的 "mpv_aspect_mode" 里，
     // 重进播放页、旋转、切集都保持，不回自动。
@@ -2522,6 +2526,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     @Override
                     public void run() {
                         layoutSurfaceToVideoAspect();
+                        // fix14：只加诊断，不改行为——窗口尺寸稳定后的数，
+                        // 凭这行 win/box/surfView/surfFrame 下轮定是哪一层
+                        // 没跟上窗口。
+                        logPipDiag("settled");
                     }
                 }, 500);
             }
@@ -2630,6 +2638,13 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         layoutSurfaceToVideoAspect();
         // fix13：这里原来在小窗时约一次 detach/attach 重挂，实测会把画面
         // 弄死，已删掉；只留重算 View 布局（fix10 的第二道保险）。
+        // fix14：只加诊断，不改行为——小窗里 surface 尺寸一变就记一次，
+        // 只在尺寸真的变了时打，窗口动画里连调多次不刷屏。
+        if (isPipNow() && (width != lastPipSurfaceW || height != lastPipSurfaceH)) {
+            lastPipSurfaceW = width;
+            lastPipSurfaceH = height;
+            logPipDiag("surfaceChanged");
+        }
     }
 
     @Override
