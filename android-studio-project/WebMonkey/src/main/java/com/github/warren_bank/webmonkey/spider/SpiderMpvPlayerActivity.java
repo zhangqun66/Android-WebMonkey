@@ -129,6 +129,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 才打 logPipDiag("surfaceChanged")，窗口动画里连调多次不刷屏。
     private int lastPipSurfaceW = -1;
     private int lastPipSurfaceH = -1;
+    // 第 11 期 fix16：小窗 VO 没跟上尺寸时的 vid 重建节流——每种尺寸
+    // 只做一次，两次尝试至少隔 800ms；进小窗时重置，允许本次小窗
+    // 会话做一次。
+    private int lastVidReinitW = -1;
+    private int lastVidReinitH = -1;
+    private long lastVidReinitAtMs = 0;
     // 第 11 期 fix12：播放比例档位（0 自动 / 1 4:3 / 2 16:9 / 3 全框），
     // 记在 SharedPreferences "spider_ui" 的 "mpv_aspect_mode" 里，
     // 重进播放页、旋转、切集都保持，不回自动。
@@ -2519,6 +2525,103 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
     }
 
+    /**
+     * fix16（A）：fix15 设了 android-surface-size 也没用——实测日志里
+     * "surface-size set 774x324" 打了两次，画面还是只有一半/三分之二。
+     * mpv 0.42.0 源码：这个选项只在 android_reconfig()（video/out/
+     * opengl/context_android.c）里读，设属性理论上应触发
+     * VOCTRL_EXTERNAL_RESIZE 让 VO 重算 viewport，但手机上显然没生效
+     * （属性没生效 / reconfig 没跑，两环缺读回无法区分）。所以这里设完
+     * 立刻读回验证：android-surface-size 原值 + VO 当前显示尺寸
+     * dwidth/dheight（command.c:4796-7，video-out-params 的别名）。
+     * VO 没跟上新尺寸时，把视频轨 vid 切 no 再切回 auto，强制视频链
+     * 重建（只动视频，音频不停；每种尺寸只做一次，800ms 节流）。
+     * 全程不 detach、不 attach surface（fix12 证明那会把画面弄死）。
+     */
+    private void checkSurfaceSizeAndMaybeReinit(int w, int h) {
+        if (mpv == null || w <= 0 || h <= 0) return;
+        String setBack = "?";
+        String dw = "?";
+        String dh = "?";
+        try {
+            setBack = mpv.getPropertyString("android-surface-size");
+            if (setBack == null) setBack = "?";
+        } catch (Throwable ignored) {
+            setBack = "fail";
+        }
+        try {
+            dw = String.valueOf(mpv.getPropertyInt("dwidth"));
+        } catch (Throwable ignored) {
+            dw = "fail";
+        }
+        try {
+            dh = String.valueOf(mpv.getPropertyInt("dheight"));
+        } catch (Throwable ignored) {
+            dh = "fail";
+        }
+        SpiderLog.log("native mpvplayer pip surface-size check set=" + setBack
+                + " dw=" + dw + " dh=" + dh + " want=" + w + "x" + h);
+        int dwInt = -1;
+        int dhInt = -1;
+        try {
+            dwInt = Integer.parseInt(dw);
+        } catch (Throwable ignored) {
+        }
+        try {
+            dhInt = Integer.parseInt(dh);
+        } catch (Throwable ignored) {
+        }
+        // 读不到 VO 尺寸就不猜，不重建；VO 已跟上也不用重建。
+        if (dwInt < 0 || dhInt < 0) return;
+        if (dwInt == w && dhInt == h) return;
+        // 每种尺寸只做一次，两次尝试至少隔 800ms（窗口动画里连调不刷屏）。
+        if (w == lastVidReinitW && h == lastVidReinitH) return;
+        long now = System.currentTimeMillis();
+        if (now - lastVidReinitAtMs < 800) return;
+        // 纯音频没有视频轨时不碰 vid，只记一行。
+        if (!fileLoaded || videoW <= 0 || videoH <= 0) {
+            SpiderLog.log("native mpvplayer pip vid reinit skipped no video track");
+            return;
+        }
+        lastVidReinitW = w;
+        lastVidReinitH = h;
+        lastVidReinitAtMs = now;
+        try {
+            mpv.setPropertyString("vid", "no");
+            SpiderLog.log("native mpvplayer pip vid reinit off");
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail vid reinit off " + e);
+            return;
+        }
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (mpv == null || destroyed) return;
+                try {
+                    mpv.setPropertyString("vid", "auto");
+                    SpiderLog.log("native mpvplayer pip vid reinit on");
+                } catch (Throwable e) {
+                    SpiderLog.log("native mpvplayer fail vid reinit on " + e);
+                    return;
+                }
+                // 重建后立刻再读一次，看 VO 这次跟上没有。
+                String dw2 = "?";
+                String dh2 = "?";
+                try {
+                    dw2 = String.valueOf(mpv.getPropertyInt("dwidth"));
+                } catch (Throwable ignored) {
+                    dw2 = "fail";
+                }
+                try {
+                    dh2 = String.valueOf(mpv.getPropertyInt("dheight"));
+                } catch (Throwable ignored) {
+                    dh2 = "fail";
+                }
+                SpiderLog.log("native mpvplayer pip surface-size check2 dw=" + dw2 + " dh=" + dh2);
+            }
+        }, 300);
+    }
+
     // fix13：fix12 的 detach/attach 重挂已整段删掉——实测它把 MPV 的画面
     // 彻底弄死（进小窗后画面不动、只有声音，退出小窗回正常界面也不恢复），
     // 所以回滚到 fix11 的行为（小窗画面可能还是一半，但画面是动的、退出
@@ -2531,6 +2634,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         inPip = isInPictureInPictureMode;
         if (isInPictureInPictureMode) {
+            // fix16（A）：进小窗重置 vid 重建记录，允许本次小窗会话做一次重建。
+            lastVidReinitW = -1;
+            lastVidReinitH = -1;
+            lastVidReinitAtMs = 0;
             // 小窗只留画面：控制条和下面详情区全藏，视频铺满
             if (topBar != null) topBar.setVisibility(View.GONE);
             if (bottomBar != null) bottomBar.setVisibility(View.GONE);
@@ -2554,13 +2661,23 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         logPipDiag("settled");
                         // fix15：窗口稳定后把当前 surface 尺寸告诉 MPV，让
                         // VO 按新尺寸重算 viewport；只在还处在小窗里时做。
+                        // fix16：设完立刻读回验证，VO 没跟上就 vid 重建。
                         if (isPipNow() && surfaceView != null) {
-                            setMpvSurfaceSize(surfaceView.getWidth(), surfaceView.getHeight());
+                            int sw = surfaceView.getWidth();
+                            int sh = surfaceView.getHeight();
+                            setMpvSurfaceSize(sw, sh);
+                            checkSurfaceSizeAndMaybeReinit(sw, sh);
                         }
                     }
                 }, 500);
             }
         } else {
+            // fix16（B）：点小窗 X 关闭时系统可能直接 finish 掉 Activity，
+            // 这里立刻销毁 MPV，别等 onStop/onDestroy，免得声音继续播。
+            SpiderLog.log("native mpvplayer pip exit finishing=" + isFinishing());
+            if (isFinishing()) {
+                destroyMpv();
+            }
             // 出小窗：详情区和控制条按正常状态恢复
             if (detailScroll != null && fullscreenMode == 0) {
                 detailScroll.setVisibility(View.VISIBLE);
@@ -2673,7 +2790,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             logPipDiag("surfaceChanged");
             // fix15：surface 尺寸一变就把新尺寸告诉 MPV（官方做法，见
             // setMpvSurfaceSize），让 VO 按新尺寸重算 viewport。
+            // fix16：设完立刻读回验证，VO 没跟上就 vid 重建。
             setMpvSurfaceSize(width, height);
+            checkSurfaceSizeAndMaybeReinit(width, height);
         }
     }
 
@@ -2689,6 +2808,16 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     @Override
     protected void onPause() {
         super.onPause();
+        // fix16（B）：先记一次回调时的真实状态，下轮日志定“关小窗后声音
+        // 还在播”到底是哪条路漏了暂停（onPause 早退 / 没走到 onStop）。
+        boolean inPipPause = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                inPipPause = isInPictureInPictureMode();
+            } catch (Throwable ignored) {
+            }
+        }
+        SpiderLog.log("native mpvplayer onPause inPip=" + inPipPause + " bgMode=" + bgMode);
         // 第 7 期 fix8：进小窗也会触发 onPause，小窗里要继续播（照搬老播放页）。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
             SpiderLog.log("native mpvplayer onPause in PiP, keep playing");
@@ -2703,6 +2832,40 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             try {
                 mpv.setPropertyBoolean("pause", true);
                 pausedByLifecycle = true;
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * fix16（B）：点小窗 X 关闭时，onPause 跑在 isInPictureInPictureMode()
+     * 还是 true 的时候，它的“小窗里继续播”早退会跳过暂停；Activity 随后
+     * 被停掉/退后台却没 pause 也没销毁，声音就一直播到整个应用被关。
+     * onStop 是最后一道关：不在小窗、不是后台模式时，在这里补暂停；
+     * finishing 时直接销毁 MPV。后台模式（bgMode）和小窗里不暂停，
+     * 正常退出小窗（回前台）也不经过 onStop，不影响正常播放。
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        boolean inPipStop = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                inPipStop = isInPictureInPictureMode();
+            } catch (Throwable ignored) {
+            }
+        }
+        SpiderLog.log("native mpvplayer onStop inPip=" + inPipStop
+                + " bgMode=" + bgMode + " finishing=" + isFinishing());
+        if (isFinishing()) {
+            destroyMpv();
+            return;
+        }
+        if (!inPipStop && !bgMode && mpv != null && fileLoaded && !paused) {
+            try {
+                mpv.setPropertyBoolean("pause", true);
+                pausedByLifecycle = true;
+                SpiderLog.log("native mpvplayer onStop paused");
             } catch (Throwable ignored) {
             }
         }
@@ -2762,6 +2925,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     @Override
     protected void onDestroy() {
+        // fix16（B）：记一次销毁时的 finishing，下轮日志定回调顺序。
+        SpiderLog.log("native mpvplayer onDestroy finishing=" + isFinishing());
         // 第 8 期：进度轮询和自动隐藏的 Handler 必须在这里撤掉，不许泄漏。
         handler.removeCallbacks(progressUpdater);
         handler.removeCallbacks(hideControlsRunnable);
