@@ -1839,7 +1839,13 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 getWindow().setStatusBarColor(0xFF000000);
             }
+            // fix1：退全屏恢复 fitsSystemWindows，让状态栏那块内边距回来
+            //（小窗里不恢复，全屏时也不抢，小窗退出时再处理）。
+            if (!inPip) {
+                setFitsSystemWindowsAll(true);
+            }
             if (detailScroll != null) detailScroll.setVisibility(View.VISIBLE);
+            showControls();
         } else {
             // 第 10 期：真正沉浸式全屏——藏状态栏和导航栏，播放器占满整个界面。
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -1851,8 +1857,32 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
             if (detailScroll != null) detailScroll.setVisibility(View.GONE);
+            // fix1：关掉 fitsSystemWindows——onCreate 里设的 true 会让根布局
+            // 在顶部按状态栏高度留内边距，videoBox 再怎么 MATCH_PARENT 也顶不满；
+            // 再把顶栏/底栏立刻藏掉，不等 4 秒自动隐藏。
+            setFitsSystemWindowsAll(false);
+            hideControls();
         }
         applyVideoAspect();
+    }
+
+    /** fix1：根布局和视频窗口的 fitsSystemWindows 一起开关，并立即生效。
+     * fix5：光关 fitsSystemWindows 不够——onCreate 设 true 后，系统已经把状态栏高度
+     * 当成 padding 加在 root 上了；关掉开关不会把这段 padding 清掉，全屏/小窗时视频
+     * 上面就一直空一截（fix1 之后用户还报顶部留空，就是这个原因）。关的时候直接把
+     * root 和 videoBox 的 padding 清零（它俩代码建布局时本来就没设过 padding）；
+     * 开回来时 requestApplyInsets 会按 insets 重新加上状态栏那段 padding。 */
+    private void setFitsSystemWindowsAll(boolean fits) {
+        if (root != null) root.setFitsSystemWindows(fits);
+        if (videoBox != null) videoBox.setFitsSystemWindows(fits);
+        if (!fits) {
+            if (root != null) root.setPadding(0, 0, 0, 0);
+            if (videoBox != null) videoBox.setPadding(0, 0, 0, 0);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            if (root != null) root.requestApplyInsets();
+        }
+        if (root != null) root.requestLayout();
     }
 
     @Override
@@ -1881,11 +1911,17 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             if (topBar != null) topBar.setVisibility(View.GONE);
             if (bottomBar != null) bottomBar.setVisibility(View.GONE);
             if (detailScroll != null) detailScroll.setVisibility(View.GONE);
+            // fix1：小窗里同样关掉 fitsSystemWindows，不然顶部留一截空条。
+            setFitsSystemWindowsAll(false);
             applyVideoAspect();
         } else {
             // 出小窗：详情区和控制条按正常状态恢复
             if (detailScroll != null && fullscreenMode == 0) {
                 detailScroll.setVisibility(View.VISIBLE);
+            }
+            // fix1：不在全屏时才恢复 fitsSystemWindows；全屏时保持 false，别抢。
+            if (fullscreenMode == 0) {
+                setFitsSystemWindowsAll(true);
             }
             applyVideoAspect();
             showControls();
