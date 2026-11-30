@@ -64,7 +64,10 @@ public class SiteApi {
         Spider spider = spiders.get(site.getKey());
         if (spider != null) return spider;
         if (site.getType() == Site.TYPE_CMS) {
-            SpiderCms cms = new SpiderCms(site.getApi(), site.getExt());
+            // 第 11 期 fix4：SpiderCms 构造改成 (key, api, ext)，和原版
+            // CmsExternalSpider(key) + initConfig(siteObj) 对上；key 只用来
+            // 拼 makeUrl 的报错，api/paichu/ext 照旧从 Site 里拿。
+            SpiderCms cms = new SpiderCms(site.getKey(), site.getApi(), site.getExt());
             spiders.put(site.getKey(), cms);
             SpiderLog.log("native cms spider create key=" + site.getKey());
             return cms;
