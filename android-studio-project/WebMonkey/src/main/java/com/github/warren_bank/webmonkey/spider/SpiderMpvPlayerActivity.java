@@ -19,6 +19,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -44,11 +47,16 @@ import dev.jdtech.mpv.MPVLib;
  * 点画面切换播放/暂停；底部控制条常驻：下一集、换播放器；
  * 返回键销毁 MPV 实例、关闭本页。布局直接用代码建，不加 layout xml。
  *
- * 失败时弹选择框：内置播放 / 网页播放 / 外部播放器 / 知道了。
- * 本页只有暂停/下一集/换播放器；倍速、后台播放、小窗只在老播放器里有。
+ * 失败时弹选择框：内置播放 / 网页播放 / 外部播放器（返回键 = 知道了）。
+ * 本页只有暂停/下一集/换播放器/小窗；倍速、后台播放只在老播放器里有。
  *
  * fix7：parse==1 不再直接跳过——地址本身是媒体就直接播，否则启动内置
  * WebView（SpiderSniffer）嗅探出真地址再播，20 秒嗅不到走失败选择框。
+ *
+ * fix8：parse==0 的直链永远直接播、不嗅探；MPV 日志写进 getFilesDir()/mpv.log，
+ * -13 失败时把最后 40 行打进 spider-debug；第一次 -13 后嗅探重试一次（抓
+ * 浏览器请求头合并进 header）；选择框改成三个显式按钮、全程打日志；
+ * 控制条加「小窗」按钮（PiP）。
  */
 public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.Callback {
 
@@ -57,6 +65,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private MPVLib mpv;
     private MPVLib.EventObserver observer;
     private Button btnNext;
+    private Button btnPip;
     private Button btnSwitch;
 
     // 详情页传进来的源信息（下一集、内置播放回跳都需要）。
@@ -81,6 +90,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private boolean pausedByLifecycle = false;
     private boolean destroyed = false;
     private boolean resolving = false;
+    // 第 7 期 fix8：本集是否已经 -13 重试嗅探过一次（只重试一次，不循环）。
+    // observer 线程写、UI 线程读（重置），用 volatile。
+    private volatile boolean retrySniffed = false;
     // 选择框（失败框 / 换播放器框）同一时间只弹一个。
     private boolean dialogShown = false;
 
@@ -149,7 +161,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             }
         });
 
-        // 底部半透明控制条，常驻显示：下一集、换播放器。
+        // 底部半透明控制条，常驻显示：下一集、小窗、换播放器。
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackgroundColor(0xCC000000);
@@ -169,6 +181,21 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 playNext();
             }
         });
+        // 第 7 期 fix8：小窗按钮（PiP），三个按钮各占三分之一。
+        LinearLayout.LayoutParams btnLpPip = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        btnLpPip.setMargins(dp(4), dp(6), dp(4), dp(6));
+        btnPip = new Button(this);
+        btnPip.setText("小窗");
+        btnPip.setTextColor(0xFFFFFFFF);
+        btnPip.setBackgroundColor(0xFF333333);
+        btnPip.setLayoutParams(btnLpPip);
+        btnPip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                enterPip();
+            }
+        });
         LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
         btnLp2.setMargins(dp(4), dp(6), dp(8), dp(6));
@@ -184,6 +211,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             }
         });
         bar.addView(btnNext);
+        bar.addView(btnPip);
         bar.addView(btnSwitch);
         root.addView(bar, barLp);
 
@@ -218,6 +246,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             @Override
             public void run() {
                 if (btnNext != null) btnNext.setEnabled(enabled);
+                if (btnPip != null) btnPip.setEnabled(enabled);
                 if (btnSwitch != null) btnSwitch.setEnabled(enabled);
             }
         });
@@ -262,6 +291,19 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             epUrl = targetEpUrl;
                             epIndex = targetIndex;
                             currentPlayUrl = info.url;
+                            // 第 7 期 fix8：新一集重新解析成功，重试标志清零；
+                            // 只打 header 的 key 名（值里可能有 token，不打）。
+                            retrySniffed = false;
+                            StringBuilder headerKeys = new StringBuilder();
+                            if (info.headers != null) {
+                                for (String k : info.headers.keySet()) {
+                                    if (k == null) continue;
+                                    if (headerKeys.length() > 0) headerKeys.append(", ");
+                                    headerKeys.append(k);
+                                }
+                            }
+                            SpiderLog.log("native mpvplayer headers keys=["
+                                    + headerKeys.toString() + "]");
                             // 第 7 期 fix7：parse==1 不再直接跳过——先看地址本身是不是
                             // 媒体，是就直接播；不是就启动内置 WebView 嗅探出真地址再播。
                             playCandidateUrl(info.url, info.parse);
@@ -291,9 +333,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // ---------------------------------------------------------------------------------------------
 
     /**
-     * 拿到候选地址后统一走这里：本身是媒体地址就直接播（带 header）；
-     * 不是就启动内置 WebView 嗅探出真地址再播。解析路径和直传路径都走这里，
-     * 下一集切集也一样。
+     * 拿到候选地址后统一走这里：parse==0 的直链永远直接播（带 header）；
+     * parse==1 的地址本身是媒体也直接播，不是才启动内置 WebView 嗅探出
+     * 真地址再播。解析路径和直传路径都走这里，下一集切集也一样。
      */
     private void playCandidateUrl(String url, int parse) {
         if (destroyed || isFinishing()) return;
@@ -301,31 +343,34 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             showFailDialog("没有拿到播放地址");
             return;
         }
-        if (SpiderSniffer.isMediaUrl(url)) {
+        // 第 7 期 fix8：parse==0 是 spider 已经解析出的直链（比如油管3601 的
+        // googlevideo videoplayback 直链，没有 .mp4/.m3u8 后缀也一样），永远
+        // 直接播、不嗅探；只有 parse==1 且地址本身不是媒体地址时才启动嗅探。
+        if (parse == 0 || SpiderSniffer.isMediaUrl(url)) {
             currentPlayUrl = url;
             setButtonsEnabled(true);
             if (mpv == null) {
                 // 第一集：先解析、再建 MPV（header 要在 init 前设进去）。
                 initMpv();
             } else {
-                // 切集：直接换地址。
+                // 切集 / 嗅探重试：换地址前先把当前 header 重新设进 MPV
+                //（user-agent/referrer 是运行时可改的 option；新一集或重试
+                // 嗅探抓到的 header 靠这一步生效）。
+                applyPlayHeaders();
                 try {
                     fileLoaded = false;
                     paused = false;
                     mpv.command(new String[]{"loadfile", currentPlayUrl});
                 } catch (Throwable e) {
+                    SpiderLog.log("native mpvplayer fail loadfile " + e);
+                    dumpMpvLog();
                     showFailDialog("loadfile 失败：" + e.getMessage());
                 }
             }
             return;
         }
-        // 不是媒体地址：启动嗅探。
-        if (parse == 1) {
-            SpiderLog.log("native mpvplayer parse=1 sniff start");
-        } else {
-            String u = url.length() > 120 ? url.substring(0, 120) : url;
-            SpiderLog.log("native mpvplayer sniff start url=" + u);
-        }
+        // parse==1 且不是媒体地址：启动嗅探。
+        SpiderLog.log("native mpvplayer parse=1 sniff start");
         startSniff(url);
     }
 
@@ -336,11 +381,22 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         setButtonsEnabled(false);
         sniffer = new SpiderSniffer(this, root, new SpiderSniffer.Listener() {
             @Override
-            public void onFound(final String foundUrl) {
+            public void onFound(final String foundUrl,
+                    final Map<String, String> requestHeaders) {
                 if (destroyed || isFinishing()) return;
                 resolving = false;
                 String u = foundUrl.length() > 120 ? foundUrl.substring(0, 120) : foundUrl;
                 SpiderLog.log("native mpvplayer sniff found url=" + u);
+                // 第 7 期 fix8：把浏览器实际发请求时用的 header（里面有
+                // Referer、User-Agent）合并进 playHeaders，抓到的优先覆盖；
+                // loadfile 前 applyPlayHeaders() 会把它们重新设进 MPV。
+                if (requestHeaders != null) {
+                    for (Map.Entry<String, String> e : requestHeaders.entrySet()) {
+                        if (e.getKey() != null && e.getValue() != null) {
+                            playHeaders.put(e.getKey(), e.getValue());
+                        }
+                    }
+                }
                 setButtonsEnabled(true);
                 playCandidateUrl(foundUrl, 0);
             }
@@ -384,17 +440,15 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             mpv.setOptionString("gpu-context", "android");
             mpv.setOptionString("hwdec", "mediacodec");
             mpv.setOptionString("ao", "audiotrack");
-            // playerContent 给的 header 只传这两个 mpv 原生 option；没有就不设。
-            String ua = findHeader("User-Agent");
-            if (ua != null && ua.length() > 0) {
-                mpv.setOptionString("user-agent", ua);
-                SpiderLog.log("native mpvplayer user-agent set");
+            // 第 7 期 fix8：把 MPV 自己的日志写进应用私有目录（-13 的真因
+            // 要看这个；只在失败时把最后 40 行打进 spider-debug）。
+            try {
+                mpv.setOptionString("log-file",
+                        new File(getFilesDir(), "mpv.log").getAbsolutePath());
+                mpv.setOptionString("msg-level", "all=v");
+            } catch (Throwable ignored) {
             }
-            String ref = findHeader("Referer");
-            if (ref != null && ref.length() > 0) {
-                mpv.setOptionString("referrer", ref);
-                SpiderLog.log("native mpvplayer referrer set");
-            }
+            applyPlayHeaders();
             observer = new MPVLib.EventObserver() {
                 @Override
                 public void event(int eventId) {
@@ -409,6 +463,27 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 public void eventEndFile(int reason, int error) {
                     if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR) {
                         SpiderLog.log("native mpvplayer fail end file error=" + error);
+                        dumpMpvLog();
+                        // 第 7 期 fix8：第一次失败先不弹框，启动一次嗅探重试
+                        //（嗅探会抓浏览器实际请求头，合并进 header 再试一次）；
+                        // 嗅不到或第二次失败再弹框。最多重试一次，不循环。
+                        if (!retrySniffed && currentPlayUrl != null
+                                && currentPlayUrl.length() > 0) {
+                            retrySniffed = true;
+                            String u = currentPlayUrl.length() > 120
+                                    ? currentPlayUrl.substring(0, 120) : currentPlayUrl;
+                            SpiderLog.log("native mpvplayer retry sniff url=" + u);
+                            // observer 回调不在主线程，嗅探 WebView 要主线程建。
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!destroyed && !isFinishing()) {
+                                        startSniff(currentPlayUrl);
+                                    }
+                                }
+                            });
+                            return;
+                        }
                         showFailDialog("MPV 播放出错（" + error + "）");
                     }
                 }
@@ -452,6 +527,64 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         return null;
     }
 
+    /**
+     * 把当前 playHeaders 里的 User-Agent / Referer 设进 MPV（这两个是
+     * 运行时可改的 option，loadfile 前重设也生效；切集、-13 嗅探重试时
+     * 新 header 靠这一步生效）。没有就不设。
+     */
+    private void applyPlayHeaders() {
+        if (mpv == null) return;
+        try {
+            String ua = findHeader("User-Agent");
+            if (ua != null && ua.length() > 0) {
+                mpv.setOptionString("user-agent", ua);
+                SpiderLog.log("native mpvplayer user-agent set");
+            }
+            String ref = findHeader("Referer");
+            if (ref != null && ref.length() > 0) {
+                mpv.setOptionString("referrer", ref);
+                SpiderLog.log("native mpvplayer referrer set");
+            }
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail apply headers " + e);
+        }
+    }
+
+    /**
+     * 第 7 期 fix8：把 MPV 自己的日志文件最后 40 行打进 spider-debug
+     *（每行截到 200 字符；文件不存在或读失败也不崩，只打一行失败日志）。
+     */
+    private void dumpMpvLog() {
+        try {
+            File f = new File(getFilesDir(), "mpv.log");
+            if (!f.exists()) {
+                SpiderLog.log("native mpvplayer log dump failed no log file");
+                return;
+            }
+            ArrayList<String> lines = new ArrayList<String>();
+            BufferedReader br = new BufferedReader(new FileReader(f));
+            try {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    lines.add(line);
+                    if (lines.size() > 40) lines.remove(0);
+                }
+            } finally {
+                try {
+                    br.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            for (String line : lines) {
+                if (line.length() > 200) line = line.substring(0, 200);
+                SpiderLog.log("native mpvlog " + line);
+            }
+            SpiderLog.log("native mpvplayer log dumped lines=" + lines.size());
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer log dump failed " + e.getMessage());
+        }
+    }
+
     /** mpv 和 surface 都就绪才真正开播（两个条件谁后到谁触发）。 */
     private void maybeStart() {
         if (!mpvReady || !surfaceReady || mpv == null) return;
@@ -464,6 +597,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             mpv.command(new String[]{"loadfile", currentPlayUrl});
         } catch (Throwable e) {
             SpiderLog.log("native mpvplayer fail loadfile " + e);
+            dumpMpvLog();
             showFailDialog("loadfile 失败：" + e.getMessage());
         }
     }
@@ -477,6 +611,21 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             Toast.makeText(this, paused ? "已暂停" : "继续播放", Toast.LENGTH_SHORT).show();
         } catch (Throwable e) {
             SpiderLog.log("native mpvplayer fail togglePause " + e);
+        }
+    }
+
+    /** 进小窗（PiP）：API 26+ 才支持；低版本提示。 */
+    private void enterPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                enterPictureInPictureMode();
+                SpiderLog.log("native mpvplayer pip enter");
+            } catch (Throwable e) {
+                SpiderLog.log("native mpvplayer pip enter fail " + e);
+                Toast.makeText(this, "进小窗失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            Toast.makeText(this, "当前系统不支持小窗", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -528,24 +677,42 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 AlertDialog.Builder b = new AlertDialog.Builder(SpiderMpvPlayerActivity.this);
                 b.setTitle(title);
                 b.setMessage(message);
-                final String[] items = new String[]{"内置播放", "网页播放", "外部播放器", "知道了"};
-                b.setItems(items, new DialogInterface.OnClickListener() {
+                // 第 7 期 fix8：列表式选项在用户手机上疑似点不到，改成三个
+                // 显式按钮；每个按钮、取消、关闭都打日志，下轮能分清“框没弹”
+                // 还是“弹了点了没反应”。
+                b.setPositiveButton("内置播放", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) {
-                            openBuiltinPlayer(finishAfter);
-                        } else if (which == 1) {
-                            openWebPlayer(finishAfter);
-                        } else if (which == 2) {
-                            openExternal(finishAfter);
-                        } else {
-                            finish();
-                        }
+                        SpiderLog.log("native mpvplayer choice pick=内置播放");
+                        openBuiltinPlayer(finishAfter);
+                    }
+                });
+                b.setNeutralButton("网页播放", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        SpiderLog.log("native mpvplayer choice pick=网页播放");
+                        openWebPlayer(finishAfter);
+                    }
+                });
+                b.setNegativeButton("外部播放器", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        SpiderLog.log("native mpvplayer choice pick=外部播放器");
+                        openExternal(finishAfter);
+                    }
+                });
+                // 返回键 = 知道了：和以前点“知道了”一样，关本页。
+                b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(DialogInterface dialog) {
+                        SpiderLog.log("native mpvplayer choice cancelled");
+                        finish();
                     }
                 });
                 b.setOnDismissListener(new DialogInterface.OnDismissListener() {
                     @Override
                     public void onDismiss(DialogInterface dialog) {
+                        SpiderLog.log("native mpvplayer choice dismissed");
                         dialogShown = false;
                         // 返回键关掉框：按钮恢复可用（解析失败时本页还在）。
                         if (!destroyed && !isFinishing()) setButtonsEnabled(true);
@@ -642,6 +809,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     @Override
     protected void onPause() {
         super.onPause();
+        // 第 7 期 fix8：进小窗也会触发 onPause，小窗里要继续播（照搬老播放页）。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) {
+            SpiderLog.log("native mpvplayer onPause in PiP, keep playing");
+            return;
+        }
         if (mpv != null && fileLoaded && !paused) {
             try {
                 mpv.setPropertyBoolean("pause", true);

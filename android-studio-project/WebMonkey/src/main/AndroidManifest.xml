@@ -105,6 +105,7 @@
       android:name=".spider.SpiderMpvPlayerActivity"
       android:label="影视"
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:supportsPictureInPicture="true"
       android:exported="false" />
 
     <!-- 第 6 期：后台播放服务（前台 Service，mediaPlayback 类型，不导出） -->

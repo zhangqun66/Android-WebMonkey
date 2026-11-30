@@ -32,14 +32,17 @@ import java.util.Map;
  *
  * 注意：有些解析页是 JS 发请求取 JSON 再拼出地址的，网络层嗅不到那种，
  * 超时后走失败选择框——这是已知限制，见 APPLY 文档。
+ *
+ * fix8：shouldInterceptRequest（API 21+ 版）顺手把浏览器发请求时的 header
+ *（Referer、User-Agent）也抓下来，-13 重试时合并进 MPV 的 header 再试一次。
  * Java 8、无 lambda、无 androidx。
  */
 public class SpiderSniffer {
 
     /** 嗅探结果回调（都在主线程回）。 */
     public interface Listener {
-        /** 嗅到第一个媒体地址。 */
-        void onFound(String url);
+        /** 嗅到第一个媒体地址。requestHeaders 是浏览器发请求时的 header。 */
+        void onFound(String url, Map<String, String> requestHeaders);
 
         /** 20 秒内没嗅到。 */
         void onTimeout();
@@ -95,7 +98,15 @@ public class SpiderSniffer {
                 public WebResourceResponse shouldInterceptRequest(WebView view,
                         WebResourceRequest request) {
                     if (request != null && request.getUrl() != null) {
-                        checkHit(request.getUrl().toString());
+                        // 第 7 期 fix8：把浏览器发请求时的 header 也抓下来
+                        //（里面有 Referer、User-Agent），-13 重试时合并进 MPV 的 header。
+                        Map<String, String> rh = null;
+                        try {
+                            rh = request.getRequestHeaders();
+                        } catch (Throwable ignored) {
+                        }
+                        if (rh == null) rh = new HashMap<String, String>();
+                        checkHit(request.getUrl().toString(), rh);
                     }
                     // 只记录、不拦截：返回 null 让请求正常走。
                     return null;
@@ -103,7 +114,7 @@ public class SpiderSniffer {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
-                    checkHit(url);
+                    checkHit(url, new HashMap<String, String>());
                     return null;
                 }
 
@@ -111,7 +122,7 @@ public class SpiderSniffer {
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     if (request != null && request.getUrl() != null
                             && isMediaUrl(request.getUrl().toString())) {
-                        checkHit(request.getUrl().toString());
+                        checkHit(request.getUrl().toString(), new HashMap<String, String>());
                         return true;
                     }
                     return false;
@@ -120,7 +131,7 @@ public class SpiderSniffer {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, String url) {
                     if (isMediaUrl(url)) {
-                        checkHit(url);
+                        checkHit(url, new HashMap<String, String>());
                         return true;
                     }
                     return false;
@@ -150,7 +161,8 @@ public class SpiderSniffer {
     }
 
     /** 命中一个媒体地址：只取第一个，其余忽略（拦截在 IO 线程跑，所以要同步）。 */
-    private synchronized void checkHit(final String url) {
+    private synchronized void checkHit(final String url,
+            final Map<String, String> requestHeaders) {
         if (done || destroyed) return;
         if (!isMediaUrl(url)) return;
         done = true;
@@ -158,7 +170,7 @@ public class SpiderSniffer {
             @Override
             public void run() {
                 cleanupWebView();
-                if (listener != null) listener.onFound(url);
+                if (listener != null) listener.onFound(url, requestHeaders);
             }
         });
     }
