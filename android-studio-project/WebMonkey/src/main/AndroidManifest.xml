@@ -88,7 +88,7 @@
 
     <activity
       android:name=".spider.SpiderPlayerActivity"
-      android:label="影视"
+      android:label=""
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
       android:supportsPictureInPicture="true"
       android:exported="false" />
@@ -103,7 +103,7 @@
     <!-- 第 7 期：mpv 播放页（libmpv 最小验证版，播 DASH/FLV/VP9-AV1 用） -->
     <activity
       android:name=".spider.SpiderMpvPlayerActivity"
-      android:label="影视"
+      android:label=""
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
       android:supportsPictureInPicture="true"
       android:exported="false" />

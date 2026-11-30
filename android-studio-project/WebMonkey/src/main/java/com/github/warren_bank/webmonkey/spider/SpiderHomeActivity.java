@@ -72,10 +72,25 @@ public class SpiderHomeActivity extends Activity {
 
     private String currentTid;
     private String currentTidName;
+
+    /** 第 11 期 fix7：搜索伪分类（模板的 t='__search__'）。分类条末尾的
+     * “🔍 搜索”是一个真 tab：点它（没词时）切到搜索空态，不发网络。
+     * searchPrevTid/searchPrevTidName 是进搜索前存的上一个真实分类，
+     * 退出搜索时恢复；只在主线程读写。 */
+    private static final String SEARCH_TID = "__search__";
+    private String searchPrevTid;
+    private String searchPrevTidName;
     private int page = 1;
     private boolean noMore = false;
     private boolean loadingMore = false;
     private Map<String, String> extend = new HashMap<String, String>();
+
+    /** 第 11 期 fix6：筛选后一次性清列表标志。onFilterSelected / onFiltersReset
+     * 调 loadCategory(..., false)，reset=false 时结果处理里不 videos.clear()，
+     * 筛选后的第 1 页会被追加到原来未筛选的列表下面，屏幕顶上还是旧内容，看着
+     * 就像“点了筛选没反应”。这个标志让 loadCategory 在 reset=false 时也清一
+     * 次列表；被 dup/burst 去重跳过的请求要先消费掉它。只在主线程读写。 */
+    private boolean clearListOnce = false;
 
     /** 第 6 期 fix7：文件夹返回栈，每项是 {tid, name}。
      * 点 vod_tag="folder" 的条目时把当前 (currentTid, currentTidName) 压栈，
@@ -348,12 +363,18 @@ public class SpiderHomeActivity extends Activity {
                         extend.put(key, value);
                         page = 1;
                         noMore = false;
+                        clearListOnce = true;
+                        SpiderLog.log("native filter select key=" + key + " value=" + value);
                         loadCategory(currentTid, currentTidName, false);
                     }
 
                     @Override
                     public void onFiltersReset() {
                         extend.clear();
+                        page = 1;
+                        noMore = false;
+                        clearListOnce = true;
+                        SpiderLog.log("native filter reset");
                         loadCategory(currentTid, currentTidName, false);
                     }
                 });
@@ -417,8 +438,8 @@ public class SpiderHomeActivity extends Activity {
         btnRetry.setBackground(SpiderTheme.btnNormal(this, theme));
         btnRetry.setTextColor(theme.text);
         emptyView.setTextColor(theme.textSub);
-        // 筛选 FAB：48dp 圆，accent 底白字；右 20dp，下 30dp + 导航栏高
-        btnFilterFab.setBackground(SpiderTheme.rounded(this, theme.accent, 24));
+        // 筛选 FAB：48dp 圆，accent 底白字 + 60% 白边（模板 .filter-fab）；右 20dp，下 30dp + 导航栏高
+        btnFilterFab.setBackground(SpiderTheme.roundedStroke(this, theme.accent, 0x99FFFFFF, 24));
         btnFilterFab.setTextColor(0xFFFFFFFF);
         ViewGroup.LayoutParams fabLp = btnFilterFab.getLayoutParams();
         if (fabLp instanceof FrameLayout.LayoutParams) {
@@ -635,7 +656,10 @@ public class SpiderHomeActivity extends Activity {
                             filtersByTid = f;
                             updateSitePill();
                             renderChips();
-                            if (currentTid == null) {
+                            // 第 11 期 fix7：__search__ 是伪分类不是蜘蛛分类，loadHome 完成
+                            // 时如果当前停在搜索 tab（比如同源重选），当成没分类、回到第一
+                            // 个真实分类，绝不能把 __search__ 发给蜘蛛。
+                            if (currentTid == null || SEARCH_TID.equals(currentTid)) {
                                 loadCategory(cats.get(0).typeId, cats.get(0).typeName, true);
                             } else {
                                 loadCategory(currentTid, currentTidName, false);
@@ -814,13 +838,17 @@ public class SpiderHomeActivity extends Activity {
                 @Override
                 public void onClick(View v) {
                     // 第 6 期 fix7：从顶栏分类进来是回到顶级列表，文件夹栈清掉。
+                    // 第 11 期 fix7：回到真实分类时，之前进搜索存的恢复位也要清掉。
+                    searchPrevTid = null;
+                    searchPrevTidName = null;
                     folderStack.clear();
                     loadCategory(c.typeId, c.typeName, true);
                 }
             });
             chipsRow.addView(chip);
         }
-        // 搜索 chip：蓝色字/蓝色边；有字直接搜，没字让搜索框拿焦点弹键盘。
+        // 搜索 chip：蓝色字/蓝色边；有字直接搜，没字切到 __search__ 搜索 tab
+        // 再让搜索框拿焦点弹键盘（第 11 期 fix7：它现在是真 tab）。
         final TextView searchChip = makeChip("🔍 搜索");
         searchChip.setTextColor(0xFF1E88E5);
         searchChip.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, 0x4D1E88E5, 18));
@@ -831,6 +859,7 @@ public class SpiderHomeActivity extends Activity {
                 if (key.length() > 0) {
                     doSearch();
                 } else {
+                    enterSearchTab();
                     etSearch.requestFocus();
                     InputMethodManager imm = (InputMethodManager) getSystemService(
                             INPUT_METHOD_SERVICE);
@@ -896,16 +925,21 @@ public class SpiderHomeActivity extends Activity {
         final String reqKey = tid + "|" + pgForKey + "|" + extJsonForKey + "|" + reset;
         if (reqKey.equals(inFlightKey)) {
             SpiderLog.log("native home loadCategory dup skip tid=" + tid + " pg=" + pgForKey);
+            clearListOnce = false;
             return;
         }
         // 第 6 期 fix8：burst 去重。见上面 lastCompletedKey 的注释。
         if (reqKey.equals(lastCompletedKey)
                 && System.currentTimeMillis() - lastCompletedAt < 800) {
             SpiderLog.log("native home loadCategory burst skip tid=" + tid + " pg=" + pgForKey);
+            clearListOnce = false;
             return;
         }
         inFlightKey = reqKey;
         if (reset) {
+            // 第 11 期 fix7：回到真实分类时，之前进搜索存的恢复位也要清掉。
+            searchPrevTid = null;
+            searchPrevTidName = null;
             currentTid = tid;
             currentTidName = name;
             page = 1;
@@ -913,7 +947,11 @@ public class SpiderHomeActivity extends Activity {
             extend.clear();
             videos.clear();
             adapter.notifyDataSetChanged();
+        } else if (clearListOnce) {
+            videos.clear();
+            adapter.notifyDataSetChanged();
         }
+        clearListOnce = false;
         final int seq = ++catSeq;
         final String siteKey = currentSite == null ? "" : currentSite.getKey();
         final int pg = page;
@@ -1016,6 +1054,25 @@ public class SpiderHomeActivity extends Activity {
                 setChipOn((TextView) child, cats.get(i).typeId.equals(currentTid));
             }
         }
+        // 第 11 期 fix7：末尾的“🔍 搜索”chip 是 __search__ 伪分类的 tab。
+        // renderChips 每次重建 chip 时它默认是未选中样式，这里每次重算：
+        // 选中时蓝底白字加粗，没选中恢复蓝字 + 蓝边。
+        int n = chipsRow.getChildCount();
+        if (n > 0 && cats != null && n == cats.size() + 1) {
+            View last = chipsRow.getChildAt(n - 1);
+            if (last instanceof TextView) {
+                TextView searchChip = (TextView) last;
+                if (SEARCH_TID.equals(currentTid)) {
+                    searchChip.setBackground(SpiderTheme.rounded(this, 0xFF1E88E5, 18));
+                    searchChip.setTextColor(0xFFFFFFFF);
+                    searchChip.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                } else {
+                    searchChip.setTextColor(0xFF1E88E5);
+                    searchChip.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, 0x4D1E88E5, 18));
+                    searchChip.setTypeface(android.graphics.Typeface.DEFAULT);
+                }
+            }
+        }
     }
 
     /**
@@ -1027,10 +1084,15 @@ public class SpiderHomeActivity extends Activity {
     private void scrollChipIntoView() {
         if (chipsScroll == null || chipsRow == null || cats == null) return;
         int idx = -1;
-        for (int i = 0; i < cats.size(); i++) {
-            if (cats.get(i).typeId.equals(currentTid)) {
-                idx = i;
-                break;
+        if (SEARCH_TID.equals(currentTid)) {
+            // 第 11 期 fix7：搜索 tab 是分类条末尾那个 chip。
+            idx = chipsRow.getChildCount() - 1;
+        } else {
+            for (int i = 0; i < cats.size(); i++) {
+                if (cats.get(i).typeId.equals(currentTid)) {
+                    idx = i;
+                    break;
+                }
             }
         }
         if (idx < 0 || idx >= chipsRow.getChildCount()) return;
@@ -1118,6 +1180,38 @@ public class SpiderHomeActivity extends Activity {
     // 搜索
     // ---------------------------------------------------------------------------------------------
 
+    /** 第 11 期 fix7：分类条末尾的“🔍 搜索”是一个真 tab（模板的 t='__search__'
+     * 伪分类）：点它（没词时）切到搜索空态——清空列表、显示“在顶部输入关键词
+     * 检索「源名」”空态、不发网络。退出搜索时恢复进搜索前那个真实分类，
+     * 见 searchPrevTid。注意：空态 tab 不是搜索结果模式，不动 searchMode，
+     * 也不调 loadCategory（__search__ 不是蜘蛛分类，绝不能发给蜘蛛）。 */
+    private void enterSearchTab() {
+        if (SEARCH_TID.equals(currentTid)) return;
+        searchPrevTid = currentTid;
+        searchPrevTidName = currentTidName;
+        currentTid = SEARCH_TID;
+        currentTidName = "搜索";
+        page = 1;
+        noMore = true;
+        extend.clear();
+        videos.clear();
+        adapter.notifyDataSetChanged();
+        showLoading(false);
+        hideError();
+        String siteName = "";
+        if (currentSite != null) {
+            siteName = currentSite.getName() == null ? "" : currentSite.getName();
+            if (siteName.length() == 0 && currentSite.getKey() != null) siteName = currentSite.getKey();
+        }
+        emptyView.setText("在顶部输入关键词检索「" + siteName + "」");
+        emptyView.setVisibility(View.VISIBLE);
+        renderChipsSelected();
+        scrollChipIntoView();
+        updateFilterFab();
+        updateMoreButton();
+        SpiderLog.log("native home enter search tab site=" + siteName);
+    }
+
     private void doSearch() {
         final String key = etSearch.getText().toString().trim();
         if (key.length() == 0) {
@@ -1128,6 +1222,14 @@ public class SpiderHomeActivity extends Activity {
             Toast.makeText(this, "还在加载站点，请稍等", Toast.LENGTH_SHORT).show();
             return;
         }
+        // 第 11 期 fix7：搜完也落在 __search__ 搜索 tab 上；已经在搜索 tab
+        // 里再搜（比如失败重试）时不覆盖之前存的那个真实分类。
+        if (!SEARCH_TID.equals(currentTid)) {
+            searchPrevTid = currentTid;
+            searchPrevTidName = currentTidName;
+        }
+        currentTid = SEARCH_TID;
+        currentTidName = "搜索";
         searchMode = true;
         searchKey = key;
         chipsScroll.setVisibility(View.GONE);
@@ -1190,9 +1292,16 @@ public class SpiderHomeActivity extends Activity {
     }
 
     private void exitSearchMode() {
+        // 第 11 期 fix7：退出搜索回到进搜索前那个真实分类；没存过就用当前 tid，
+        // 都没有、或是 __search__ 伪分类本身，再 loadHome（绝不能把 __search__
+        // 发给蜘蛛）。
+        String tid = searchPrevTid != null ? searchPrevTid : currentTid;
+        String name = searchPrevTidName != null ? searchPrevTidName : currentTidName;
+        searchPrevTid = null;
+        searchPrevTidName = null;
         exitSearchModeUi();
-        if (currentTid != null) {
-            loadCategory(currentTid, currentTidName, true);
+        if (tid != null && !SEARCH_TID.equals(tid)) {
+            loadCategory(tid, name, true);
         } else {
             loadHome();
         }
@@ -1216,7 +1325,12 @@ public class SpiderHomeActivity extends Activity {
      * 搜索结果里点文件夹也走同一条路：先退出搜索模式（恢复栏目条/筛选区），
      * 再进文件夹，这样进文件夹后的分页、筛选都按分类列表走。 */
     private void openFolder(SpiderHelper.Vod v) {
-        folderStack.add(new String[]{currentTid, currentTidName});
+        // 第 11 期 fix7：搜索结果里点文件夹，返回栈里不能是 __search__ 伪分类，
+        // 要压进搜索前那个真实分类。
+        String[] back = searchPrevTid != null
+                ? new String[]{searchPrevTid, searchPrevTidName}
+                : new String[]{currentTid, currentTidName};
+        folderStack.add(back);
         if (searchMode) exitSearchModeUi();
         SpiderLog.log("native home folder open tid=" + v.vod_id + " name=" + v.vod_name);
         loadCategory(v.vod_id, v.vod_name, true);

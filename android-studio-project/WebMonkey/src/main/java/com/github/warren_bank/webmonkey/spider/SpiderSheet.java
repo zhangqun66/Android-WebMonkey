@@ -473,8 +473,16 @@ public class SpiderSheet {
                         chip.setPadding(dp(activity, 14), dp(activity, 5), dp(activity, 14), dp(activity, 5));
                         boolean on = (fv.v != null && fv.v.equals(cur))
                                 || (cur == null && (fv.v == null || fv.v.length() == 0));
-                        chip.setBackground(on ? SpiderTheme.chipOn(activity, t)
-                                : SpiderTheme.chipOff(activity, t));
+                        if (on) {
+                            // 第 11 期 fix7：选中项 accent 底 + accentText 字 + 加粗（模板 .filter-opt.active）。
+                            chip.setBackground(SpiderTheme.chipOn(activity, t));
+                            chip.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                        } else {
+                            // 第 11 期 fix7：未选中项 accent 色 30% 透明边框（原来是 theme.border，
+                            // purewhite 下只有 8% 黑、几乎看不见），字色保持主色。
+                            chip.setBackground(SpiderTheme.roundedStroke(activity, t.pillBg,
+                                    (t.accent & 0x00FFFFFF) | 0x4D000000, 16));
+                        }
                         chip.setTextColor(on ? t.accentText : t.text);
                         chip.setOnClickListener(new View.OnClickListener() {
                             @Override
@@ -625,6 +633,15 @@ public class SpiderSheet {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         card.addView(listScroll, listLp);
 
+        // 第 11 期 fix8：打开 / 切 tab 时滚到当前源那行（Py 源多时不用自己翻）。
+        final View[] currentItem = new View[1];
+        final Runnable scrollToCurrent = new Runnable() {
+            @Override
+            public void run() {
+                if (currentItem[0] != null) scrollIntoView(listScroll, currentItem[0]);
+            }
+        };
+
         final Runnable[] refresh = new Runnable[1];
         refresh[0] = new Runnable() {
             @Override
@@ -655,6 +672,8 @@ public class SpiderSheet {
                             kw[0] = "";
                             search.setText("");
                             refresh[0].run();
+                            // 第 11 期 fix8：切 tab 后也滚到当前源那行。
+                            listScroll.post(scrollToCurrent);
                         }
                     });
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -753,6 +772,7 @@ public class SpiderSheet {
                     filtered.add(s);
                 }
                 title.setText("数据源选择 (" + filtered.size() + ")");
+                currentItem[0] = null;
                 listBox.removeAllViews();
                 // 线路 tab 二级顶部：“‹ 返回线路（bb.json）”，点它回一级（搜不到、列表空时也要能回去）。
                 if (isLineTab && !isLineLevel0) {
@@ -929,6 +949,8 @@ public class SpiderSheet {
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT);
                         ilp.bottomMargin = dp(activity, 7);
+                        // 第 11 期 fix8：记下当前源那行，给打开 / 切 tab 时的滚动定位用。
+                        if (isCurrent) currentItem[0] = item;
                         listBox.addView(item, ilp);
                     }
                 }
@@ -967,6 +989,8 @@ public class SpiderSheet {
             w.setAttributes(lp);
         }
         SpiderLog.log("native sheet source picker show current=" + currentType + "/" + currentKey);
+        // 第 11 期 fix8：打开后滚到当前源那行（Py 源多时不用自己翻）。
+        listScroll.post(scrollToCurrent);
         return d;
     }
 

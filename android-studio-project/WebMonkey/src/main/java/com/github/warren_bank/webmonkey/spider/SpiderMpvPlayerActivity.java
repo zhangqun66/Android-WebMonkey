@@ -108,7 +108,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private LinearLayout descSection;
     private LinearLayout infoSection;
     private TextView epsTitle;
-    private LinearLayout epsBox;
+    private HorizontalScrollView epsScroll;
+    private LinearLayout epsRow;
     private LinearLayout srcRow;
     private TextView tvDesc;
     // 全屏模式：0 正常，1 横屏全屏（宽视频），2 竖屏放大（竖视频，不旋转）。
@@ -203,6 +204,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 第 11 期 fix7：小窗不显示 Activity 标题——manifest 的 label 已清空，
+        // 这里运行时标题也清掉，防止按运行时标题显示的 ROM 仍有“影视”二字。
+        setTitle("");
         Intent in = getIntent();
         if (in != null) {
             siteKey = safeStr(in.getStringExtra("siteKey"));
@@ -953,10 +957,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     }
 
     // ---------------------------------------------------------------------------------------------
-    // 第 9 期：下面详情区（选集网格 / 线路 / 简介 / 地区年份导演演员）
+    // 第 9 期：下面详情区（信息 / 线路 / 选集横排 / 简介）——第 11 期 fix8 改成这个顺序。
     // ---------------------------------------------------------------------------------------------
 
-    /** 建下面详情区：ScrollView 里依次是选集网格、线路、简介、信息行；没数据就整区隐藏。 */
+    /** 建下面详情区：ScrollView 里依次是信息行、线路、选集横排、简介；没数据就整区隐藏。 */
     private void buildDetailSections() {
         detailScroll = new ScrollView(this);
         detailScroll.setBackgroundColor(theme.bg);
@@ -968,15 +972,19 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         root.addView(detailScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
-        // 选集区：标题 + 流式按钮网格
+        // 选集区：标题 + 横向滚动行 + 尾部“全部”按钮
         epsSection = new LinearLayout(this);
         epsSection.setOrientation(LinearLayout.VERTICAL);
         epsTitle = makeSectionTitle("选集");
         epsSection.addView(epsTitle);
-        epsBox = new LinearLayout(this);
-        epsBox.setOrientation(LinearLayout.VERTICAL);
-        epsSection.addView(epsBox);
-        detailInner.addView(epsSection);
+        epsScroll = new HorizontalScrollView(this);
+        epsScroll.setHorizontalScrollBarEnabled(false);
+        epsRow = new LinearLayout(this);
+        epsRow.setOrientation(LinearLayout.HORIZONTAL);
+        epsRow.setPadding(0, dp(2), 0, dp(2));
+        epsScroll.addView(epsRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        epsSection.addView(epsScroll);
 
         // 线路区：标题 + 横向线路 chips
         srcSection = new LinearLayout(this);
@@ -990,8 +998,6 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         srcScroll.addView(srcRow, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         srcSection.addView(srcScroll);
-        detailInner.addView(srcSection);
-        detailInner.addView(makeDivider());
 
         // 简介区
         descSection = new LinearLayout(this);
@@ -1002,14 +1008,20 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         tvDesc.setTextColor(theme.textSub);
         tvDesc.setLineSpacing(0, 1.3f);
         descSection.addView(tvDesc);
-        detailInner.addView(descSection);
-        detailInner.addView(makeDivider());
 
         // 信息行：地区 / 年份 / 导演 / 演员（有值才显示）
         infoSection = new LinearLayout(this);
         infoSection.setOrientation(LinearLayout.VERTICAL);
         infoSection.setPadding(0, dp(8), 0, 0);
+
+        // 第 11 期 fix8：顺序改成信息 → 线路 → 选集 → 简介。
         detailInner.addView(infoSection);
+        detailInner.addView(makeDivider());
+        detailInner.addView(srcSection);
+        detailInner.addView(makeDivider());
+        detailInner.addView(epsSection);
+        detailInner.addView(makeDivider());
+        detailInner.addView(descSection);
 
         renderEpsGrid();
         renderSrcRow();
@@ -1041,17 +1053,17 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         return v;
     }
 
-    /** 选集网格：当前集高亮，点哪集跳哪集；没有剧集信息就整区隐藏。 */
+    /** 选集横排（第 11 期 fix8）：横向滚动行 + 尾部“全部”按钮；当前集高亮，
+     * 点哪集跳哪集；渲染完滚到当前集可见；没有剧集信息就整区隐藏。 */
     private void renderEpsGrid() {
-        if (epsBox == null || epsSection == null) return;
-        epsBox.removeAllViews();
+        if (epsScroll == null || epsRow == null || epsSection == null) return;
+        epsRow.removeAllViews();
         if (eps == null || eps.isEmpty()) {
             epsSection.setVisibility(View.GONE);
             return;
         }
         epsSection.setVisibility(View.VISIBLE);
         if (epsTitle != null) epsTitle.setText("选集 (" + eps.size() + ")");
-        ArrayList<Button> buttons = new ArrayList<Button>();
         for (int i = 0; i < eps.size(); i++) {
             final int idx = i;
             SpiderHelper.Episode ep = eps.get(i);
@@ -1073,9 +1085,59 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     playEpisode(idx);
                 }
             });
-            buttons.add(b);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = dp(8);
+            epsRow.addView(b, lp);
         }
-        addFlowButtons(epsBox, buttons);
+        // 尾部“全部”按钮：点开全集抽屉（抽屉本身会定位到当前集）。
+        Button all = new Button(this);
+        all.setText("全部");
+        all.setTextSize(13);
+        all.setAllCaps(false);
+        all.setMinWidth(dp(56));
+        all.setPadding(dp(10), dp(6), dp(10), dp(6));
+        all.setMaxLines(1);
+        all.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.accent, 16));
+        all.setTextColor(theme.accent);
+        all.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SpiderSheet.showEpisodesSheet(SpiderMpvPlayerActivity.this, theme, eps, epIndex,
+                        new SpiderSheet.EpisodeListener() {
+                    @Override
+                    public void onEpisodeSelected(int index) {
+                        playEpisode(index);
+                    }
+                });
+            }
+        });
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.leftMargin = dp(8);
+        epsRow.addView(all, alp);
+        // 渲染完滚到当前集可见（只滚刚好让它可见，别滚过头；越界不滚）。
+        if (epIndex >= 0 && epIndex < eps.size()) {
+            final View target = epsRow.getChildAt(epIndex);
+            if (target != null) {
+                epsScroll.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        int left = target.getLeft();
+                        int w = target.getWidth();
+                        int sw = epsScroll.getWidth();
+                        int curX = epsScroll.getScrollX();
+                        if (left < curX) {
+                            epsScroll.smoothScrollTo(left, 0);
+                        } else if (left + w > curX + sw) {
+                            epsScroll.smoothScrollTo(left + w - sw, 0);
+                        }
+                    }
+                });
+            }
+        }
     }
 
     /** 线路行：只有多条线路才显示；当前线路高亮，点一下切线路。 */
@@ -1164,41 +1226,6 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         tv.setTextColor(theme.textSub);
         tv.setPadding(0, dp(2), 0, dp(2));
         parent.addView(tv);
-    }
-
-    /** 按钮流式排布（照搬详情页 addFlowButtons 的做法：按行排，超宽换行）。 */
-    private void addFlowButtons(LinearLayout parent, ArrayList<Button> buttons) {
-        int maxW = getResources().getDisplayMetrics().widthPixels - dp(28);
-        LinearLayout row = newFlowRow();
-        int rowW = 0;
-        for (Button b : buttons) {
-            b.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            int w = b.getMeasuredWidth();
-            if (w > maxW) w = maxW;
-            if (rowW > 0 && rowW + dp(8) + w > maxW) {
-                parent.addView(row);
-                row = newFlowRow();
-                rowW = 0;
-            }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    w >= maxW ? ViewGroup.LayoutParams.MATCH_PARENT
-                            : ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (rowW > 0) lp.leftMargin = dp(8);
-            lp.bottomMargin = dp(8);
-            row.addView(b, lp);
-            rowW += (rowW > 0 ? dp(8) : 0) + w;
-        }
-        if (row.getChildCount() > 0) parent.addView(row);
-    }
-
-    private LinearLayout newFlowRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return row;
     }
 
     /** 默认视频窗口高：屏宽 16:9。 */
@@ -1866,19 +1893,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         applyVideoAspect();
     }
 
-    /** fix1：根布局和视频窗口的 fitsSystemWindows 一起开关，并立即生效。
-     * fix5：光关 fitsSystemWindows 不够——onCreate 设 true 后，系统已经把状态栏高度
-     * 当成 padding 加在 root 上了；关掉开关不会把这段 padding 清掉，全屏/小窗时视频
-     * 上面就一直空一截（fix1 之后用户还报顶部留空，就是这个原因）。关的时候直接把
-     * root 和 videoBox 的 padding 清零（它俩代码建布局时本来就没设过 padding）；
-     * 开回来时 requestApplyInsets 会按 insets 重新加上状态栏那段 padding。 */
+    /** fix1：根布局和视频窗口的 fitsSystemWindows 一起开关，并立即生效。 */
     private void setFitsSystemWindowsAll(boolean fits) {
         if (root != null) root.setFitsSystemWindows(fits);
         if (videoBox != null) videoBox.setFitsSystemWindows(fits);
-        if (!fits) {
-            if (root != null) root.setPadding(0, 0, 0, 0);
-            if (videoBox != null) videoBox.setPadding(0, 0, 0, 0);
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             if (root != null) root.requestApplyInsets();
         }

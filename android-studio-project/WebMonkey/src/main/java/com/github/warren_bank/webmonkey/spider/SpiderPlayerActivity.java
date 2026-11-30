@@ -291,6 +291,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 第 11 期 fix7：小窗不显示 Activity 标题——manifest 的 label 已清空，
+        // 这里运行时标题也清掉，防止按运行时标题显示的 ROM 仍有“影视”二字。
+        setTitle("");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         SpiderLog.init(this);
 
