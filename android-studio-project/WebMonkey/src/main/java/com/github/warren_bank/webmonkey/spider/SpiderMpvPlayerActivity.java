@@ -935,6 +935,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 SpiderLog.log("native mpvplayer fail attachSurface before loadfile " + e);
             }
         }
+        // 第 11 期 fix10：surface 重建（如进小窗时 surface 销毁重建）会再调到
+        // 这里；已经播起来的文件只补 attach、不再 loadfile，不然进一次小窗
+        // 就从头重播。切集时 fileLoaded 已在换地址前置 false，不受影响。
+        if (fileLoaded) return;
         try {
             mpv.command(new String[]{"loadfile", currentPlayUrl});
         } catch (Throwable e) {
@@ -2242,11 +2246,24 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         applyVideoAspect();
     }
 
-    /** fix1：根布局和视频窗口的 fitsSystemWindows 一起开关，并立即生效。 */
+    /** fix1：根布局和视频窗口的 fitsSystemWindows 一起开关，并立即生效。
+     * 第 11 期 fix10：全屏压扁 + 小窗无画面的根因在这里——onCreate 里
+     * fits=true 时，系统把状态栏/导航栏高度以 padding 形式加在了 root（和
+     * videoBox）上；只关开关不改 padding，padding 会一直留着不消失：
+     * 全屏里 videoBox 上下各被顶掉一截（用户截图：2400x1080 的屏，videoBox
+     * 只剩中间 674px 高一条，上下露出主题绿底；视频本身比例是对的，是窗
+     * 口没铺满）；小窗里窗口本身才几百 px 高，几百 px 的 padding 一扣
+     * videoBox 直接归零、画面全没。fix5 加过一次清 padding，后来在
+     * fix6~fix9 的增量覆盖里丢了（现在的代码里已经没有清 padding 的行），
+     * 这里补回来：关开关时把两处的 padding 一起清零（它俩本来就没设计
+     * padding），开回来时 requestApplyInsets 让系统重新加上。 */
     private void setFitsSystemWindowsAll(boolean fits) {
         if (root != null) root.setFitsSystemWindows(fits);
         if (videoBox != null) videoBox.setFitsSystemWindows(fits);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+        if (!fits) {
+            if (root != null) root.setPadding(0, 0, 0, 0);
+            if (videoBox != null) videoBox.setPadding(0, 0, 0, 0);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             if (root != null) root.requestApplyInsets();
         }
         if (root != null) root.requestLayout();
@@ -2379,6 +2396,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        // 第 11 期 fix10：surface 尺寸变了（转屏/进出全屏小窗后的重布局），按当前
+        // videoBox 尺寸重算一次——applyVideoAspect() 里 videoBox.post() 的回调
+        // 可能跑在重布局之前、拿到旧尺寸，这里是第二道保险；尺寸没变时
+        // layoutSurfaceToVideoAspect() 内部直接返回，不会死循环。
+        layoutSurfaceToVideoAspect();
     }
 
     @Override
