@@ -440,6 +440,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             mpv.setOptionString("gpu-context", "android");
             mpv.setOptionString("hwdec", "mediacodec");
             mpv.setOptionString("ao", "audiotrack");
+            // 第 7 期 fix9：libmpv 内嵌的 mbedTLS 在 Android 上没有可用 CA 证书包，
+            // 所有 https 流都会报 "TLS certificate verification failed"（fix8 日志实测：
+            // "[e][curl] TLS certificate verification failed."），mpv 自己也提示
+            // "pass --tls-verify=no"。关掉校验只影响 MPV 自己的流，不影响应用其他网络。
+            mpv.setOptionString("tls-verify", "no");
+            SpiderLog.log("native mpvplayer tls-verify off");
             // 第 7 期 fix8：把 MPV 自己的日志写进应用私有目录（-13 的真因
             // 要看这个；只在失败时把最后 40 行打进 spider-debug）。
             try {

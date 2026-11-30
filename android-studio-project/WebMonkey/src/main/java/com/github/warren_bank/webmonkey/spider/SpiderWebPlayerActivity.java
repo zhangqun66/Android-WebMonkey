@@ -69,6 +69,9 @@ public class SpiderWebPlayerActivity extends Activity {
         root = new FrameLayout(this);
         root.setFitsSystemWindows(true);
         webView = new WebView(this);
+        // 第 7 期 fix9：有声音没画面——强制硬件层，排除渲染层问题；
+        // 若仍无画面，看 console 诊断（videoWidth=0 就是视频轨道没解出来）。
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -175,6 +178,16 @@ public class SpiderWebPlayerActivity extends Activity {
                 + "v.addEventListener('stalled',function(){console.error('video stalled');});"
                 + "var p=v.play();"
                 + "if(p&&p.catch){p.catch(function(e){console.error('video play failed: '+e);});}"
+                // 第 7 期 fix9：有声音没画面——加三段诊断，区分“视频轨道没解出来
+                // （编解码器不支持，videoWidth=0）”还是“渲染问题”。
+                + "v.addEventListener('loadedmetadata',function(){"
+                + "console.error('video meta w='+v.videoWidth+' h='+v.videoHeight+' dur='+v.duration);});"
+                + "v.addEventListener('playing',function(){"
+                + "console.error('video playing w='+v.videoWidth+' h='+v.videoHeight+' t='+v.currentTime);});"
+                + "setTimeout(function(){"
+                + "if(v.videoWidth===0 && v.currentTime>0){"
+                + "console.error('video no video track (videoWidth=0) - codec maybe unsupported');}"
+                + "},5000);"
                 + "</script>"
                 + "</body></html>";
     }
