@@ -813,6 +813,24 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
                 @Override
                 public void eventEndFile(int reason, int error) {
+                    // 第 11 期 fix20：正常播完（EOF）自动播下一集；之前这里只处理
+                    // ERROR，播完就停住了。手动切集时 loadfile 会让旧文件以 STOP
+                    // 结束，不是 EOF，所以不会多跳一集；小窗里也不屏蔽。
+                    if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF) {
+                        SpiderLog.log("native mpvplayer eof, auto next");
+                        // observer 回调不在主线程，playNext 碰 UI（Toast/标题/选集）
+                        // 必须 post 到主线程；最后一集/没有选集列表时 playNext
+                        // 自己会弹提示，不用在这里特殊处理。
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!destroyed && !isFinishing()) {
+                                    playNext();
+                                }
+                            }
+                        });
+                        return;
+                    }
                     if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR) {
                         SpiderLog.log("native mpvplayer fail end file error=" + error);
                         dumpMpvLog();

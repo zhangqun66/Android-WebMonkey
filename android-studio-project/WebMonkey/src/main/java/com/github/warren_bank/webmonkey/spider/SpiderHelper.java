@@ -362,6 +362,9 @@ public class SpiderHelper {
     public static class PlayInfo {
         public String url = "";
         public int parse = 0;
+        // 第 11 期 fix21：jx 字段之前根本不读，parse=1 且带 jx 的源
+        // 只能走通用嗅探；先把值保留下来，不再悄悄丢掉。
+        public String jx = "";
         public Map<String, String> headers = new HashMap<String, String>();
     }
 
@@ -371,7 +374,26 @@ public class SpiderHelper {
             JSONObject obj = new JSONObject(json == null ? "{}" : json);
             info.url = obj.optString("url", "");
             info.parse = obj.optInt("parse", 0);
-            info.headers = headersToMap(obj.optJSONObject("header"));
+            info.jx = obj.optString("jx", "");
+            if (info.jx != null && info.jx.length() > 0) {
+                SpiderLog.log("native playinfo jx=" + info.jx);
+            }
+            // 第 11 期 fix21：header 可以是对象，也可以是字符串
+            //（jar 自己的 Youtube.java 就是把 headerJson.toString()
+            // 字符串放进结果）。字符串时先当 JSON 解析，解析失败就忽略，
+            // 不崩。之前 optJSONObject 直接返回 null，UA/Referer 被
+            // 悄悄丢掉，CDN 会 403。
+            JSONObject headerObj = obj.optJSONObject("header");
+            if (headerObj == null) {
+                String headerStr = obj.optString("header", "");
+                if (headerStr != null && headerStr.length() > 0) {
+                    try {
+                        headerObj = new JSONObject(headerStr);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            info.headers = headersToMap(headerObj);
         } catch (Throwable ignored) {
         }
         return info;
