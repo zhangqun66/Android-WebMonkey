@@ -6,12 +6,14 @@ import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -44,6 +46,9 @@ import dev.jdtech.mpv.MPVLib;
  *
  * 失败时弹选择框：内置播放 / 网页播放 / 外部播放器 / 知道了。
  * 本页只有暂停/下一集/换播放器；倍速、后台播放、小窗只在老播放器里有。
+ *
+ * fix7：parse==1 不再直接跳过——地址本身是媒体就直接播，否则启动内置
+ * WebView（SpiderSniffer）嗅探出真地址再播，20 秒嗅不到走失败选择框。
  */
 public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.Callback {
 
@@ -65,7 +70,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     // 老播放页跳过来时只带这一个已解析地址，直接播，不再解析。
     private String playUrl = "";
-    // 本集实际要播的地址（解析后；parse==1 时这里是解析链接，只给外部用，不进 mpv）。
+    // 本集实际要播的地址（解析后；parse==1 时这里先是解析链接，嗅探出真地址后再换成它）。
     private String currentPlayUrl = "";
     private Map<String, String> playHeaders = new HashMap<String, String>();
 
@@ -79,6 +84,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 选择框（失败框 / 换播放器框）同一时间只弹一个。
     private boolean dialogShown = false;
 
+    // 根布局（嗅探 WebView 要挂在这里面）。
+    private FrameLayout root;
+    // parse==1 时启动的内置 WebView 嗅探器。
+    private SpiderSniffer sniffer;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -91,6 +101,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             epName = safeStr(in.getStringExtra("epName"));
             playUrl = safeStr(in.getStringExtra("playUrl"));
             epIndex = in.getIntExtra("epIndex", 0);
+            // 老播放页跳过来的直传路径带的 header（没有就不设）。
+            String extraUa = safeStr(in.getStringExtra("userAgent"));
+            String extraRef = safeStr(in.getStringExtra("referer"));
+            if (extraUa.length() > 0) playHeaders.put("User-Agent", extraUa);
+            if (extraRef.length() > 0) playHeaders.put("Referer", extraRef);
             try {
                 Object o = in.getSerializableExtra("eps");
                 if (o instanceof ArrayList) {
@@ -104,7 +119,21 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         SpiderLog.log("native mpvplayer open site=" + siteKey + " flag=" + flag
                 + " ep=" + epName + " idx=" + epIndex + " url=" + logUrl);
 
-        FrameLayout root = new FrameLayout(this);
+        // 第 7 期 fix7：和家里三个 XML 页一样，内容不压状态栏/导航栏。
+        // 这页是代码建布局，之前没这段设置，画面直接顶到状态栏下面。
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(0xFF000000);
+            getWindow().setNavigationBarColor(0xFF000000);
+        }
+
+        root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
         root.setBackgroundColor(0xFF000000);
         surfaceView = new SurfaceView(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(
@@ -166,9 +195,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             setButtonsEnabled(false);
             resolveEpisode(epUrl, epIndex);
         } else if (playUrl.length() > 0) {
-            // 老播放页跳过来的直接地址：不用解析。
+            // 老播放页跳过来的直接地址：是媒体就直接播，不是就嗅探。
             currentPlayUrl = playUrl;
-            initMpv();
+            playCandidateUrl(playUrl, 0);
         } else {
             SpiderLog.log("native mpvplayer fail no url");
             Toast.makeText(this, "没有可播放的链接", Toast.LENGTH_SHORT).show();
@@ -228,31 +257,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                                         + (err.length() > 0 ? "\n" + err : ""));
                                 return;
                             }
-                            // parse==1 不是直链，不进 mpv；地址留着给外部/网页用。
-                            currentPlayUrl = info.url;
-                            if (info.parse == 1) {
-                                SpiderLog.log("native mpvplayer parse=1 skip mpv");
-                                showFailDialog("这个地址需要经过解析才能播放，MPV 播不了。");
-                                return;
-                            }
                             playHeaders = info.headers == null
                                     ? new HashMap<String, String>() : info.headers;
                             epUrl = targetEpUrl;
                             epIndex = targetIndex;
-                            setButtonsEnabled(true);
-                            if (mpv == null) {
-                                // 第一集：先解析、再建 MPV（header 要在 init 前设进去）。
-                                initMpv();
-                            } else {
-                                // 切集：直接换地址。
-                                try {
-                                    fileLoaded = false;
-                                    paused = false;
-                                    mpv.command(new String[]{"loadfile", currentPlayUrl});
-                                } catch (Throwable e) {
-                                    showFailDialog("loadfile 失败：" + e.getMessage());
-                                }
-                            }
+                            currentPlayUrl = info.url;
+                            // 第 7 期 fix7：parse==1 不再直接跳过——先看地址本身是不是
+                            // 媒体，是就直接播；不是就启动内置 WebView 嗅探出真地址再播。
+                            playCandidateUrl(info.url, info.parse);
                         }
                     });
                 } catch (final Throwable e) {
@@ -272,6 +284,87 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 showFailDialog(reason);
             }
         });
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 候选地址统一入口 + 内置 WebView 嗅探（第 7 期 fix7）
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * 拿到候选地址后统一走这里：本身是媒体地址就直接播（带 header）；
+     * 不是就启动内置 WebView 嗅探出真地址再播。解析路径和直传路径都走这里，
+     * 下一集切集也一样。
+     */
+    private void playCandidateUrl(String url, int parse) {
+        if (destroyed || isFinishing()) return;
+        if (url == null || url.length() == 0) {
+            showFailDialog("没有拿到播放地址");
+            return;
+        }
+        if (SpiderSniffer.isMediaUrl(url)) {
+            currentPlayUrl = url;
+            setButtonsEnabled(true);
+            if (mpv == null) {
+                // 第一集：先解析、再建 MPV（header 要在 init 前设进去）。
+                initMpv();
+            } else {
+                // 切集：直接换地址。
+                try {
+                    fileLoaded = false;
+                    paused = false;
+                    mpv.command(new String[]{"loadfile", currentPlayUrl});
+                } catch (Throwable e) {
+                    showFailDialog("loadfile 失败：" + e.getMessage());
+                }
+            }
+            return;
+        }
+        // 不是媒体地址：启动嗅探。
+        if (parse == 1) {
+            SpiderLog.log("native mpvplayer parse=1 sniff start");
+        } else {
+            String u = url.length() > 120 ? url.substring(0, 120) : url;
+            SpiderLog.log("native mpvplayer sniff start url=" + u);
+        }
+        startSniff(url);
+    }
+
+    /** 启动内置 WebView 嗅探：1px 隐形 WebView 加载解析页，拦截其中的媒体地址。 */
+    private void startSniff(String url) {
+        destroySniffer();
+        resolving = true;
+        setButtonsEnabled(false);
+        sniffer = new SpiderSniffer(this, root, new SpiderSniffer.Listener() {
+            @Override
+            public void onFound(final String foundUrl) {
+                if (destroyed || isFinishing()) return;
+                resolving = false;
+                String u = foundUrl.length() > 120 ? foundUrl.substring(0, 120) : foundUrl;
+                SpiderLog.log("native mpvplayer sniff found url=" + u);
+                setButtonsEnabled(true);
+                playCandidateUrl(foundUrl, 0);
+            }
+
+            @Override
+            public void onTimeout() {
+                if (destroyed || isFinishing()) return;
+                resolving = false;
+                SpiderLog.log("native mpvplayer sniff timeout");
+                showFailDialog("嗅探超时，没有找到播放地址。");
+            }
+        });
+        sniffer.start(url, playHeaders);
+    }
+
+    /** 销毁嗅探器（可重复调）。 */
+    private void destroySniffer() {
+        if (sniffer != null) {
+            try {
+                sniffer.destroy();
+            } catch (Throwable ignored) {
+            }
+            sniffer = null;
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -599,6 +692,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     @Override
     protected void onDestroy() {
+        destroySniffer();
         destroyMpv();
         super.onDestroy();
     }

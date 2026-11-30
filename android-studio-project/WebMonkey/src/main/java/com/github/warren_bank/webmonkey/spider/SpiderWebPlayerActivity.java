@@ -1,9 +1,11 @@
 package com.github.warren_bank.webmonkey.spider;
 
 import android.app.Activity;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -51,7 +53,21 @@ public class SpiderWebPlayerActivity extends Activity {
         String logUrl = url.length() > 120 ? url.substring(0, 120) : url;
         SpiderLog.log("native webplayer open url=" + logUrl);
 
+        // 第 7 期 fix7：和家里三个 XML 页一样，内容不压状态栏/导航栏。
+        // 这页是代码建布局，之前没这段设置，画面直接顶到状态栏下面。
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(0xFF000000);
+            getWindow().setNavigationBarColor(0xFF000000);
+        }
+
         root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
         webView = new WebView(this);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

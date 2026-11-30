@@ -1,0 +1,231 @@
+package com.github.warren_bank.webmonkey.spider;
+
+import android.app.Activity;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * SpiderSniffer：第 7 期 fix7，内置 WebView 嗅探器。
+ *
+ * 背景：playerContent 返回 parse==1 时，spider 认为这个地址“需要经过解析
+ * 才能播”（要走 TVBox 的解析接口 jx），我们应用里根本没有解析服务，
+ * fix6 遇到 parse==1 就直接跳过、弹“MPV 播不了”。用户改了方向：
+ * 遇到 parse==1，先启动内部 WebView 加载这个解析页，嗅探出里面真正的
+ * 媒体地址，再交给 MPV 播。
+ *
+ * 做法：建一个 1x1 像素、不可见的 WebView，挂在播放页的根布局里
+ * （必须挂在布局里 JS 才能正常跑，不要用 GONE）；用解析页的 header
+ * 当初始请求头加载解析页；WebViewClient 的 shouldInterceptRequest
+ * （两个签名都重写）和 shouldOverrideUrlLoading 拦截其中的媒体地址，
+ * 只取第一个；20 秒没嗅到就超时。所有回调都在主线程回。
+ *
+ * 注意：有些解析页是 JS 发请求取 JSON 再拼出地址的，网络层嗅不到那种，
+ * 超时后走失败选择框——这是已知限制，见 APPLY 文档。
+ * Java 8、无 lambda、无 androidx。
+ */
+public class SpiderSniffer {
+
+    /** 嗅探结果回调（都在主线程回）。 */
+    public interface Listener {
+        /** 嗅到第一个媒体地址。 */
+        void onFound(String url);
+
+        /** 20 秒内没嗅到。 */
+        void onTimeout();
+    }
+
+    private static final long TIMEOUT_MS = 20000;
+
+    private final Activity activity;
+    private final FrameLayout parent;
+    private final Listener listener;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private WebView webView;
+    private Runnable timeoutTask;
+    private boolean done = false;
+    private boolean destroyed = false;
+
+    public SpiderSniffer(Activity activity, FrameLayout parent, Listener listener) {
+        this.activity = activity;
+        this.parent = parent;
+        this.listener = listener;
+    }
+
+    /**
+     * 判断一个地址本身是不是媒体地址：去掉 ? 查询串和 # 锚点后再看后缀。
+     * （这样 ".m3u8?xxx" 这种带参地址也能认出来。）
+     */
+    public static boolean isMediaUrl(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase();
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        int h = lower.indexOf('#');
+        if (h >= 0) lower = lower.substring(0, h);
+        return lower.endsWith(".m3u8") || lower.endsWith(".mp4") || lower.endsWith(".flv")
+                || lower.endsWith(".mkv") || lower.endsWith(".mov");
+    }
+
+    /** 开始嗅探：必须在主线程调。 */
+    public void start(final String url, final Map<String, String> headers) {
+        if (destroyed || done) return;
+        try {
+            webView = new WebView(activity);
+            WebSettings settings = webView.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            // 解析页有时认 UA，有就用 playerContent 给的，没有就用 WebView 默认的。
+            String ua = findHeader(headers, "User-Agent");
+            if (ua != null && ua.length() > 0) settings.setUserAgentString(ua);
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view,
+                        WebResourceRequest request) {
+                    if (request != null && request.getUrl() != null) {
+                        checkHit(request.getUrl().toString());
+                    }
+                    // 只记录、不拦截：返回 null 让请求正常走。
+                    return null;
+                }
+
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                    checkHit(url);
+                    return null;
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    if (request != null && request.getUrl() != null
+                            && isMediaUrl(request.getUrl().toString())) {
+                        checkHit(request.getUrl().toString());
+                        return true;
+                    }
+                    return false;
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                    if (isMediaUrl(url)) {
+                        checkHit(url);
+                        return true;
+                    }
+                    return false;
+                }
+            });
+            // 1x1 像素、不可见：必须挂在布局里 JS 才能正常跑，不要用 GONE。
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
+            webView.setLayoutParams(lp);
+            webView.setVisibility(View.INVISIBLE);
+            parent.addView(webView);
+            // 初始请求带上 playerContent 的 header（Referer 之类解析页可能要认）。
+            Map<String, String> extra = headers == null
+                    ? new HashMap<String, String>() : headers;
+            webView.loadUrl(url, extra);
+            timeoutTask = new Runnable() {
+                @Override
+                public void run() {
+                    onTimeoutInner();
+                }
+            };
+            handler.postDelayed(timeoutTask, TIMEOUT_MS);
+        } catch (Throwable e) {
+            SpiderLog.log("native sniffer fail start " + e);
+            destroy();
+            postTimeout();
+        }
+    }
+
+    /** 命中一个媒体地址：只取第一个，其余忽略（拦截在 IO 线程跑，所以要同步）。 */
+    private synchronized void checkHit(final String url) {
+        if (done || destroyed) return;
+        if (!isMediaUrl(url)) return;
+        done = true;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                cleanupWebView();
+                if (listener != null) listener.onFound(url);
+            }
+        });
+    }
+
+    /** 20 秒超时回调（主线程）。 */
+    private synchronized void onTimeoutInner() {
+        if (done || destroyed) return;
+        done = true;
+        cleanupWebView();
+        postTimeout();
+    }
+
+    private void postTimeout() {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (listener != null) listener.onTimeout();
+            }
+        });
+    }
+
+    /** 停掉并销毁嗅探 WebView（主线程调；可重复调）。 */
+    private void cleanupWebView() {
+        if (timeoutTask != null) {
+            handler.removeCallbacks(timeoutTask);
+            timeoutTask = null;
+        }
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+            } catch (Throwable ignored) {
+            }
+            try {
+                ViewGroup p = (ViewGroup) webView.getParent();
+                if (p != null) p.removeView(webView);
+            } catch (Throwable ignored) {
+            }
+            try {
+                webView.destroy();
+            } catch (Throwable ignored) {
+            }
+            webView = null;
+        }
+    }
+
+    /**
+     * 销毁嗅探器：页面退出 / 返回键时调；可重复调；销毁后不再回调 listener。
+     * 可能在任意线程调，清理动作走 UI 线程。
+     */
+    public synchronized void destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        done = true;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                cleanupWebView();
+            }
+        });
+    }
+
+    /** header 的 key 大小写都要认（User-Agent / user-agent 都是它）。 */
+    private static String findHeader(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) return e.getValue();
+        }
+        return null;
+    }
+}

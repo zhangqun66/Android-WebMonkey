@@ -866,10 +866,25 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         try {
             Intent intent = new Intent(this, SpiderMpvPlayerActivity.class);
             intent.putExtra("playUrl", url);
+            // 第 7 期 fix7：直传路径也把 header 带过去，不然需要 Referer 的源
+            // 在 MPV 里会报 -13（MPV_ERROR_LOADING_FAILED）。
+            String ua = findPlayHeader("User-Agent");
+            if (ua != null && ua.length() > 0) intent.putExtra("userAgent", ua);
+            String ref = findPlayHeader("Referer");
+            if (ref != null && ref.length() > 0) intent.putExtra("referer", ref);
             startActivity(intent);
         } catch (Throwable e) {
             Toast.makeText(this, "打不开 MPV 播放：" + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /** header 的 key 大小写都要认（User-Agent / user-agent 都是它）。 */
+    private String findPlayHeader(String name) {
+        if (playHeaders == null) return null;
+        for (Map.Entry<String, String> e : playHeaders.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) return e.getValue();
+        }
+        return null;
     }
 
     private void openExternal(String url) {
