@@ -548,11 +548,11 @@ public class SpiderHomeActivity extends Activity {
                         postHomeError(seq, "站点列表为空，请检查线路配置", "");
                         return;
                     }
-                    // 第 11 期 fix2：先把本次扫到的 py/js/cj 动态站点并进当前配置
-                    // （现场重扫、无缓存、异常不抛），再按 pendingPick / 上次选中定位。
-                    // applyLine 里已经并过一次，这里再并一次是防两件事：
-                    // (1) applyLine 失败时留的是旧配置，刚放进 /lz/py/sy/ 的 .py 不在里面，
-                    //     选了也定位不到、回落默认源；(2) 换线路之后才放进来的新文件。
+                    // 第 11 期 fix12：把缓存的 py/js/cj 动态站点并进当前配置
+                    // （进程内一次性缓存，不扫磁盘；异常不抛），再按 pendingPick /
+                    // 上次选中定位。applyLine 里已经并过一次，这里再并一次是防
+                    // applyLine 失败时留的是旧配置，动态站点不在里面，选了也
+                    // 定位不到、回落默认源。
                     try {
                         SpiderSources.mergeDynamicSites(api.getConfig());
                         SpiderLog.log("native home pick merge done sites=" + api.getConfig().getSites().size());
@@ -715,7 +715,7 @@ public class SpiderHomeActivity extends Activity {
         pillName.setTextColor(theme.text);
     }
 
-    /** 点源药丸打开源选择弹窗：工作线程现场重扫，再回主线程弹。 */
+    /** 点源药丸打开源选择弹窗：分组走进程内一次性缓存（fix12，不再扫磁盘），工作线程里取好再回主线程弹。 */
     private void openSourcePicker() {
         if (sites == null || sites.isEmpty()) {
             Toast.makeText(this, "还没有站点", Toast.LENGTH_SHORT).show();
@@ -736,7 +736,6 @@ public class SpiderHomeActivity extends Activity {
         } else {
             tabType = type;
         }
-        Toast.makeText(this, "正在扫描数据源…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
             public void run() {

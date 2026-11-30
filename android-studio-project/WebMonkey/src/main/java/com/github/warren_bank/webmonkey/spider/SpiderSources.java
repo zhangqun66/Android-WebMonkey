@@ -24,12 +24,11 @@ import java.util.TreeSet;
  * SpiderSources：源分组后端（Phase 11，不碰 UI）。
  *
  * 五组固定顺序 host、py、js、cj、xl，空组也保留。
- * scanGroups 每次调用都重新扫磁盘（py/js 目录 + cj.json + 线路文件），不缓存
- * ——用户刚放进 Termux 的 .py，打开源弹窗就能看见（这条是用户明确要求的，不动）。
- * mergeDynamicSites（loadHome/applyLine 里调的合并）第 11 期 fix9 起带缓存：
- * 缓存键是 py/js 目录 mtime + 各自文件个数 + cj.json mtime + 长度，没变就复用
- * 上次的 Site 列表（Site 没有 setter，复用安全），变了（新文件放进来、文件删掉、
- * cj.json 改了）就重新扫——新文件照样不用重启就能看见，只是切源时不再白扫两遍。
+ * 第 11 期 fix12：只进应用扫一次——py/js 目录、cj.json、线路文件在进程内
+ * 第一次调到时全量扫一遍并缓存，之后所有调用（切源、开源弹窗、loadHome）
+ * 都直接用缓存，不读目录、不 stat、不重新解析 cj.json。应用重启（冷启动）
+ * 重新扫一次；运行中放进来的新文件要重启应用才可见（用户 2026-11-30 明确要求）。
+ * （fix9 的 mtime 缓存已撤掉：它每次切源仍要 stat 目录、仍会走合并逻辑。）
  * 第 11 期 fix2：弹窗改成 [线路]/Py/Js/采集源 4 个 tab，xl 组不再单独
  * 展示（线路文件本身就是 xl 的来源，[线路] tab 一级就是它），后端照旧。
  * 所有 IO 调用方都在工作线程，这里不自己开线程。
@@ -90,8 +89,11 @@ public class SpiderSources {
     // 扫描
     // ---------------------------------------------------------------------------------------------
 
-    /** 每次调用都重新扫磁盘（py/js 目录 + cj.json + 线路文件），不缓存、不只扫一次。必须在工作线程调用。 */
+    /** 源弹窗的分组。host 组每次用传进来的站列表现拼（内存里已有，不读磁盘；
+     * 换线路后宿主站会变，不能缓存）；py/js/cj/xl 四组走进程内一次性缓存
+     * （第一次调用时全量扫一遍，之后直接用缓存，不再扫磁盘）。 */
     public static List<Group> scanGroups(Context ctx, List<Site> hostSites) {
+        ensureDynamicScanned();
         List<Group> groups = new ArrayList<Group>();
 
         List<Source> host = new ArrayList<Source>();
@@ -105,23 +107,39 @@ public class SpiderSources {
         }
         groups.add(new Group(TYPE_HOST, "宿主", host));
 
-        List<Source> py = scanDirSources(PY_DIR, ".py", TYPE_PY);
-        SpiderLog.log("native sources py scan dir=" + PY_DIR + " count=" + py.size());
-        groups.add(new Group(TYPE_PY, "Py", py));
-
-        List<Source> js = scanDirSources(JS_DIR, ".js", TYPE_JS);
-        SpiderLog.log("native sources js scan dir=" + JS_DIR + " count=" + js.size());
-        groups.add(new Group(TYPE_JS, "Js", js));
-
-        List<Source> cj = scanCjSources();
-        SpiderLog.log("native sources cj scan file=" + CJ_FILE + " count=" + cj.size());
-        groups.add(new Group(TYPE_CJ, "采集源", cj));
-
-        List<Source> xl = scanXlSources();
-        SpiderLog.log("native sources xl scan count=" + xl.size());
-        groups.add(new Group(TYPE_XL, "额外线路", xl));
+        // 列表给一份浅拷贝：Source 本身不可变，调用方只读；拷贝防以后有人原地改列表动了缓存。
+        groups.add(new Group(TYPE_PY, "Py", new ArrayList<Source>(cachedPy)));
+        groups.add(new Group(TYPE_JS, "Js", new ArrayList<Source>(cachedJs)));
+        groups.add(new Group(TYPE_CJ, "采集源", new ArrayList<Source>(cachedCj)));
+        groups.add(new Group(TYPE_XL, "额外线路", new ArrayList<Source>(cachedXl)));
 
         return groups;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 第 11 期 fix12：进程内一次性扫描
+    // ---------------------------------------------------------------------------------------------
+
+    /** 第 11 期 fix12：进应用后第一次调到时全量扫一次并缓存，之后直接用缓存。 */
+    private static boolean dynamicScanned = false;
+    private static List<Source> cachedPy = null;
+    private static List<Source> cachedJs = null;
+    private static List<Source> cachedCj = null;
+    private static List<Source> cachedXl = null;
+
+    /** 只扫一次：第一次调用时扫 py/js 目录、cj.json、线路文件并缓存；之后直接返回。 */
+    private static synchronized void ensureDynamicScanned() {
+        if (dynamicScanned) return;
+        cachedPy = scanDirSources(PY_DIR, ".py", TYPE_PY);
+        SpiderLog.log("native sources py scan dir=" + PY_DIR + " count=" + cachedPy.size());
+        cachedJs = scanDirSources(JS_DIR, ".js", TYPE_JS);
+        SpiderLog.log("native sources js scan dir=" + JS_DIR + " count=" + cachedJs.size());
+        cachedCj = scanCjSources();
+        SpiderLog.log("native sources cj scan file=" + CJ_FILE + " count=" + cachedCj.size());
+        cachedXl = scanXlSources();
+        SpiderLog.log("native sources xl scan count=" + cachedXl.size());
+        dynamicScanned = true;
+        SpiderLog.log("native sources scan once done");
     }
 
     /** 扫一个目录下的 *.py / *.js：每个文件一个源，名字=文件名去掉后缀，key=绝对路径，按文件名排序。 */
@@ -210,11 +228,12 @@ public class SpiderSources {
         return out;
     }
 
-    /** 把本次扫到的 py/js/cj 站点并进 config（host 在前，按 key 去重）。供 SpiderLine.applyLine 调用。 */
+    /** 把缓存的 py/js/cj 站点并进 config（host 在前，按 key 去重）。供 SpiderLine.applyLine 调用。
+     * 第 11 期 fix12：只用进程内一次性缓存，不扫磁盘、不 stat、不重新解析 cj.json。 */
     public static void mergeDynamicSites(SpiderConfig config) {
         if (config == null) return;
         try {
-            // 已有的 key（host 在前）一个不碰，只追加本次扫到、且 config 里还没有的动态站点。
+            // 已有的 key（host 在前）一个不碰，只追加缓存里有、且 config 里还没有的动态站点。
             Set<String> existing = new HashSet<String>();
             List<Site> sites = config.getSites();
             if (sites != null) {
@@ -223,34 +242,11 @@ public class SpiderSources {
                     if (s != null && s.getKey() != null) existing.add(s.getKey());
                 }
             }
-            List<Site> dyn;
-            String key = mergeKey();
-            if (key != null && key.equals(lastMergeKey) && lastMergeSites != null) {
-                // 第 11 期 fix9：文件没变，复用上次扫到的 Site 列表，不再重读 cj.json、
-                // 不再重列 77 个 py + 30 个 js。loadHome 每次切源都调这里，之前一次
-                // 切源要扫两遍（applyLine 里一遍、loadHome 里又一遍）。
-                dyn = lastMergeSites;
-                SpiderLog.log("native sources merge cache hit key=" + key);
-            } else {
-                List<Site> scanned = new ArrayList<Site>();
-                List<Source> py = scanDirSources(PY_DIR, ".py", TYPE_PY);
-                List<Source> js = scanDirSources(JS_DIR, ".js", TYPE_JS);
-                List<Source> cj = scanCjSources();
-                for (int i = 0; i < py.size(); i++) {
-                    if (py.get(i).site != null) scanned.add(py.get(i).site);
-                }
-                for (int i = 0; i < js.size(); i++) {
-                    if (js.get(i).site != null) scanned.add(js.get(i).site);
-                }
-                for (int i = 0; i < cj.size(); i++) {
-                    if (cj.get(i).site != null) scanned.add(cj.get(i).site);
-                }
-                if (key != null) {
-                    lastMergeKey = key;
-                    lastMergeSites = scanned;
-                }
-                dyn = scanned;
-            }
+            ensureDynamicScanned();
+            List<Site> dyn = new ArrayList<Site>();
+            appendCachedSites(dyn, cachedPy);
+            appendCachedSites(dyn, cachedJs);
+            appendCachedSites(dyn, cachedCj);
             int added = 0;
             for (int i = 0; i < dyn.size(); i++) {
                 Site site = dyn.get(i);
@@ -266,38 +262,13 @@ public class SpiderSources {
         }
     }
 
-    // 第 11 期 fix9：mergeDynamicSites 的缓存键（见上面注释）。算键本身只要几次
-    // stat（目录 mtime + 文件个数 + cj.json mtime/长度），不读文件内容；
-    // .py 内容改了不影响键——Site 条目只含路径和名字，脚本内容 spider 用时现读。
-    private static String lastMergeKey = null;
-    private static List<Site> lastMergeSites = null;
-
-    private static String mergeKey() {
-        try {
-            File pyDir = new File(PY_DIR);
-            File jsDir = new File(JS_DIR);
-            File cj = new File(CJ_FILE);
-            return pyDir.lastModified() + "|" + countSuffixFiles(pyDir, ".py")
-                    + "|" + jsDir.lastModified() + "|" + countSuffixFiles(jsDir, ".js")
-                    + "|" + cj.lastModified() + "|" + cj.length();
-        } catch (Throwable ignored) {
-            return null;
+    /** 把一组缓存 Source 里的 Site 抄进列表（Source/Site 没有 setter，复用安全）。 */
+    private static void appendCachedSites(List<Site> out, List<Source> cached) {
+        if (out == null || cached == null) return;
+        for (int i = 0; i < cached.size(); i++) {
+            Source src = cached.get(i);
+            if (src != null && src.site != null) out.add(src.site);
         }
-    }
-
-    private static int countSuffixFiles(File dir, String suffix) {
-        int n = 0;
-        try {
-            File[] files = dir.listFiles();
-            if (files == null) return 0;
-            String lowerSuffix = suffix.toLowerCase();
-            for (int i = 0; i < files.length; i++) {
-                File f = files[i];
-                if (f.isFile() && f.getName().toLowerCase().endsWith(lowerSuffix)) n++;
-            }
-        } catch (Throwable ignored) {
-        }
-        return n;
     }
 
     // ---------------------------------------------------------------------------------------------

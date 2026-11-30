@@ -99,12 +99,18 @@ public class SpiderLine {
         SpiderLog.log("native line saved: " + line.toPref());
     }
 
+    // 第 11 期 fix12：线路文件列表只扫一次（进应用后第一次），之后用缓存；
+    // 应用重启重新扫。运行中放进来的新线路文件要重启才可见。
+    private static List<Line> cachedLocalLines = null;
+
     /**
      * 扫本地线路文件：/storage/emulated/0/lz/ 和 /storage/emulated/0/Download/
      * 里的 *.json。没有“所有文件访问”权限时 File.listFiles() 直接返回 null，
      * 调用方只会看到内置项，不报错。
+     * 第 11 期 fix12：第一次调用时全量扫一遍并缓存，之后直接用缓存，不再扫磁盘。
      */
-    public static List<Line> scanLocalLines() {
+    public static synchronized List<Line> scanLocalLines() {
+        if (cachedLocalLines != null) return new ArrayList<Line>(cachedLocalLines);
         List<Line> out = new ArrayList<Line>();
         String[] dirs = new String[] {
                 "/storage/emulated/0/lz/",
@@ -130,7 +136,8 @@ public class SpiderLine {
                 return a.name.compareToIgnoreCase(b.name);
             }
         });
-        return out;
+        cachedLocalLines = out;
+        return new ArrayList<Line>(out);
     }
 
     /** 有没有“所有文件访问”权限（API 30+ 才有这个概念，低版本直接算有）。 */

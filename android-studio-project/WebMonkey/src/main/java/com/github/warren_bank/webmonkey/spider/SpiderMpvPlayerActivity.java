@@ -12,6 +12,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.drawable.ColorDrawable;
@@ -124,6 +125,17 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 全屏模式：0 正常，1 横屏全屏（宽视频），2 竖屏放大（竖视频，不旋转）。
     private int fullscreenMode = 0;
     private boolean inPip = false;
+    // 第 11 期 fix12：播放比例档位（0 自动 / 1 4:3 / 2 16:9 / 3 全框），
+    // 记在 SharedPreferences "spider_ui" 的 "mpv_aspect_mode" 里，
+    // 重进播放页、旋转、切集都保持，不回自动。
+    private static final int ASPECT_AUTO = 0;
+    private static final int ASPECT_4_3 = 1;
+    private static final int ASPECT_16_9 = 2;
+    private static final int ASPECT_FILL = 3;
+    private static final String[] ASPECT_LABELS =
+            new String[]{"自动", "4:3", "16:9", "全框"};
+    private int aspectMode = ASPECT_AUTO;
+    private TextView icAspect;
     // FILE_LOADED 拿到的视频实际宽高（全屏判断和视频窗口比例用）。
     private int videoW = 0;
     private int videoH = 0;
@@ -166,6 +178,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         public void run() {
             updateProgress();
             handler.postDelayed(this, 500);
+        }
+    };
+    // fix12：小窗 surface 重挂的防抖任务（窗口动画里 surface 尺寸连变，
+    // 每次都 detach/attach 会闪；只挂最后一次）。
+    private Runnable pipReattachRunnable = new Runnable() {
+        @Override
+        public void run() {
+            reattachSurfaceForPip();
         }
     };
 
@@ -219,6 +239,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 第 11 期 fix7：小窗不显示 Activity 标题——manifest 的 label 已清空，
         // 这里运行时标题也清掉，防止按运行时标题显示的 ROM 仍有“影视”二字。
         setTitle("");
+        aspectMode = loadAspectMode();
         Intent in = getIntent();
         if (in != null) {
             siteKey = safeStr(in.getStringExtra("siteKey"));
@@ -443,6 +464,17 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         bottomBar.addView(icSettings);
         bottomBar.addView(icFull);
         bottomBar.addView(icPip);
+        // fix12：比例按钮（自动 / 4:3 / 16:9 / 全框），点一下循环切一档。
+        icAspect = makeIcon(ASPECT_LABELS[aspectMode]);
+        icAspect.setTextSize(13);
+        icAspect.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cycleAspectMode();
+                scheduleAutoHide();
+            }
+        });
+        bottomBar.addView(icAspect);
         videoBox.addView(bottomBar, bottomLp);
         // 第 10 期：暂停时画面中央的大 ▶（播起来就藏；点它恢复播放）。
         tvCenterPlay = new TextView(this);
@@ -501,6 +533,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 if (icSettings != null) icSettings.setEnabled(enabled);
                 if (icFull != null) icFull.setEnabled(enabled);
                 if (icPip != null) icPip.setEnabled(enabled);
+                if (icAspect != null) icAspect.setEnabled(enabled);
             }
         });
     }
@@ -699,6 +732,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             // layoutSurfaceToVideoAspect() 会把 surface 本身按视频比例定尺寸，
             // 这里再加一道保险，两处一起保证画面不变形。
             mpv.setOptionString("keepaspect", "yes");
+            // fix12：建 MPV 时就按保存的比例档位设选项（4:3/16:9/全框），
+            // 不然每次进播放页都要先播一会儿自动比例、再被档位纠过来。
+            applyAspectModeAtInit();
             // 第 7 期 fix9：libmpv 内嵌的 mbedTLS 在 Android 上没有可用 CA 证书包，
             // 所有 https 流都会报 "TLS certificate verification failed"（fix8 日志实测：
             // "[e][curl] TLS certificate verification failed."），mpv 自己也提示
@@ -1522,7 +1558,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         if (videoBox == null) return;
         ViewGroup.LayoutParams lp = videoBox.getLayoutParams();
         if (lp == null) return;
-        if (fullscreenMode != 0 || inPip) {
+        if (fullscreenMode != 0 || isPipNow()) {
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             videoBox.setLayoutParams(lp);
         } else {
@@ -1567,17 +1603,19 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         FrameLayout.LayoutParams lp =
                 (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
         if (lp == null) return;
-        // 第 11 期 fix11：小窗只剩画面下半截的修法。
-        // 之前小窗也走下面按 videoBox 尺寸算固定像素的路：进小窗时窗口尺寸是
-        // 系统随后才改的，surfaceChanged / videoBox.post() 的回调可能拿到
-        // 进小窗前的旧 videoBox 尺寸，surface 就被定成旧尺寸的固定像素、
-        // 再也不跟着小窗变，窗口一缩画面只剩下一半（用户截图：小窗上半截
-        // 是均匀的 (26,27,32) 纯色区、下半截才有画面；fix9/fix10 的注释也
-        // 承认这条路存在“回调跑在重布局之前、拿到旧尺寸”的竞态）。
-        // 小窗根本不需要这套算术：enterPip() 已经按视频比例定了小窗窗口
-        // 比例，surface 回到 MATCH_PARENT、跟着 videoBox 走就行，MPV 的
-        // keepaspect=yes 会在 surface 里自己留黑边、绝不拉伸。
-        if (inPip) {
+        // 第 11 期 fix11（已证伪：2026-11-30 用户用 #58 包测过，小窗仍是一半）：
+        // 它以为根因是 surface 被定成旧尺寸固定像素、改回 MATCH_PARENT 就好；
+        // 但 View 尺寸对了、VO 的渲染窗口还是旧的大尺寸，帧照样只画一半。
+        // 真修在 onPictureInPictureModeChanged 的延迟重 attach（见下）。
+        // fix12：小窗只剩一半，fix11 没修对——它只改了 View 的布局尺寸
+        // （MATCH_PARENT），但 MPV 的 VO 拿着的还是进小窗前那个大 surface
+        // 的尺寸在画：View 变小了、VO 的渲染窗口没变，帧只画在 surface 下半截。
+        // 只改 View 尺寸修不了 VO，必须让 MPV 按小窗尺寸重新协商——见
+        // onPictureInPictureModeChanged 里的 500ms 延迟重 attach。这里只管
+        // View 摆法：小窗 surface 回 MATCH_PARENT 跟着 videoBox 走
+        // （enterPip 已按视频比例定好小窗窗口比例）；keepaspect 按档位来，
+        // 全框档位下小窗也拉满（applyAspectMode 里设）。
+        if (isPipNow()) {
             if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
                     || lp.height != ViewGroup.LayoutParams.MATCH_PARENT
                     || lp.gravity != Gravity.CENTER) {
@@ -1585,13 +1623,32 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
                 lp.gravity = Gravity.CENTER;
                 surfaceView.setLayoutParams(lp);
-                SpiderLog.log("native mpvplayer pip surface match_parent box="
-                        + videoBox.getWidth() + "x" + videoBox.getHeight()
-                        + " video=" + videoW + "x" + videoH);
             }
             return;
         }
-        if (videoW <= 0 || videoH <= 0) {
+        // fix12：全框档位 surface 直接铺满 videoBox（MPV 的 keepaspect=no
+        // 负责拉伸，视频拉满窗口）。
+        if (aspectMode == ASPECT_FILL) {
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.gravity != Gravity.CENTER) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.gravity = Gravity.CENTER;
+                surfaceView.setLayoutParams(lp);
+            }
+            return;
+        }
+        // 目标比例：强制档位用强制比，自动档用视频原始比；还没拿到视频尺寸时铺满。
+        double targetRatio = -1;
+        if (aspectMode == ASPECT_4_3) {
+            targetRatio = 4.0 / 3.0;
+        } else if (aspectMode == ASPECT_16_9) {
+            targetRatio = 16.0 / 9.0;
+        } else if (videoW > 0 && videoH > 0) {
+            targetRatio = videoW / (double) videoH;
+        }
+        if (targetRatio <= 0) {
             if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
                     || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
                 lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -1605,10 +1662,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         int bh = videoBox.getHeight();
         if (bw <= 0 || bh <= 0) return;
         int sw = bw;
-        int sh = (int) (bw * (videoH / (double) videoW));
+        int sh = (int) (bw / targetRatio);
         if (sh > bh) {
             sh = bh;
-            sw = (int) (bh * (videoW / (double) videoH));
+            sw = (int) (bh * targetRatio);
         }
         if (lp.width != sw || lp.height != sh) {
             lp.width = sw;
@@ -2097,8 +2154,88 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
     }
 
+    /** 读保存的比例档位（越界就回自动）。 */
+    private int loadAspectMode() {
+        try {
+            SharedPreferences p = getSharedPreferences(SpiderTheme.PREFS,
+                    Context.MODE_PRIVATE);
+            int m = p.getInt("mpv_aspect_mode", ASPECT_AUTO);
+            if (m < ASPECT_AUTO || m > ASPECT_FILL) m = ASPECT_AUTO;
+            return m;
+        } catch (Throwable ignored) {
+            return ASPECT_AUTO;
+        }
+    }
+
+    /** 比例按钮：自动 → 4:3 → 16:9 → 全框 → 自动；档位记下来，下次进播放页还用它。 */
+    private void cycleAspectMode() {
+        aspectMode = (aspectMode + 1) % ASPECT_LABELS.length;
+        try {
+            getSharedPreferences(SpiderTheme.PREFS, Context.MODE_PRIVATE)
+                    .edit().putInt("mpv_aspect_mode", aspectMode).apply();
+        } catch (Throwable ignored) {
+        }
+        updateAspectBtn();
+        applyAspectMode();
+        layoutSurfaceToVideoAspect();
+        Toast.makeText(this, "比例：" + ASPECT_LABELS[aspectMode],
+                Toast.LENGTH_SHORT).show();
+        SpiderLog.log("native mpvplayer aspect mode=" + ASPECT_LABELS[aspectMode]);
+    }
+
+    private void updateAspectBtn() {
+        if (icAspect != null) icAspect.setText(ASPECT_LABELS[aspectMode]);
+    }
+
+    /**
+     * 把当前档位同时推给 MPV 和 surface 布局（两处必须一致，不然 MPV 按一个
+     * 比例画、surface 按另一个比例摆，画面还是错）：
+     * 自动 = video-aspect 恢复默认(-1) + keepaspect=yes，surface 按视频原始比例；
+     * 4:3 / 16:9 = video-aspect 强制 + keepaspect=yes，surface 按强制比例；
+     * 全框 = keepaspect=no，surface 铺满 videoBox，视频拉满窗口。
+     * 运行中改用 `set` 命令（和换声道同一路）；建 MPV 时用 setOptionString。
+     */
+    private void applyAspectMode() {
+        if (mpv == null) return;
+        try {
+            if (aspectMode == ASPECT_FILL) {
+                mpv.command(new String[]{"set", "keepaspect", "no"});
+            } else {
+                mpv.command(new String[]{"set", "keepaspect", "yes"});
+                if (aspectMode == ASPECT_4_3) {
+                    mpv.command(new String[]{"set", "video-aspect", "4:3"});
+                } else if (aspectMode == ASPECT_16_9) {
+                    mpv.command(new String[]{"set", "video-aspect", "16:9"});
+                } else {
+                    mpv.command(new String[]{"set", "video-aspect", "-1"});
+                }
+            }
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail set aspect " + e);
+        }
+    }
+
+    /** 建 MPV 时就按保存的档位设选项（setOptionString 只能在 init 之前调）。 */
+    private void applyAspectModeAtInit() {
+        if (mpv == null) return;
+        try {
+            if (aspectMode == ASPECT_FILL) {
+                mpv.setOptionString("keepaspect", "no");
+            } else if (aspectMode == ASPECT_4_3) {
+                mpv.setOptionString("video-aspect", "4:3");
+            } else if (aspectMode == ASPECT_16_9) {
+                mpv.setOptionString("video-aspect", "16:9");
+            }
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail set aspect at init " + e);
+        }
+    }
+
     /** 显示全部控制条，并重新计时 4 秒自动隐藏。 */
     private void showControls() {
+        // fix12：小窗里绝不能把控制条恢复出来——FILE_LOADED 回调（开播瞬间）
+        // 也调这里，解析时进小窗、文件后加载会把顶栏/底栏顶回小窗画面上。
+        if (isPipNow()) return;
         controlsVisible = true;
         if (topBar != null) topBar.setVisibility(View.VISIBLE);
         if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
@@ -2249,7 +2386,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             // 把详情区和控制条重新显示，会把小窗里的画面顶掉/盖住；小窗里保持
             // 隐藏，出小窗时由 onPictureInPictureModeChanged 恢复。fits 的恢复
             // 本来就有 !inPip 保护，这里把三行一起包进来。
-            if (!inPip) {
+            // fix12：不用光看 inPip 标志位——进小窗时 onConfigurationChanged
+            // 可能比 onPictureInPictureModeChanged 先到，那时标志位还是旧的
+            // false；isPipNow() 再问一次系统实时状态，两边都看才保险。
+            if (!isPipNow()) {
                 // fix1：退全屏恢复 fitsSystemWindows，让状态栏那块内边距回来
                 //（小窗里不恢复，全屏时也不抢，小窗退出时再处理）。
                 setFitsSystemWindowsAll(true);
@@ -2315,6 +2455,85 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         SpiderLog.log("native mpvplayer configChanged orient=" + newConfig.orientation);
     }
 
+    /** 小窗判断：标志位 + 系统实时状态一起看——进小窗时 onConfigurationChanged
+     * 可能比 onPictureInPictureModeChanged 先到，那时标志位还是旧的 false，
+     * 只看标志位会在小窗里把详情区/控制条恢复出来顶掉画面。 */
+    private boolean isPipNow() {
+        if (inPip) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                return isInPictureInPictureMode();
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    /** 小窗诊断行：窗口尺寸、videoBox 尺寸、surfaceView 尺寸、surface 实际
+     * 帧尺寸、inPip、视频尺寸、当前比例档位。用户说还是一半时贴这一行，
+     * 一眼看出窗口/videoBox/surface 三层里哪一层没跟上。 */
+    private void logPipDiag(String tag) {
+        try {
+            int winW = 0;
+            int winH = 0;
+            if (getWindow() != null && getWindow().getDecorView() != null) {
+                winW = getWindow().getDecorView().getWidth();
+                winH = getWindow().getDecorView().getHeight();
+            }
+            int boxW = videoBox == null ? -1 : videoBox.getWidth();
+            int boxH = videoBox == null ? -1 : videoBox.getHeight();
+            int svW = surfaceView == null ? -1 : surfaceView.getWidth();
+            int svH = surfaceView == null ? -1 : surfaceView.getHeight();
+            String frame = "?";
+            if (holder != null) {
+                android.graphics.Rect r = holder.getSurfaceFrame();
+                if (r != null) frame = r.width() + "x" + r.height();
+            }
+            SpiderLog.log("native mpvplayer pip diag " + tag
+                    + " inPip=" + inPip
+                    + " win=" + winW + "x" + winH
+                    + " box=" + boxW + "x" + boxH
+                    + " surfView=" + svW + "x" + svH
+                    + " surfFrame=" + frame
+                    + " video=" + videoW + "x" + videoH
+                    + " aspect=" + ASPECT_LABELS[aspectMode]);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * fix12：小窗只剩一半的真修。fix11 只改 View 尺寸（MATCH_PARENT），
+     * 但 MPV 的 VO 拿着进小窗前的大 surface 尺寸在画，View 变小了、渲染
+     * 窗口没变，帧只画在 surface 下半截。窗口尺寸稳定后再把 surface 从
+     * MPV 上摘下来重挂一次，强迫 VO 按小窗尺寸重新协商；只补 attach、
+     * 不 loadfile，播放不断、进度不丢（和 fix10 的 maybeStart 同一条规矩）。
+     * surface 不可用（还没建好/已销毁）就跳过，等下一次 surfaceChanged 再约。
+     */
+    private void reattachSurfaceForPip() {
+        if (!isPipNow() || destroyed || isFinishing()) return;
+        logPipDiag("reattach");
+        if (mpv == null || holder == null) return;
+        try {
+            android.view.Surface s = holder.getSurface();
+            if (s == null || !s.isValid()) {
+                SpiderLog.log("native mpvplayer pip reattach skip surface invalid");
+                return;
+            }
+            mpv.detachSurface();
+            mpv.attachSurface(s);
+            SpiderLog.log("native mpvplayer pip reattach done");
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer pip reattach fail " + e);
+        }
+    }
+
+    /** 小窗里 surface 尺寸一变就约一次重挂（300ms 防抖：窗口动画里 surface
+     * 尺寸连变，每次都 detach/attach 会闪；只挂最后一次）。 */
+    private void schedulePipReattach() {
+        handler.removeCallbacks(pipReattachRunnable);
+        handler.postDelayed(pipReattachRunnable, 300);
+    }
+
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode,
             Configuration newConfig) {
@@ -2328,15 +2547,18 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             // fix1：小窗里同样关掉 fitsSystemWindows，不然顶部留一截空条。
             setFitsSystemWindowsAll(false);
             applyVideoAspect();
-            // fix11：进小窗时窗口尺寸是系统随后才改的，applyVideoAspect 里
+            logPipDiag("enter");
+            // fix12：进小窗时窗口尺寸是系统随后才改的，applyVideoAspect 里
             // videoBox.post() 的回调可能跑在重布局之前、拿到旧尺寸；500ms 后
-            // 按最终尺寸再算一次（小窗里 layoutSurface 直接回 MATCH_PARENT，
-            // 重复调无害；surfaceChanged 触发时也会再算一次）。
+            // 按最终尺寸再算一次 View 布局，并约一次 surface 重挂（见
+            // reattachSurfaceForPip；窗口动画还没完、surface 还在变尺寸时，
+            // surfaceChanged 也会再约一次，300ms 防抖，只挂最后一次）。
             if (videoBox != null) {
                 videoBox.postDelayed(new Runnable() {
                     @Override
                     public void run() {
                         layoutSurfaceToVideoAspect();
+                        schedulePipReattach();
                     }
                 }, 500);
             }
@@ -2443,6 +2665,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 可能跑在重布局之前、拿到旧尺寸，这里是第二道保险；尺寸没变时
         // layoutSurfaceToVideoAspect() 内部直接返回，不会死循环。
         layoutSurfaceToVideoAspect();
+        // fix12：小窗里 surface 尺寸真变了，VO 还按旧尺寸画就是画面只剩
+        // 一半的根因——约一次重挂（防抖，见 schedulePipReattach）。
+        if (isPipNow()) schedulePipReattach();
     }
 
     @Override
@@ -2533,6 +2758,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 第 8 期：进度轮询和自动隐藏的 Handler 必须在这里撤掉，不许泄漏。
         handler.removeCallbacks(progressUpdater);
         handler.removeCallbacks(hideControlsRunnable);
+        handler.removeCallbacks(pipReattachRunnable);
         cancelBgNotification();
         destroySniffer();
         destroyMpv();
