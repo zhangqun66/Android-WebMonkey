@@ -2537,6 +2537,15 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
      * VO 没跟上新尺寸时，把视频轨 vid 切 no 再切回 auto，强制视频链
      * 重建（只动视频，音频不停；每种尺寸只做一次，800ms 节流）。
      * 全程不 detach、不 attach surface（fix12 证明那会把画面弄死）。
+     *
+     * fix17：fix16 的日志钉死——属性读回是对的（set=575x347），但 VO
+     * 的 dwidth/dheight 还是视频尺寸（1930x1158），reconfig 根本没跑；
+     * vid 切 no/on 都跑了（三次小窗会话各一次），但 check2 读得太早
+     * （刚开视频链还没建好）读了个 null，什么也证明不了。所以这里改
+     * 扎实：关之前先记下当前视频轨号再恢复（不用 auto），等 500ms 确
+     * 认拆干净（dw/dh 为 null）再开，重建好 1200ms 后再设一次尺寸并
+     * 读 check3——VO 重建时可能丢了 android-surface-size 选项值，
+     * 这里补设一次；check3 就是最终结论。
      */
     private void checkSurfaceSizeAndMaybeReinit(int w, int h) {
         if (mpv == null || w <= 0 || h <= 0) return;
@@ -2586,20 +2595,51 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         lastVidReinitW = w;
         lastVidReinitH = h;
         lastVidReinitAtMs = now;
+        // fix17：关之前先记下当前视频轨号，恢复时按原轨号开（不用 auto，
+        // 免得重选到别的轨）。轨号读不到就回落到 auto。
+        final String vidTrack;
+        int vidId = -1;
+        try {
+            Integer v = mpv.getPropertyInt("vid");
+            if (v != null) vidId = v.intValue();
+        } catch (Throwable ignored) {
+        }
+        if (vidId > 0) {
+            vidTrack = String.valueOf(vidId);
+        } else {
+            vidTrack = "auto";
+        }
         try {
             mpv.setPropertyString("vid", "no");
-            SpiderLog.log("native mpvplayer pip vid reinit off");
+            SpiderLog.log("native mpvplayer pip vid reinit off track=" + vidTrack);
         } catch (Throwable e) {
             SpiderLog.log("native mpvplayer fail vid reinit off " + e);
             return;
         }
+        // fix17：等 500ms 让视频链拆干净，先读一次确认拆掉了（dw/dh 应为
+        // null），再按原轨号把视频开回来；开回来 1200ms 后再设一次尺寸
+        // 并读 check3——VO 重建时可能丢了 android-surface-size 选项值，
+        // 这里补设一次，check3 就是最终结论。
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (mpv == null || destroyed) return;
+                String cdw = "?";
+                String cdh = "?";
                 try {
-                    mpv.setPropertyString("vid", "auto");
-                    SpiderLog.log("native mpvplayer pip vid reinit on");
+                    cdw = String.valueOf(mpv.getPropertyInt("dwidth"));
+                } catch (Throwable ignored) {
+                    cdw = "fail";
+                }
+                try {
+                    cdh = String.valueOf(mpv.getPropertyInt("dheight"));
+                } catch (Throwable ignored) {
+                    cdh = "fail";
+                }
+                SpiderLog.log("native mpvplayer pip vid reinit confirmed off dw=" + cdw + " dh=" + cdh);
+                try {
+                    mpv.setPropertyString("vid", vidTrack);
+                    SpiderLog.log("native mpvplayer pip vid reinit on track=" + vidTrack);
                 } catch (Throwable e) {
                     SpiderLog.log("native mpvplayer fail vid reinit on " + e);
                     return;
@@ -2618,8 +2658,41 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     dh2 = "fail";
                 }
                 SpiderLog.log("native mpvplayer pip surface-size check2 dw=" + dw2 + " dh=" + dh2);
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mpv == null || destroyed) return;
+                        // 只在还处在小窗里时补设；出了小窗就不用了。
+                        if (!isPipNow() || surfaceView == null) return;
+                        int cw = surfaceView.getWidth();
+                        int ch = surfaceView.getHeight();
+                        if (cw <= 0 || ch <= 0) return;
+                        setMpvSurfaceSize(cw, ch);
+                        String setBack3 = "?";
+                        String dw3 = "?";
+                        String dh3 = "?";
+                        try {
+                            setBack3 = mpv.getPropertyString("android-surface-size");
+                            if (setBack3 == null) setBack3 = "?";
+                        } catch (Throwable ignored) {
+                            setBack3 = "fail";
+                        }
+                        try {
+                            dw3 = String.valueOf(mpv.getPropertyInt("dwidth"));
+                        } catch (Throwable ignored) {
+                            dw3 = "fail";
+                        }
+                        try {
+                            dh3 = String.valueOf(mpv.getPropertyInt("dheight"));
+                        } catch (Throwable ignored) {
+                            dh3 = "fail";
+                        }
+                        SpiderLog.log("native mpvplayer pip surface-size check3 set=" + setBack3
+                                + " dw=" + dw3 + " dh=" + dh3 + " want=" + cw + "x" + ch);
+                    }
+                }, 1200);
             }
-        }, 300);
+        }, 500);
     }
 
     // fix13：fix12 的 detach/attach 重挂已整段删掉——实测它把 MPV 的画面
@@ -2936,3 +3009,4 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         super.onDestroy();
     }
 }
+
