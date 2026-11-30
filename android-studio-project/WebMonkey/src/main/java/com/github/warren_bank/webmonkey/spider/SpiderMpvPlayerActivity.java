@@ -2497,6 +2497,28 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
     }
 
+    /**
+     * fix15：小窗一半的真修。fix14 日志钉死：小窗稳定后窗口/videoBox/
+     * SurfaceView/surface 帧四层全跟上（760x324），布局层没问题——是 MPV
+     * 的 VO 还拿着挂 surface 时的旧尺寸（1080x600）在画，画进已缩小的
+     * buffer 里被裁掉，只剩大约下半截。官方做法（mpv-android 的
+     * BaseMPVView.surfaceChanged）：surface 尺寸一变就
+     * setPropertyString("android-surface-size", "WxH")，让 VO 按新尺寸
+     * 重算 viewport。已验过：libmpv 1.4.0 的 arm64 libmpv.so 里有这个
+     * 选项（strings 命中 1 处），MPVLib 有 setPropertyString。只在小窗
+     * 里调；不 detach、不 attach、不 loadfile（fix12 证明 detach/
+     * attach 会把画面弄死）。
+     */
+    private void setMpvSurfaceSize(int w, int h) {
+        if (mpv == null || w <= 0 || h <= 0) return;
+        try {
+            mpv.setPropertyString("android-surface-size", w + "x" + h);
+            SpiderLog.log("native mpvplayer pip surface-size set " + w + "x" + h);
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail set surface-size " + e);
+        }
+    }
+
     // fix13：fix12 的 detach/attach 重挂已整段删掉——实测它把 MPV 的画面
     // 彻底弄死（进小窗后画面不动、只有声音，退出小窗回正常界面也不恢复），
     // 所以回滚到 fix11 的行为（小窗画面可能还是一半，但画面是动的、退出
@@ -2530,6 +2552,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         // 凭这行 win/box/surfView/surfFrame 下轮定是哪一层
                         // 没跟上窗口。
                         logPipDiag("settled");
+                        // fix15：窗口稳定后把当前 surface 尺寸告诉 MPV，让
+                        // VO 按新尺寸重算 viewport；只在还处在小窗里时做。
+                        if (isPipNow() && surfaceView != null) {
+                            setMpvSurfaceSize(surfaceView.getWidth(), surfaceView.getHeight());
+                        }
                     }
                 }, 500);
             }
@@ -2644,6 +2671,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             lastPipSurfaceW = width;
             lastPipSurfaceH = height;
             logPipDiag("surfaceChanged");
+            // fix15：surface 尺寸一变就把新尺寸告诉 MPV（官方做法，见
+            // setMpvSurfaceSize），让 VO 按新尺寸重算 viewport。
+            setMpvSurfaceSize(width, height);
         }
     }
 
