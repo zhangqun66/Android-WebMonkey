@@ -27,6 +27,7 @@ import android.text.style.AlignmentSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.view.ActionMode;
+import android.view.GestureDetector;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -82,59 +83,10 @@ public class NovelUiManager {
             mHandler.postDelayed(this, interval);
         }
     };
-    /** 点按分区（中间呼出菜单、上部上一页、下部下一页）：抽成共用的，TextView 和
-     *  ScrollView 都挂上——短章节正文盖不满一屏时，点正文下面的空白区也要能呼出菜单，
-     *  不然有时点一下有反应、有时没反应。 */
-    private View.OnTouchListener tapListener = new View.OnTouchListener() {
-        private float startX, startY;
-        private boolean isClick;
-
-        @Override
-        public boolean onTouch(View v, MotionEvent event) {
-            switch (event.getAction()) {
-                case MotionEvent.ACTION_DOWN:
-                    startX = event.getX();
-                    startY = event.getY();
-                    isClick = true;
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    if (Math.abs(event.getX() - startX) > 15 || Math.abs(event.getY() - startY) > 15) {
-                        isClick = false;
-                    }
-                    break;
-                case MotionEvent.ACTION_UP:
-                    long duration = event.getEventTime() - event.getDownTime();
-                    if (isClick && duration < 400) {
-                        // 点按：清掉选词，和原来 WebView 版点按清选区一样
-                        clearTextSelection();
-                        float x = event.getX();
-                        float y = event.getY();
-                        float width = v.getWidth();
-                        float height = v.getHeight();
-                        float px = x / width;
-                        float py = y / height;
-                        if (px > 0.3f && px < 0.7f && py > 0.3f && py < 0.7f) {
-                            toggleMenus();
-                        } else if (py <= 0.3f || px <= 0.3f) {
-                            if (readerScroll != null && readerScroll.canScrollVertically(-1)) {
-                                readerScroll.smoothScrollBy(0, -(readerScroll.getHeight() - 50));
-                            } else {
-                                prevChapter();
-                            }
-                        } else if (py >= 0.7f || px >= 0.7f) {
-                            if (readerScroll != null && readerScroll.canScrollVertically(1)) {
-                                readerScroll.smoothScrollBy(0, readerScroll.getHeight() - 50);
-                            } else {
-                                nextChapter();
-                            }
-                        }
-                        return true;
-                    }
-                    break;
-            }
-            return false;
-        }
-    };
+    /** 点按用系统手势识别（GestureDetector），替代原来手写的 15px/400ms 判定：
+     *  手写的那套在可选词的 TextView 上不可靠——点按经常被当成选词/滚动，菜单出不来。
+     *  识别器只观察不消费事件（监听返回 false），滚动、长按选词都不受影响。 */
+    private GestureDetector tapDetector;
     private LinearLayout topBar;
     private FrameLayout sideMenu;
     private FrameLayout bottomMenu;
@@ -520,7 +472,9 @@ public class NovelUiManager {
 
                 initTTS(act);
                 fetchChapterList();
-                applyAutoScroll();
+                // 注意：这里不要调 applyAutoScroll()。原来 WebView 版的自动滚屏
+                // 只在设置里拖动滑杆时才启动，进来并不自动滚；loadSettings 默认
+                // scrollSpeed=5，一进来就启动等于每次打开都在自动滚。自动滚屏只由设置滑杆控制。
             } catch (Exception e) {
                 isReaderActive = false;
             }
@@ -1027,8 +981,22 @@ public class NovelUiManager {
             public void onDestroyActionMode(ActionMode mode) {
             }
         });
-        readerText.setOnTouchListener(tapListener);
-        readerScroll.setOnTouchListener(tapListener);
+        tapDetector = new GestureDetector(act, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onSingleTapUp(MotionEvent e) {
+                handleTap(e);
+                return true;
+            }
+        });
+        View.OnTouchListener tapTouch = new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (tapDetector != null) tapDetector.onTouchEvent(event);
+                return false; // 只观察不消费：滚动、长按选词都照常
+            }
+        };
+        readerText.setOnTouchListener(tapTouch);
+        readerScroll.setOnTouchListener(tapTouch);
         readerScroll.addView(readerText);
         // 滚动同步进度；滑到底（且确实滚过）自动下一章
         readerScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
@@ -1054,6 +1022,32 @@ public class NovelUiManager {
         try {
             if (readerSpannable != null) android.text.Selection.removeSelection(readerSpannable);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** 点按分区（和原来 WebView 版一样）：中间呼出/隐藏菜单，上部/左部上一页，
+     *  下部/右部下一页。用屏幕绝对坐标算位置，两个视图共用。 */
+    private void handleTap(MotionEvent e) {
+        if (readerScroll == null) return;
+        clearTextSelection(); // 点按清掉选词，和原来 WebView 版一样
+        int[] loc = new int[2];
+        readerScroll.getLocationOnScreen(loc);
+        float px = (e.getRawX() - loc[0]) / (float) readerScroll.getWidth();
+        float py = (e.getRawY() - loc[1]) / (float) readerScroll.getHeight();
+        if (px > 0.3f && px < 0.7f && py > 0.3f && py < 0.7f) {
+            toggleMenus();
+        } else if (py <= 0.3f || px <= 0.3f) {
+            if (readerScroll.canScrollVertically(-1)) {
+                readerScroll.smoothScrollBy(0, -(readerScroll.getHeight() - 50));
+            } else {
+                prevChapter();
+            }
+        } else if (py >= 0.7f || px >= 0.7f) {
+            if (readerScroll.canScrollVertically(1)) {
+                readerScroll.smoothScrollBy(0, readerScroll.getHeight() - 50);
+            } else {
+                nextChapter();
+            }
         }
     }
 
