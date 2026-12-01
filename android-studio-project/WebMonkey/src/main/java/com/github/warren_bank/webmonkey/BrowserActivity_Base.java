@@ -76,7 +76,7 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
       view.setLayoutParams(lp);
       wrapper.addView(view);
       // 工具栏按当前主题着色，跟标签栏一个色系，不突兀。
-      applyBrowserToolbarTheme(view, theme);
+      applyBrowserToolbarTheme(theme);
       super.setContentView(wrapper);
     } else {
       super.setContentView(view);
@@ -85,21 +85,24 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
 
   // 浏览器工具栏（地址栏那一行）按 SpiderTheme 着色：工具栏底=顶栏底、
   // 地址 pill=输入框底、字=主字、提示=次字、分割线=边框色、刷新=次字。
-  // 着色失败（id 对不上之类）也不能把浏览器弄崩，包一层 try。
-  private void applyBrowserToolbarTheme(View browserView, SpiderTheme theme) {
+  // 工具栏的视图从 ScriptBrowser 拿（库里才能用 R.id，App 侧的 R 里
+  // 没有库布局的 id，直接写 R.id.browserToolbar 会编不过）。
+  // 着色失败（视图拿不到之类）也不能把浏览器弄崩，包一层 try。
+  private void applyBrowserToolbarTheme(SpiderTheme theme) {
     try {
-      View toolbar = browserView.findViewById(R.id.browserToolbar);
+      if (scriptBrowser == null) return;
+      View toolbar = scriptBrowser.getToolbar();
       if (toolbar != null) toolbar.setBackgroundColor(theme.topBg);
-      View pill = browserView.findViewById(R.id.addressPill);
+      View pill = scriptBrowser.getAddressPill();
       if (pill != null) pill.setBackground(SpiderTheme.rounded(this, theme.inputBg, 20));
-      EditText addressField = (EditText) browserView.findViewById(R.id.addressField);
+      EditText addressField = scriptBrowser.getAddressField();
       if (addressField != null) {
         addressField.setTextColor(theme.text);
         addressField.setHintTextColor(theme.textSub);
       }
-      View divider = browserView.findViewById(R.id.toolbarDivider);
+      View divider = scriptBrowser.getToolbarDivider();
       if (divider != null) divider.setBackgroundColor(theme.border);
-      TextView btnReload = (TextView) browserView.findViewById(R.id.btnReload);
+      TextView btnReload = (TextView) scriptBrowser.getReloadButton();
       if (btnReload != null) btnReload.setTextColor(theme.textSub);
     } catch (Throwable ignored) {}
   }
@@ -111,10 +114,12 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
     // 进小窗只留网页（视频）：标签栏和工具栏都藏，网页铺满小窗；出小窗恢复。
     int vis = isInPictureInPictureMode ? View.GONE : View.VISIBLE;
     if (tabBarView != null) tabBarView.setVisibility(vis);
-    View toolbar = findViewById(R.id.browserToolbar);
-    if (toolbar != null) toolbar.setVisibility(vis);
-    View divider = findViewById(R.id.toolbarDivider);
-    if (divider != null) divider.setVisibility(vis);
+    if (scriptBrowser != null) {
+      View toolbar = scriptBrowser.getToolbar();
+      if (toolbar != null) toolbar.setVisibility(vis);
+      View divider = scriptBrowser.getToolbarDivider();
+      if (divider != null) divider.setVisibility(vis);
+    }
   }
 
   @Override

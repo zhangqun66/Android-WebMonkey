@@ -647,3 +647,28 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   的标题是当前分类/来源（导航用），留着。浏览器本来就没标题。
 - 校验：javalang 三个改动文件全过；真 javac 阅读包 21 文件 + MainTabs
   全过；书架/书源里没 tvCount、“书架”、“书源管理”了。
+
+## 2026-12-02 fix32：修构建失败——App 侧不能直接写库布局的 R.id
+- 用户 06:27、06:32 两次说“失败”：合并提交 23a22ee（fix30+fix31）
+  的 run 46726202173 失败，重跑也失败。成功那次 fix29 是 96 秒，
+  这次 69 秒，死在 "Build debug APK"。日志要登录 GitHub 才能看，
+  拿不到具体报错行。
+- 定位到的原因：fix30 让 BrowserActivity_Base（App 模块）直接写
+  R.id.browserToolbar、R.id.addressPill、R.id.toolbarDivider、
+  R.id.addressField、R.id.btnReload——这五个 id 都定义在库模块
+  libs/webview-gm-ui 的 script_browser.xml 里。AGP 9.1.1 默认是
+  非传递 R（non-transitive R）：每个模块的 R 里只有自己的资源，
+  App 的 R 里没有库的 id，所以编不过（cannot find symbol）。
+  之前 App 从来没直接引用过库的 id（fix29 的 btnReload 是在库
+  自己的 ScriptBrowser.java 里用的，用的就是库的 R），fix30 是
+  第一次，所以之前都没暴露。
+- 修法：库那边加五个公开的 getter（ScriptBrowser.java，
+  getToolbar/getAddressPill/getAddressField/getToolbarDivider/
+  getReloadButton，库里能用自己的 R.id），App 侧（BrowserActivity_Base）
+  改成调 scriptBrowser.getToolbar() 这类 getter，不再写 R.id。
+  applyBrowserToolbarTheme 的签名从 (View, SpiderTheme) 改成
+  (SpiderTheme)，里面直接用 scriptBrowser；onPictureInPictureModeChanged
+  里藏工具栏也改成走 getter（加了 scriptBrowser 空判断）。
+- 校验：App 里再没有库 id 的引用（只剩注释里提了一句）；javalang
+  两个改动文件全过；阅读包 + MainTabs 真 javac 仍全过。ScriptBrowser
+  是库文件，单机 javac 编不过是缺库的依赖，只能靠 GitHub Actions。

@@ -322,6 +322,31 @@ public class ScriptBrowser {
     return webView;
   }
 
+  /**
+   * 浏览器工具栏（地址栏那一行）等视图，供 App 侧着色 / 进小窗时隐藏。
+   * 只能从库里拿：AGP 9 默认非传递 R，App 侧的 R 里没有库布局的 id，
+   * 直接写 R.id.browserToolbar 会编不过（cannot find symbol）。
+   */
+  public View getToolbar() {
+    return browser == null ? null : browser.findViewById(R.id.browserToolbar);
+  }
+
+  public View getAddressPill() {
+    return browser == null ? null : browser.findViewById(R.id.addressPill);
+  }
+
+  public EditText getAddressField() {
+    return addressField;
+  }
+
+  public View getToolbarDivider() {
+    return browser == null ? null : browser.findViewById(R.id.toolbarDivider);
+  }
+
+  public View getReloadButton() {
+    return browser == null ? null : browser.findViewById(R.id.btnReload);
+  }
+
   private void runOnUiThread(Runnable action) {
     if ((activity == null) || activity.isDestroyed() || activity.isFinishing()) return;
 
