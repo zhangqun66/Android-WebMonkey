@@ -40,6 +40,9 @@ import java.util.Map;
  *
  * fix8：shouldInterceptRequest（API 21+ 版）顺手把浏览器发请求时的 header
  *（Referer、User-Agent）也抓下来，-13 重试时合并进 MPV 的 header 再试一次。
+ * fix32：start() 里记构建指纹（native sniffer start v32）、onPageFinished
+ * 开头记日志；驱动注入改两路（onPageFinished + start 后 3 秒），触发改成
+ * 等 episodeManagerInstance 就绪再做一次；探针改由 start() 调度（6 秒/14 秒）。
  * Java 8、无 lambda、无 androidx。
  */
 public class SpiderSniffer {
@@ -70,10 +73,14 @@ public class SpiderSniffer {
     // fix31 诊断：抓页面 console（Alpine 报错、未处理的 Promise 拒绝
     // 如 WASM 加载失败都会出现在这里），只记前 30 条，避免日志爆炸。
     private int consoleCount = 0;
-    // fix31 诊断：onPageFinished 后约 4 秒和约 12 秒各跑一次状态探针。
-    private Runnable probeTask4s;
-    private Runnable probeTask12s;
+    // fix32 诊断：start() 后约 6 秒和约 14 秒各跑一次状态探针
+    //（fix31 是挂在 onPageFinished 后的 4 秒/12 秒；但装机日志里探针一行
+    // 都没有，onPageFinished 本身可能根本没触发，所以改由 start() 调度）。
+    private Runnable probeTask6s;
+    private Runnable probeTask14s;
     private boolean probesScheduled = false;
+    // fix32：loadUrl 后约 3 秒再注入一次驱动（onPageFinished 之外的第二通道）。
+    private Runnable driverTask;
 
     /** 记一条嗅探到的请求地址（最多前 40 条）。 */
     private synchronized void logUrl(String url) {
@@ -180,54 +187,23 @@ public class SpiderSniffer {
                 @Override
                 public void onPageFinished(WebView view, String url) {
                     super.onPageFinished(view, url);
-                    // fix31：真机浏览器对照证实——4kvm 播放页加载完并不自动播，
-                    // 中央是个大播放按钮，要点一下才加载视频（地址是 WASM 现算的，
-                    // 点之前根本没有媒体请求）。fix28 的一次性 video.play() 没用，
-                    // 因为 onPageFinished 时播放器还没建好、连 <video> 都没有。
-                    // 驱动每 1.5 秒试一次、最多 12 次（18 秒，在 20 秒超时内）。
-                    // fix30 的缺陷：它每次都调 autoLoadCurrentEpisode()，而
-                    // loadPlayUrl 里有取消机制（this.A 计数，旧请求看到 f.A!==u
-                    // 就以 '__CANCELLED__' 拒绝）——等于每 1.5 秒把进行中的
-                    // WASM 加载/fetch 掐断重来，永远跑不完。所以 fix31 里触发
-                    // 加载只做一次：第 1 次 drive() 调 autoLoadCurrentEpisode()
-                    // 并只点一次剧集链接（a[data-line="1"][data-episode="1"]，
-                    // 触发 Alpine 的 handleEpisodeClick → loadPlayUrl）；
-                    // 第 2 次起不再调加载、不再点链接，只做：播所有 video、
-                    // 调 ArtPlayer 实例 play()、没播起来时点一下 .video-player
-                    // 区域。播起来就不再点，避免反复点把视频暂停了。
+                    // fix32：构建指纹——这一行没出现，说明 onPageFinished 在嗅探
+                    // WebView 里根本没触发（fix28/30/31 全挂在这上面，四轮全军覆没）。
+                    SpiderLog.log("native sniffer page finished " + url);
+                    // fix32：驱动注入不再只依赖 onPageFinished——start() 里还有
+                    // 一路 3 秒延时注入（见 driverTask）；JS 里 window.__zakaSniffDriver
+                    // 守卫保证只装一次，重复注入无害。
+                    // 触发逻辑（fix31 的缺陷）：fix31 只在第 1 次 drive() 时点链接，
+                    // 那时 Alpine 可能还没初始化，点的是没绑 @click.prevent 的原生
+                    // 链接，会直接导航；而且 em 不存在时触发就永远错过了。fix32 改成
+                    // 每次 drive() 都检查：只有 episodeManagerInstance 就绪时才触发
+                    // 一次（先置 __zakaSniffTriggered 再调 autoLoad，就算抛错也不重试；
+                    // 链接在 em 存在时才点，Alpine 已绑定 @click.prevent，走
+                    // handleEpisodeClick，不会导航）。第 2 次起只做：播所有 video、
+                    // 调 ArtPlayer 实例 play()、没播起来时点一下 .video-player 区域。
+                    // 播起来就不再点，避免反复点把视频暂停了。
                     // 嗅探到地址或超时销毁 WebView 时，这个定时器跟着页面一起没了。
-                    try {
-                        view.evaluateJavascript(
-                                "(function(){"
-                                + "if(window.__zakaSniffDriver)return;"
-                                + "window.__zakaSniffDriver=true;var n=0;"
-                                + "function drive(){n++;"
-                                + "if(n>12){clearInterval(window.__zakaSniffTimer);return;}"
-                                + "try{"
-                                + "if(n===1){"
-                                + "var em=window.episodeManagerInstance;"
-                                + "if(em&&em.autoLoadCurrentEpisode){em.autoLoadCurrentEpisode();}"
-                                + "if(!window.__zakaSniffClicked){window.__zakaSniffClicked=true;"
-                                + "var a=document.querySelector('a[data-line=\"1\"][data-episode=\"1\"]');"
-                                + "if(a){a.click();}}}"
-                                + "var vs=document.querySelectorAll('video');"
-                                + "var anyPlaying=false;"
-                                + "for(var i=0;i<vs.length;i++){var v=vs[i];"
-                                + "if(!v.paused){anyPlaying=true;}"
-                                + "try{v.play();}catch(e){}}"
-                                + "var ap=window.artPlayerInstance;"
-                                + "if(ap&&ap.player&&ap.player.play){try{ap.player.play();}catch(e){}}"
-                                + "if(n>1&&!anyPlaying){var box=document.querySelector('.video-player');"
-                                + "if(box){box.click();}}"
-                                + "}catch(e){}}"
-                                + "drive();window.__zakaSniffTimer=setInterval(drive,1500);"
-                                + "})();",
-                                null);
-                    } catch (Throwable ignored) {
-                    }
-                    // fix31：状态探针（约 4 秒和约 12 秒各一次），看 Alpine 到底
-                    // 初始化没有、剧集链接在不在、页面有没有报错、可见性如何。
-                    scheduleProbes();
+                    injectDriver();
                 }
             });
             // fix31：抓页面 console——Alpine 初始化报错、未处理的 Promise 拒绝
@@ -258,6 +234,10 @@ public class SpiderSniffer {
             // 初始请求带上 playerContent 的 header（Referer 之类解析页可能要认）。
             Map<String, String> extra = headers == null
                     ? new HashMap<String, String>() : headers;
+            // fix32：构建指纹——日志里有没有 "native sniffer start v32" 这一行，
+            // 就能证明装的包是不是最新构建，不再靠猜（fix31 的装机日志从构建完成
+            // 前就开始了，装的很可能是旧包）。
+            SpiderLog.log("native sniffer start v32");
             webView.loadUrl(url, extra);
             timeoutTask = new Runnable() {
                 @Override
@@ -266,10 +246,61 @@ public class SpiderSniffer {
                 }
             };
             handler.postDelayed(timeoutTask, TIMEOUT_MS);
+            // fix32：驱动注入第二通道——loadUrl 后约 3 秒再注入一次，不再只依赖
+            // onPageFinished（它可能根本不触发）。JS 守卫保证只装一次。
+            driverTask = new Runnable() {
+                @Override
+                public void run() {
+                    injectDriver();
+                }
+            };
+            handler.postDelayed(driverTask, 3000);
+            // fix32：探针改由 start() 调度（start 后约 6 秒和约 14 秒各一次），
+            // 不再挂在 onPageFinished 上。
+            scheduleProbes();
         } catch (Throwable e) {
             SpiderLog.log("native sniffer fail start " + e);
             destroy();
             postTimeout();
+        }
+    }
+
+    /** fix32 驱动 JS：抽成常量，两路注入（onPageFinished + start 后 3 秒）共用。 */
+    private static final String DRIVER_JS =
+            "(function(){"
+            + "if(window.__zakaSniffDriver)return;"
+            + "window.__zakaSniffDriver=true;var n=0;"
+            + "function drive(){n++;"
+            + "if(n>12){clearInterval(window.__zakaSniffTimer);return;}"
+            + "try{"
+            + "if(!window.__zakaSniffTriggered){"
+            + "var em=window.episodeManagerInstance;"
+            + "if(em&&em.autoLoadCurrentEpisode){"
+            + "window.__zakaSniffTriggered=true;"
+            + "em.autoLoadCurrentEpisode();"
+            + "var a=document.querySelector('a[data-line=\"1\"][data-episode=\"1\"]');"
+            + "if(a){a.click();}}}"
+            + "var vs=document.querySelectorAll('video');"
+            + "var anyPlaying=false;"
+            + "for(var i=0;i<vs.length;i++){var v=vs[i];"
+            + "if(!v.paused){anyPlaying=true;}"
+            + "try{v.play();}catch(e){}}"
+            + "var ap=window.artPlayerInstance;"
+            + "if(ap&&ap.player&&ap.player.play){try{ap.player.play();}catch(e){}}"
+            + "if(n>1&&!anyPlaying){var box=document.querySelector('.video-player');"
+            + "if(box){box.click();}}"
+            + "}catch(e){}}"
+            + "drive();window.__zakaSniffTimer=setInterval(drive,1500);"
+            + "})();";
+
+    /** fix32 注入驱动：两路共用（onPageFinished + start 后 3 秒延时）。 */
+    private void injectDriver() {
+        if (destroyed || done) return;
+        final WebView wv = webView;
+        if (wv == null) return;
+        try {
+            wv.evaluateJavascript(DRIVER_JS, null);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -311,24 +342,24 @@ public class SpiderSniffer {
         }
     }
 
-    /** fix31：在 onPageFinished 后约 4 秒和约 12 秒各跑一次探针（只排一次）。 */
+    /** fix32：start() 后约 6 秒和约 14 秒各跑一次探针（只排一次）。 */
     private synchronized void scheduleProbes() {
         if (probesScheduled) return;
         probesScheduled = true;
-        probeTask4s = new Runnable() {
+        probeTask6s = new Runnable() {
             @Override
             public void run() {
                 runProbe();
             }
         };
-        probeTask12s = new Runnable() {
+        probeTask14s = new Runnable() {
             @Override
             public void run() {
                 runProbe();
             }
         };
-        handler.postDelayed(probeTask4s, 4000);
-        handler.postDelayed(probeTask12s, 12000);
+        handler.postDelayed(probeTask6s, 6000);
+        handler.postDelayed(probeTask14s, 14000);
     }
 
     /** 命中一个媒体地址：只取第一个，其余忽略（拦截在 IO 线程跑，所以要同步）。 */
@@ -369,13 +400,17 @@ public class SpiderSniffer {
             handler.removeCallbacks(timeoutTask);
             timeoutTask = null;
         }
-        if (probeTask4s != null) {
-            handler.removeCallbacks(probeTask4s);
-            probeTask4s = null;
+        if (probeTask6s != null) {
+            handler.removeCallbacks(probeTask6s);
+            probeTask6s = null;
         }
-        if (probeTask12s != null) {
-            handler.removeCallbacks(probeTask12s);
-            probeTask12s = null;
+        if (probeTask14s != null) {
+            handler.removeCallbacks(probeTask14s);
+            probeTask14s = null;
+        }
+        if (driverTask != null) {
+            handler.removeCallbacks(driverTask);
+            driverTask = null;
         }
         if (webView != null) {
             try {
