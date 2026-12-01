@@ -82,6 +82,59 @@ public class NovelUiManager {
             mHandler.postDelayed(this, interval);
         }
     };
+    /** 点按分区（中间呼出菜单、上部上一页、下部下一页）：抽成共用的，TextView 和
+     *  ScrollView 都挂上——短章节正文盖不满一屏时，点正文下面的空白区也要能呼出菜单，
+     *  不然有时点一下有反应、有时没反应。 */
+    private View.OnTouchListener tapListener = new View.OnTouchListener() {
+        private float startX, startY;
+        private boolean isClick;
+
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            switch (event.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX = event.getX();
+                    startY = event.getY();
+                    isClick = true;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (Math.abs(event.getX() - startX) > 15 || Math.abs(event.getY() - startY) > 15) {
+                        isClick = false;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    long duration = event.getEventTime() - event.getDownTime();
+                    if (isClick && duration < 400) {
+                        // 点按：清掉选词，和原来 WebView 版点按清选区一样
+                        clearTextSelection();
+                        float x = event.getX();
+                        float y = event.getY();
+                        float width = v.getWidth();
+                        float height = v.getHeight();
+                        float px = x / width;
+                        float py = y / height;
+                        if (px > 0.3f && px < 0.7f && py > 0.3f && py < 0.7f) {
+                            toggleMenus();
+                        } else if (py <= 0.3f || px <= 0.3f) {
+                            if (readerScroll != null && readerScroll.canScrollVertically(-1)) {
+                                readerScroll.smoothScrollBy(0, -(readerScroll.getHeight() - 50));
+                            } else {
+                                prevChapter();
+                            }
+                        } else if (py >= 0.7f || px >= 0.7f) {
+                            if (readerScroll != null && readerScroll.canScrollVertically(1)) {
+                                readerScroll.smoothScrollBy(0, readerScroll.getHeight() - 50);
+                            } else {
+                                nextChapter();
+                            }
+                        }
+                        return true;
+                    }
+                    break;
+            }
+            return false;
+        }
+    };
     private LinearLayout topBar;
     private FrameLayout sideMenu;
     private FrameLayout bottomMenu;
@@ -742,7 +795,7 @@ public class NovelUiManager {
      *  同时记下每段在文本里的 [start, end)，供朗读高亮用。 */
     private void renderText(String title) {
         if (readerText == null) return;
-        readerText.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSize);
+        readerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize);
         readerText.setLineSpacing(0, lineSpacing);
         readerText.setTextColor(textColor);
         SpannableStringBuilder sb = new SpannableStringBuilder();
@@ -752,7 +805,7 @@ public class NovelUiManager {
         sb.append(title).append("\n\n");
         sb.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), titleStart, titleStart + title.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         sb.setSpan(new ForegroundColorSpan(0xFF888888), titleStart, titleStart + title.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        sb.setSpan(new AbsoluteSizeSpan(Math.round(fontSize * 1.1f), false), titleStart, titleStart + title.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new AbsoluteSizeSpan(Math.round(fontSize * 1.1f), true), titleStart, titleStart + title.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         for (int i = 0; i < currentSegments.size(); i++) {
             int segStart = sb.length();
             sb.append((char) 0x3000).append((char) 0x3000).append(currentSegments.get(i));
@@ -763,7 +816,7 @@ public class NovelUiManager {
                 sb.append("\n").append(translatedSegments.get(i));
                 int trEnd = sb.length();
                 sb.setSpan(new ForegroundColorSpan(0xFF888888), trStart, trEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                sb.setSpan(new AbsoluteSizeSpan(Math.round(fontSize * 0.85f), false), trStart, trEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new AbsoluteSizeSpan(Math.round(fontSize * 0.85f), true), trStart, trEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             sb.append("\n\n");
         }
@@ -917,13 +970,14 @@ public class NovelUiManager {
      *  中间呼出/隐藏菜单，上部/左部上一页，下部/右部下一页。 */
     private void createReaderView(Activity act) {
         readerScroll = new ScrollView(act);
+        readerScroll.setFillViewport(true);
         readerScroll.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
         readerText = new TextView(act);
-        readerText.setLayoutParams(new ScrollView.LayoutParams(-1, -2));
+        readerText.setLayoutParams(new ScrollView.LayoutParams(-1, -1));
         int padH = dpToPx(act, 20);
         readerText.setPadding(padH, dpToPx(act, 15), padH, dpToPx(act, 200));
         readerText.setTextIsSelectable(true);
-        readerText.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSize);
+        readerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize);
         readerText.setLineSpacing(0, lineSpacing);
         readerText.setTextColor(textColor);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -932,7 +986,9 @@ public class NovelUiManager {
         readerText.setCustomSelectionActionModeCallback(new ActionMode.Callback() {
             @Override
             public boolean onCreateActionMode(ActionMode mode, android.view.Menu menu) {
+                menu.clear(); // 只留我们自己的两项，不让系统菜单掺进来
                 menu.add(0, 1, 0, "翻译");
+                menu.add(0, 2, 0, "复制");
                 return true;
             }
 
@@ -955,6 +1011,15 @@ public class NovelUiManager {
                     mode.finish();
                     return true;
                 }
+                if (item.getItemId() == 2) {
+                    int s = readerText.getSelectionStart();
+                    int e = readerText.getSelectionEnd();
+                    if (s >= 0 && e > s) {
+                        copyToClipboard(readerText.getText().subSequence(s, e).toString());
+                    }
+                    mode.finish();
+                    return true;
+                }
                 return false;
             }
 
@@ -962,56 +1027,8 @@ public class NovelUiManager {
             public void onDestroyActionMode(ActionMode mode) {
             }
         });
-        readerText.setOnTouchListener(new View.OnTouchListener() {
-            private float startX, startY;
-            private boolean isClick;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
-                    case MotionEvent.ACTION_DOWN:
-                        startX = event.getX();
-                        startY = event.getY();
-                        isClick = true;
-                        break;
-                    case MotionEvent.ACTION_MOVE:
-                        if (Math.abs(event.getX() - startX) > 15 || Math.abs(event.getY() - startY) > 15) {
-                            isClick = false;
-                        }
-                        break;
-                    case MotionEvent.ACTION_UP:
-                        long duration = event.getEventTime() - event.getDownTime();
-                        if (isClick && duration < 400) {
-                            // 点按：清掉选词，和原来 WebView 版点按清选区一样
-                            clearTextSelection();
-                            float x = event.getX();
-                            float y = event.getY();
-                            float width = v.getWidth();
-                            float height = v.getHeight();
-                            float px = x / width;
-                            float py = y / height;
-                            if (px > 0.3f && px < 0.7f && py > 0.3f && py < 0.7f) {
-                                toggleMenus();
-                            } else if (py <= 0.3f || px <= 0.3f) {
-                                if (readerScroll != null && readerScroll.canScrollVertically(-1)) {
-                                    readerScroll.smoothScrollBy(0, -(readerScroll.getHeight() - 50));
-                                } else {
-                                    prevChapter();
-                                }
-                            } else if (py >= 0.7f || px >= 0.7f) {
-                                if (readerScroll != null && readerScroll.canScrollVertically(1)) {
-                                    readerScroll.smoothScrollBy(0, readerScroll.getHeight() - 50);
-                                } else {
-                                    nextChapter();
-                                }
-                            }
-                            return true;
-                        }
-                        break;
-                }
-                return false;
-            }
-        });
+        readerText.setOnTouchListener(tapListener);
+        readerScroll.setOnTouchListener(tapListener);
         readerScroll.addView(readerText);
         // 滚动同步进度；滑到底（且确实滚过）自动下一章
         readerScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
@@ -1039,6 +1056,8 @@ public class NovelUiManager {
         } catch (Throwable ignored) {
         }
     }
+
+    // ==========================================
     //      TTS 朗读系统 (跟随系统设置)
     // ==========================================
     private void initTTS(Activity act) {
@@ -1047,29 +1066,12 @@ public class NovelUiManager {
         if (act == null) return;
         ttsInitializing = true;
 
-        String systemDefaultEngine = null;
-        try {
-            systemDefaultEngine = android.provider.Settings.Secure.getString(
-                act.getContentResolver(),
-                "tts_default_synth"
-            );
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-
-        final String finalEngine = systemDefaultEngine;
-
+        // 不再指定引擎名字：原来读系统默认引擎名硬传进去，手机上那个引擎不可用时
+        // 系统会换一个能用的，同时弹一个“被降级”的提示吓人。
+        // 让系统自己挑默认引擎就行，语言不支持时下面有单独的提示。
         tts = new TextToSpeech(act, status -> {
             ttsInitializing = false;
             if (status == TextToSpeech.SUCCESS) {
-                String actualEngine = tts.getDefaultEngine();
-                if (finalEngine != null && actualEngine != null && !actualEngine.equals(finalEngine)) {
-                    mHandler.post(() -> {
-                        String errMsg = "【TTS警告】系统设定的TTS引擎由于架构冲突，被降级至: " + actualEngine;
-                        Toast.makeText(act, errMsg, Toast.LENGTH_LONG).show();
-                    });
-                }
-
                 int langResult = tts.setLanguage(Locale.CHINA);
                 if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                     ttsInitialized = false;
@@ -1086,9 +1088,8 @@ public class NovelUiManager {
                 ttsInitialized = false;
                 mHandler.post(() -> Toast.makeText(act, "TTS 初始化失败", Toast.LENGTH_SHORT).show());
             }
-        }, finalEngine);
+        });
     }
-
     private void startTTS() {
         if (!ttsInitialized) { initTTS(getActivity()); return; }
         if (tts != null) tts.setSpeechRate(ttsSpeed);

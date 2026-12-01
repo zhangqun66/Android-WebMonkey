@@ -373,3 +373,25 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   finalOrig/finalTrans 再进 lambda；原来给 JS 转义的两行也删了（原生气泡不需要转义）。
 - 教训：改掉 JS 调用点时，凡是进 lambda 的变量都要确认是 final / effectively final；
   javalang 只查语法，查不出这类错误。
+
+## 2026-12-02 fix21：TTS 提示、字体设置、点按唤出、选词菜单
+- 用户 03:35 反馈（fix20 日志，内容加载都正常：奇人小说网 1~3 章、一流书院
+  5/262/263 章，分 3 页抓全了）：(1) 提示 TTS 架构冲突；(2) 界面字体设置了没反应，
+  下面的设置也不理；(3) 唤起功能界面不稳定；(4) 界面上有一个固定的透明方框。
+- (1) TTS 架构冲突：initTTS 原来读系统默认引擎名硬传给 TextToSpeech 构造器，
+  手机上那个引擎不可用时系统换一个能用的，同时弹“架构冲突被降级”的提示。
+  已改成不传引擎名，让系统自己挑默认引擎，警告提示整个删了；语言不支持中文时
+  仍有单独的提示。
+- (2) 字体设置没反应：renderText 里正文用的是 setTextSize(COMPLEX_UNIT_PX, 24)，
+  24 物理像素在高密度屏上只有约 7sp，A+ 一次只大 2 像素，根本看不出来；原 WebView
+  版的 24px 是按密度换算的，相当于 24sp。已改成 COMPLEX_UNIT_SP（正文两处），
+  标题/译文的 AbsoluteSizeSpan 也从 px 改成 dip。设置里的数字现在就是 sp，24 是
+  正常阅读大小，点一次 A+ 大 2sp，看得见。
+- (3) 唤起（点按呼出菜单）不稳定：点按监听只挂在 TextView 上，短章节正文盖不满
+  一屏时，点正文下面的空白区落到 ScrollView 上，什么都不发生——有时有点反应有时
+  没有。已把点按监听抽成共用字段，TextView 和 ScrollView 都挂上；再加
+  setFillViewport(true) + 正文高度 MATCH_PARENT，让正文区永远盖满整个屏幕。
+- (4) 透明方框：最可能的是选词时系统浮出来的选词工具条。原来 WebView 版是把系统
+  菜单清空、只用自己的气泡；原生版漏了这一层，系统菜单会掺进来。已在
+  onCreateActionMode 里 menu.clear()，只留“翻译”和“复制”两项。如果装上以后那个
+  框还在，需要用户说一下它在屏幕什么位置（上/中/下/右边）、什么时候出现、最好截个图。
