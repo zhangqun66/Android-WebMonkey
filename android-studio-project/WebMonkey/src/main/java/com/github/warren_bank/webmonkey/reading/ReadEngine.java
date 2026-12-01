@@ -339,6 +339,60 @@ public class ReadEngine {
         return out;
     }
 
+    /** 正文分页兜底：nextContentUrl 规则没算出下一页时，跟页面里同章节的 xxx_2.html 这类链接。
+     *  只认同目录、同章节前缀、页码更大的链接，上一章/下一章的链接不会误跟。 */
+    private static String contentPaginationFallback(String body, String curUrl) {
+        try {
+            Document doc = Jsoup.parse(body == null ? "" : body, curUrl == null ? "" : curUrl);
+            String dir = curUrl;
+            int slash = dir.lastIndexOf('/');
+            if (slash < 0) return "";
+            dir = dir.substring(0, slash + 1);
+            String tail = curUrl.substring(slash + 1);
+            String prefix = tail;
+            int curPage = 1;
+            int us = tail.lastIndexOf('_');
+            int dot = tail.lastIndexOf('.');
+            if (us > 0 && dot > us) {
+                try {
+                    curPage = Integer.parseInt(tail.substring(us + 1, dot));
+                    prefix = tail.substring(0, us);
+                } catch (Throwable ignored) {
+                }
+            } else if (dot > 0) {
+                prefix = tail.substring(0, dot);
+            }
+            String best = "";
+            int bestPage = Integer.MAX_VALUE;
+            Elements links = doc.select("a[href]");
+            for (int i = 0; i < links.size(); i++) {
+                String href = links.get(i).attr("href");
+                if (href == null || href.length() == 0) continue;
+                String abs = resolveUrl(curUrl, href);
+                if (abs.length() == 0 || !abs.startsWith(dir)) continue;
+                String t2 = abs.substring(dir.length());
+                int us2 = t2.lastIndexOf('_');
+                int dot2 = t2.lastIndexOf('.');
+                if (us2 <= 0 || dot2 <= us2) continue;
+                if (!t2.substring(0, us2).equals(prefix)) continue;
+                int p2;
+                try {
+                    p2 = Integer.parseInt(t2.substring(us2 + 1, dot2));
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (p2 > curPage && p2 < bestPage) {
+                    bestPage = p2;
+                    best = abs;
+                }
+            }
+            if (best.length() > 0) SpiderLog.log("native reading content pagination fallback nextUrl=" + best);
+            return best;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /** 取单个字段：走 ReadRule（@json/@css/@xpath/@regex、&&/||、{{...}} 内嵌）。 */
     public static String field(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl) throws Exception {
         ReadRule.checkSupported(rule);
@@ -657,10 +711,11 @@ public class ReadEngine {
         String replaceRegex = ReadSource.ruleString(src.ruleContent, "replaceRegex");
         String nextRule = ReadSource.ruleString(src.ruleContent, "nextContentUrl");
         String rr = replaceRegex == null ? "" : replaceRegex;
-        SpiderLog.log("native reading content rule src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " replaceRegex=" + (rr.length() > 200 ? rr.substring(0, 200) + "..." : rr));
+        SpiderLog.log("native reading content rule src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " nextContentUrl=" + (nextRule.length() > 200 ? nextRule.substring(0, 200) + "..." : nextRule) + " replaceRegex=" + (rr.length() > 200 ? rr.substring(0, 200) + "..." : rr));
         StringBuilder all = new StringBuilder();
         String nextUrl = chapter.url;
-        for (int p = 0; p < 5 && nextUrl != null && nextUrl.length() > 0; p++) {
+        for (int p = 0; p < 10 && nextUrl != null && nextUrl.length() > 0; p++) {
+            String curUrl = nextUrl;
             String body = fetch(src, nextUrl, "", 1);
             String part;
             if (isJson(body)) {
@@ -676,6 +731,7 @@ public class ReadEngine {
                     SpiderLog.log("native reading content next fail src=" + src.name + " err=" + t);
                 }
                 nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+                if (nextUrl.length() == 0) nextUrl = contentPaginationFallback(body, curUrl);
                 SpiderLog.log("native reading content page src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " partLen=" + part.length() + " nextUrl=" + nextUrl);
                 continue;
             }
@@ -709,6 +765,7 @@ public class ReadEngine {
                 SpiderLog.log("native reading content next fail src=" + src.name + " err=" + t);
             }
             nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+            if (nextUrl.length() == 0) nextUrl = contentPaginationFallback(body, curUrl);
             SpiderLog.log("native reading content page src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " partLen=" + part.length() + " nextUrl=" + nextUrl);
         }
         String result = ReadRule.applyReplace(all.toString().trim(), replaceRegex);

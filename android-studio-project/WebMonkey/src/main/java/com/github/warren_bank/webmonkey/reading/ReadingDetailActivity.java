@@ -30,6 +30,7 @@ public class ReadingDetailActivity extends Activity {
     private TextView tvInfo;
     private Button btnRead;
     private Button btnShelf;
+    private Button btnRefresh;
 
     private static int dp(Activity a, int v) {
         return Math.round(v * a.getResources().getDisplayMetrics().density);
@@ -83,8 +84,20 @@ public class ReadingDetailActivity extends Activity {
                 Toast.makeText(ReadingDetailActivity.this, "已加入书架", Toast.LENGTH_SHORT).show();
             }
         });
+        btnRefresh = new Button(this);
+        btnRefresh.setText("刷新目录");
+        btnRefresh.setTextColor(theme.text);
+        btnRefresh.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
+        btnRefresh.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        btnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchToc();
+            }
+        });
         row.addView(btnRead);
         row.addView(btnShelf);
+        row.addView(btnRefresh);
         root.addView(row);
         ListView listView = new ListView(this);
         adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
@@ -160,6 +173,19 @@ public class ReadingDetailActivity extends Activity {
             showChapters();
             return;
         }
+        // 目录先用缓存（有就直接显示，不用每次进书都联网重拉）；没有缓存才联网拉，拉完存起来。
+        // 书更新了新章节，点“刷新目录”重新拉。
+        java.util.List<ReadBook.ReadChapter> cached = ReadStore.loadChapters(this, book);
+        if (cached != null && !cached.isEmpty()) {
+            chapters = cached;
+            book.chapters = cached;
+            showChapters();
+            return;
+        }
+        fetchToc();
+    }
+
+    private void fetchToc() {
         labels.clear();
         labels.add("正在拉目录…");
         adapter.notifyDataSetChanged();
@@ -171,6 +197,7 @@ public class ReadingDetailActivity extends Activity {
                     if (src == null) throw new Exception("找不到该书的书源");
                     ReadBook detailed = ReadEngine.detail(src, book);
                     final List<ReadBook.ReadChapter> toc = ReadEngine.toc(src, detailed);
+                    ReadStore.saveChapters(ReadingDetailActivity.this, book, toc);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {

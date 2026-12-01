@@ -123,6 +123,72 @@ public class ReadStore {
             if (shelf.get(i).bookUrl.equals(bookUrl)) shelf.remove(i);
         }
         saveShelf(ctx, shelf);
+        deleteChapters(ctx, bookUrl);
+    }
+
+    // ---- 目录缓存：在线书的章节列表存在文件里（getFilesDir()/reading/chapters/），
+    // 不塞进 SharedPreferences——一本书几百上千章，塞进去每次读架都会变慢。
+    // 文件名用 bookUrl 的 hash，文件里再存一份完整 bookUrl 校验，防 hash 碰撞串书。 ----
+    private static java.io.File chaptersDir(Context ctx) {
+        java.io.File d = new java.io.File(ctx.getFilesDir(), "reading/chapters");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private static String chaptersFileName(String bookUrl) {
+        return Integer.toHexString(bookUrl == null ? 0 : bookUrl.hashCode()) + ".json";
+    }
+
+    public static void saveChapters(Context ctx, ReadBook book, List<ReadBook.ReadChapter> chapters) {
+        if (book == null || chapters == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("bookUrl", book.bookUrl);
+            JSONArray a = new JSONArray();
+            for (int i = 0; i < chapters.size(); i++) a.put(chapters.get(i).toJson());
+            o.put("chapters", a);
+            java.io.File f = new java.io.File(chaptersDir(ctx), chaptersFileName(book.bookUrl));
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+            fos.write(o.toString().getBytes("UTF-8"));
+            fos.close();
+            SpiderLog.log("native reading store saveChapters book=" + book.name + " chapters=" + chapters.size());
+        } catch (Throwable t) {
+            SpiderLog.log("native reading store saveChapters fail err=" + t);
+        }
+    }
+
+    public static List<ReadBook.ReadChapter> loadChapters(Context ctx, ReadBook book) {
+        List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
+        if (book == null || book.bookUrl == null) return out;
+        try {
+            java.io.File f = new java.io.File(chaptersDir(ctx), chaptersFileName(book.bookUrl));
+            if (!f.exists()) return out;
+            byte[] data = new byte[(int) f.length()];
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            int read = fis.read(data);
+            fis.close();
+            if (read <= 0) return out;
+            JSONObject o = new JSONObject(new String(data, "UTF-8"));
+            if (!book.bookUrl.equals(o.optString("bookUrl", ""))) return out;
+            JSONArray a = o.optJSONArray("chapters");
+            if (a == null) return out;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject c = a.optJSONObject(i);
+                if (c != null) out.add(ReadBook.ReadChapter.fromJson(c));
+            }
+            SpiderLog.log("native reading store loadChapters book=" + book.name + " chapters=" + out.size());
+        } catch (Throwable t) {
+            SpiderLog.log("native reading store loadChapters fail err=" + t);
+        }
+        return out;
+    }
+
+    public static void deleteChapters(Context ctx, String bookUrl) {
+        try {
+            java.io.File f = new java.io.File(chaptersDir(ctx), chaptersFileName(bookUrl));
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     public static int loadProgressChapter(Context ctx, String bookUrl) {
