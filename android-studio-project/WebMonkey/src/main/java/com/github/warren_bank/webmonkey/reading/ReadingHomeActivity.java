@@ -57,12 +57,23 @@ public class ReadingHomeActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(ReadTheme.BG);
+        // 注意：root 不留边距，标签栏要沾满屏幕宽度（跟浏览器/影视一样）。
+        // 以前 root 留了 16dp 边距，标签栏被包在里面，左右各缩 16dp，
+        // 看起来像个背景框，不沾满屏幕。内容另外包一层 content 再留边距。
         int pad = dp(this, ReadTheme.PAD_PAGE);
-        root.setPadding(pad, pad, pad, pad);
 
         // 顶部标签栏（浏览/影视/阅读），当前页是“阅读”
         root.addView(MainTabs.buildTabBar(this, MainTabs.TAB_READING,
                 ReadTheme.CARD, ReadTheme.TEXT, ReadTheme.TEXT_SUB, ReadTheme.ACCENT, ReadTheme.BORDER));
+
+        // 内容区：留 16dp 边距，沾满标签栏下面剩下的空间
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        content.setLayoutParams(contentLp);
+        root.addView(content);
 
         // 搜索框：深色圆角 + 清除按钮
         LinearLayout searchBox = new LinearLayout(this);
@@ -117,7 +128,7 @@ public class ReadingHomeActivity extends Activity {
                 tvClear.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
             }
         });
-        root.addView(searchBox);
+        content.addView(searchBox);
 
         // 功能入口：搜索是主按钮，其余是次按钮
         LinearLayout row = new LinearLayout(this);
@@ -177,13 +188,13 @@ public class ReadingHomeActivity extends Activity {
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP_LARGE));
         row.setLayoutParams(rowLp);
-        root.addView(row);
+        content.addView(row);
 
         // 空状态：书架空时显示，代替原来常驻的那行提示
         emptyView = ReadUi.emptyView(this, "书架还是空的",
                 "先点“书源”导入书源（Legado 格式 JSON），\n或点“导入 TXT”加本地小说");
         emptyView.setVisibility(View.GONE);
-        root.addView(emptyView);
+        content.addView(emptyView);
 
         listView = new ListView(this);
         adapter = new ReadBookAdapter(this, shelf);
@@ -226,7 +237,7 @@ public class ReadingHomeActivity extends Activity {
                 return true;
             }
         });
-        root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        content.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
         ReadUi.avoidStatusBar(this, root);
         setContentView(root);
     }

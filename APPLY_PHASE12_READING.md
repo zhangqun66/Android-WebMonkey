@@ -710,3 +710,20 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   影视不一样，截个图发来，我再对。
 - 校验：XML 合规；btnMenu 在布局/库/App 里各有 1/4/2 处；
   openOptionsMenu 已接线；阅读包 + MainTabs 真 javac 全过。
+
+## 2026-12-02 fix35：阅读标签栏沾满屏幕（根布局不留边距）
+- 用户：阅读标签不一样，第一行有背景框，宽度没有沾满屏幕，
+  其他两个（浏览器、影视）都沾满。
+- 原因：ReadingHomeActivity 的根布局 root 留了 16dp 边距
+  （setPadding(pad,pad,pad,pad)，PAD_PAGE=16），标签栏是直接
+  加在 root 里的，左右各缩 16dp，顶上也缩，看起来像个卡片
+  背景框，不沾满。浏览器和影视的标签栏是加在没边距的容器里的，
+  所以沾满。
+- 修法：root 改成不留边距，标签栏直接加在 root 上（沾满宽度）；
+  内容（搜索框、按钮行、空状态、书单）另外包一层 content
+  LinearLayout 再留 16dp 边距，content 占满标签栏下面剩下的
+  空间（高 0、权重 1）。搜索框、按钮、空状态、书单那四处
+  root.addView 改成 content.addView。avoidStatusBar 还是调在
+  root 上（状态栏/导航栏留白不变）。
+- 校验：root 上只有标签栏和 content 两个子项，content 带 16dp
+  边距，四个内容项都在 content 里；阅读包 + MainTabs 真 javac 全过。
