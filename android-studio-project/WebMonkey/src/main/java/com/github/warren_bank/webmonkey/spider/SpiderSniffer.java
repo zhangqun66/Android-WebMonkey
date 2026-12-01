@@ -69,6 +69,9 @@ public class SpiderSniffer {
     /**
      * 判断一个地址本身是不是媒体地址：去掉 ? 查询串和 # 锚点后再看后缀。
      * （这样 ".m3u8?xxx" 这种带参地址也能认出来。）
+     * fix26：4kvm 的 m3u8 地址不以 .m3u8 结尾，是 /m3u8/ 路径段
+     * （如 https://oss.douyinbit.com/m3u8/xxx），播放页 JS 里就是用
+     * e.includes('/m3u8/') 来认的；只看后缀嗅不到，补一个包含判断。
      */
     public static boolean isMediaUrl(String url) {
         if (url == null) return false;
@@ -78,7 +81,8 @@ public class SpiderSniffer {
         int h = lower.indexOf('#');
         if (h >= 0) lower = lower.substring(0, h);
         return lower.endsWith(".m3u8") || lower.endsWith(".mp4") || lower.endsWith(".flv")
-                || lower.endsWith(".mkv") || lower.endsWith(".mov");
+                || lower.endsWith(".mkv") || lower.endsWith(".mov")
+                || lower.contains("/m3u8/");
     }
 
     /** 开始嗅探：必须在主线程调。 */
