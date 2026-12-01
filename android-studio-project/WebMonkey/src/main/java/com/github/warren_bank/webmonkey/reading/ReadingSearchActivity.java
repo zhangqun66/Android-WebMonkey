@@ -25,8 +25,10 @@ import java.util.List;
 public class ReadingSearchActivity extends Activity {
     private List<ReadBook> results = new ArrayList<ReadBook>();
     private List<String> labels = new ArrayList<String>();
+    private List<String> diags = new ArrayList<String>();
     private ArrayAdapter<String> adapter;
     private TextView tvStatus;
+    private TextView tvDiag;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,6 +49,10 @@ public class ReadingSearchActivity extends Activity {
         tvStatus.setText("正在搜索…");
         tvStatus.setTextColor(theme.textSub);
         root.addView(tvStatus);
+        tvDiag = new TextView(this);
+        tvDiag.setTextColor(theme.textSub);
+        tvDiag.setTextSize(12);
+        root.addView(tvDiag);
         ListView listView = new ListView(this);
         adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
         listView.setAdapter(adapter);
@@ -55,7 +61,7 @@ public class ReadingSearchActivity extends Activity {
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 if (position < 0 || position >= results.size()) return;
                 Intent in = new Intent(ReadingSearchActivity.this, ReadingDetailActivity.class);
-                in.putExtra("book", results.get(position));
+                ReadBookHolder.putIntent(in, results.get(position), 0);
                 startActivity(in);
             }
         });
@@ -98,6 +104,7 @@ public class ReadingSearchActivity extends Activity {
                                     label += "（" + b.sourceName + "）";
                                     labels.add(label);
                                 }
+                                diags.add(src.name + "：" + list.size() + " 条" + (list.isEmpty() ? "（返回 0 条，可能是书源失效或规则不匹配，详见日志）" : ""));
                                 adapter.notifyDataSetChanged();
                                 finishOne(total, done);
                             }
@@ -107,6 +114,7 @@ public class ReadingSearchActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
+                                diags.add(src.name + "：失败（" + shortMsg(t) + "）");
                                 Toast.makeText(ReadingSearchActivity.this, src.name + "：搜失败（" + shortMsg(t) + "）", Toast.LENGTH_SHORT).show();
                                 finishOne(total, done);
                             }
@@ -119,6 +127,12 @@ public class ReadingSearchActivity extends Activity {
 
     private void finishOne(int total, int[] done) {
         done[0]++;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < diags.size(); i++) {
+            if (i > 0) sb.append("\n");
+            sb.append(diags.get(i));
+        }
+        tvDiag.setText(sb.toString());
         if (done[0] >= total) {
             tvStatus.setText(results.isEmpty() ? "没搜到：换个关键词，或检查书源是否可用" : "共 " + results.size() + " 条结果");
         } else {

@@ -53,6 +53,38 @@ public class ReadRule {
         }
     }
 
+    /** Legado 的 CSS 简写转 Jsoup 选择器：class.xxx -> .xxx、id.xxx -> #xxx、tag.xxx -> xxx。
+     * 不转的话 Jsoup 会把 class.bookbox 当成标签名，报 SelectorParseException，整源搜不到。
+     * 只转出现在选择器开头或空格 / > / + / ~ / , 之后的，属性值里的 class. 不动。 */
+    public static String translateCss(String r) {
+        if (r == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(^|[\\s>,+~,])(class|id|tag)\\.([A-Za-z_][A-Za-z0-9_-]*)").matcher(r);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String kind = m.group(2);
+            String name = m.group(3);
+            String rep = "class".equals(kind) ? "." + name : ("id".equals(kind) ? "#" + name : name);
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(1) + rep));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /** CSS 规则尾部的 @attr：纯属性名直接认；带点的（比如 @class.p10）取点前一段当属性名，
+     * 剩下的丢掉，总比把整段扔给 Jsoup 报 SelectorParseException 强。 */
+    private static String[] splitCssAttr(String r) {
+        int at = r.lastIndexOf('@');
+        if (at <= 0) return new String[]{r, "text"};
+        String tail = r.substring(at + 1).trim();
+        if (tail.matches("[A-Za-z][A-Za-z0-9_-]*")) {
+            return new String[]{r.substring(0, at).trim(), tail};
+        }
+        if (tail.matches("[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z0-9_-]+)+")) {
+            return new String[]{r.substring(0, at).trim(), tail.substring(0, tail.indexOf('.'))};
+        }
+        return new String[]{r, "text"};
+    }
+
     /** @put:{...} 存变量、@get:{key} 取变量。对应 AnalyzeRule 的 putPattern / evalPattern。 */
     public static String processPutGet(String rule) {
         if (rule == null) return "";
@@ -215,14 +247,22 @@ public class ReadRule {
     private static String evalSingleString(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl) throws Exception {
         String r = stripPrefix(rule);
         String mode = modeOf(rule, body);
-        // 后缀 @attr：只认行尾的纯属性名，避免 XPath 里 [@class='x'] 被误认
+        // 后缀 @attr：只认行尾的纯属性名，避免 XPath 里 [@class='x'] 被误认；
+        // 带点的 @class.p10 取点前一段当属性名。CSS 简写 class./id./tag. 先转成 Jsoup 选择器。
         String attr = "text";
-        int at = r.lastIndexOf('@');
-        if (at > 0 && (MODE_CSS.equals(mode) || MODE_XPATH.equals(mode))) {
-            String tail = r.substring(at + 1).trim();
-            if (tail.matches("[A-Za-z][A-Za-z0-9_-]*")) {
-                attr = tail;
-                r = r.substring(0, at).trim();
+        if (MODE_CSS.equals(mode)) {
+            String[] sa = splitCssAttr(r);
+            r = sa[0];
+            attr = sa[1];
+            r = translateCss(r);
+        } else if (MODE_XPATH.equals(mode)) {
+            int at = r.lastIndexOf('@');
+            if (at > 0) {
+                String tail = r.substring(at + 1).trim();
+                if (tail.matches("[A-Za-z][A-Za-z0-9_-]*")) {
+                    attr = tail;
+                    r = r.substring(0, at).trim();
+                }
             }
         }
         if (MODE_JSON.equals(mode)) {
@@ -273,11 +313,9 @@ public class ReadRule {
             if (els.isEmpty()) return "";
             return els.get(0).html();
         }
-        // CSS：先去掉可能带的 @attr 后缀
-        int at = r.lastIndexOf('@');
-        if (at > 0 && r.substring(at + 1).trim().matches("[A-Za-z][A-Za-z0-9_-]*")) {
-            r = r.substring(0, at).trim();
-        }
+        // CSS：先去掉可能带的 @attr 后缀（带点的 @class.p10 也去掉）
+        r = splitCssAttr(r)[0];
+        r = translateCss(r);
         Document doc = Jsoup.parse(body == null ? "" : body, baseUrl == null ? "" : baseUrl);
         Elements els = doc.select(r);
         if (els.isEmpty()) return "";
@@ -459,7 +497,10 @@ public class ReadRule {
             }
             return out;
         }
-        // CSS
+        // CSS：列表规则尾部带 @attr（比如 class.bookbox@class.p10）时先去掉再选，
+        // 简写 class./id./tag. 转成 Jsoup 选择器。
+        r = splitCssAttr(r)[0];
+        r = translateCss(r);
         Document doc = Jsoup.parse(body == null ? "" : body, baseUrl == null ? "" : baseUrl);
         out.addAll(doc.select(r));
         return out;

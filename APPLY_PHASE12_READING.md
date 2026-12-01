@@ -125,3 +125,29 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
 - 已知风险：新增的 json-path 2.10.0 和 JsoupXpath 2.5.3 是新依赖，
   如果 Actions 报重复类（比如 json-smart / jackson 冲突）或版本冲突，
   以日志为准再调（优先 exclude 冲突的传递依赖，不降版本）。
+
+## 2026-12-01 修复（f2244dd 之后）
+- 点 TXT 退出：原来整本书（几百上千章）用 Intent 序列化传，超 Binder 1MB 就闪退。改成
+  ReadBookHolder 内存缓存，Intent 只传 bookUrl + 章节下标；缓存没了按 bookUrl 去书架找。
+- 超长章闪退：一章就是整本时（TXT 没分出章），一次塞进 TextView 会卡死。改成按 3 万字
+  一段显示，顶部出现“上页/下页”翻段。
+- 搜索没结果：修了 `{{searchKey}}` 占位没替换干净的 bug（原来会变成 `{{%E4%...}}` 发出去，
+  书源返回空）；搜索页现在逐个书源显示“源名：N 条 / 失败（原因）”，不用再猜是哪个源的问题。
+- 仍需用户提供：搜的书名、用的哪个书源、Download/spider-debug.txt 的尾部，才能定位个别书源搜不到。
+
+## 2026-12-01 修复（搜索日志定位后）
+日志（搜“大明”，21 个书源）显示搜索失败的三个真原因，都已修：
+- 相对地址：多数书源 searchUrl 是相对路径（/search.php?...），以前直接 new URL 报
+  no protocol，整源搜不到。现在 fetch 按书源地址补全相对地址。
+- 占位不对：这些书源用的是 {{key}} 不是 searchKey，以前没替换，地址里还留着 {{key}}。
+  现在 URL 里 {{key}}/{{searchKey}}/searchKey 都替换（URL 编码），POST body 里用原文；
+  且先切开 url 和 ,{"method":...} 再分别替换，body 里的关键词不再被错编码。
+- URL 里的 JS 段：{{cookie.removeCookie(source.getKey())}} 这类段以前直接当地址发。
+  现在当 Rhino JS 跑（补了 cookie 对象和 source.getKey()），跑失败替换成空串继续。
+- CSS 简写：class.bookbox@class.p10 这类规则以前直接扔给 Jsoup 报 SelectorParseException。
+  现在 class.xxx->.xxx、id.xxx->#xxx、tag.xxx->xxx，@class.p10 取点前一段当属性名。
+- 仍有个别源搜不到是源本身问题：八足 HTTP 403（站方拦了）、梧桐中文没有 searchUrl。
+- TXT 自动分章节：标题格式扩充（第X章/回/节/篇/卷/集/话、卷X、Chapter X、序章/楔子/
+  番外、数字序号 1、xxx 等，标题行限长防误切）；一行标题都找不到时整本按约 5000 字
+  自动切成“第1章/第2章…”；某章超过 3 万字时再按约 5000 字切开（原标题后加（2）（3））。
+  注意：已导入的那本不会自动变，要先从书架移除再重新导入。

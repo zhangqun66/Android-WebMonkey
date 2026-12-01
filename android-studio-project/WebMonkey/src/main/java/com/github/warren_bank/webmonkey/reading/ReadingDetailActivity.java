@@ -38,7 +38,7 @@ public class ReadingDetailActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        book = (ReadBook) getIntent().getSerializableExtra("book");
+        book = ReadBookHolder.fromIntent(this, getIntent());
         if (book == null) {
             finish();
             return;
@@ -113,7 +113,7 @@ public class ReadingDetailActivity extends Activity {
     private void openRead(int chapter) {
         if (chapters != null && !chapters.isEmpty()) book.chapters = chapters;
         Intent in = new Intent(this, ReadBookActivity.class);
-        in.putExtra("book", book);
+        ReadBookHolder.putIntent(in, book, 0);
         in.putExtra("chapter", chapter);
         startActivity(in);
     }

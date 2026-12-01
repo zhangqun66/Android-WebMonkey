@@ -257,9 +257,20 @@ public class ReadJs {
         }
     }
 
+    public static class JsCookie {
+        // Legado JS 里的 cookie 对象：这里只做最小实现，让
+        // {{cookie.removeCookie(source.getKey())}} 这类 URL 里的 JS 段能跑完
+        // （返回空），不至于整个请求失败。真实 Cookie 存取暂不支持。
+        public String getCookie(String url) { return ""; }
+        public void setCookie(String url, String cookie) { }
+        public void removeCookie(String url) { }
+        public void clearCookie() { }
+    }
+
     public static class JsSource {
         private ReadSource src;
         public JsSource(ReadSource s) { src = s; }
+        public String getKey() { return src == null ? "" : src.url; }
         public String getBookSourceUrl() { return src == null ? "" : src.url; }
         public String getBookSourceName() { return src == null ? "" : src.name; }
         public String getBookSourceGroup() { return src == null ? "" : src.group; }
@@ -350,6 +361,7 @@ public class ReadJs {
             Scriptable scope = cx.initStandardObjects();
             ScriptableObject.putProperty(scope, "java", Context.javaToJS(new JsJava(ctx), scope));
             ScriptableObject.putProperty(scope, "source", Context.javaToJS(new JsSource(src), scope));
+            ScriptableObject.putProperty(scope, "cookie", Context.javaToJS(new JsCookie(), scope));
             ScriptableObject.putProperty(scope, "book", Context.javaToJS(new JsBook(ctx == null ? null : ctx.book), scope));
             ScriptableObject.putProperty(scope, "chapter", Context.javaToJS(new JsChapter(ctx == null ? null : ctx.chapter), scope));
             ScriptableObject.putProperty(scope, "result", Context.javaToJS(result == null ? "" : result, scope));
@@ -383,6 +395,7 @@ public class ReadJs {
             Scriptable scope = cx.initStandardObjects();
             ScriptableObject.putProperty(scope, "java", Context.javaToJS(new JsJava(ctx), scope));
             ScriptableObject.putProperty(scope, "source", Context.javaToJS(new JsSource(src), scope));
+            ScriptableObject.putProperty(scope, "cookie", Context.javaToJS(new JsCookie(), scope));
             ScriptableObject.putProperty(scope, "book", Context.javaToJS(new JsBook(ctx == null ? null : ctx.book), scope));
             ScriptableObject.putProperty(scope, "chapter", Context.javaToJS(new JsChapter(ctx == null ? null : ctx.chapter), scope));
             ScriptableObject.putProperty(scope, "result", Context.javaToJS(result == null ? "" : result, scope));

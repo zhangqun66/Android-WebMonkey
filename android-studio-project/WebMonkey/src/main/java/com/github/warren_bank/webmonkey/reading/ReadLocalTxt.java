@@ -8,13 +8,19 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * ReadLocalTxt：本地 TXT 分章。按“第X章/回/节”标题切，找不到标题就整本当一章。
- * 正文存在 getFilesDir()/reading/&lt;时间戳&gt;.txt，章节只记起止偏移，
+ * ReadLocalTxt：本地 TXT 分章。先按标题切（第X章/回/节/篇/卷/集/话、卷X、Chapter X、
+ * 序章/楔子/番外、数字序号等），找不到标题或某章太长时按字数自动切，保证目录里
+ * 不只有孤零零的一章。正文存在 getFilesDir()/reading/&lt;时间戳&gt;.txt，章节只记起止偏移，
  * 读的时候按偏移现取，不把全文塞进 SharedPreferences。
  */
 public class ReadLocalTxt {
+    // 标题行：行首是章节标题，且整行不太长（正文行再长也不认，避免误切）。
+    // 覆盖：第一章/第1章/第001章、第X回/节/篇/卷/集/话、卷一、Chapter 1、
+    // 序章/楔子/引子/前言/后记/番外/尾声、【第一章】、1、xxx / 001. xxx
     private static final Pattern TITLE = Pattern.compile(
-            "(?m)^(\\s*(第[0-9一二三四五六七八九十百千零两]+[章回节篇卷]|Chapter\\s+\\d+|第\\d+章).*)$");
+            "(?m)^[ \\t\\u3000]*(?:【|〖|「|『|\\[|\\()?\\s*(第[0-9一二三四五六七八九十百千零两〇]+[章回节篇卷集话部]|第[0-9一二三四五六七八九十百千零两〇]+章|卷[0-9一二三四五六七八九十百千零两〇]+|Chapter\\s+\\d+|CHAPTER\\s+\\d+|序章|楔子|引子|前言|后记|番外(?:篇|话|章|\\s+\\S+)?|尾声|\\d+[、\\.．:：]\\s*[^\\n]{1,30})[^\\n]{0,40}$");
+    private static final int AUTO_CHAPTER_CHARS = 5000;
+    private static final int MAX_CHAPTER_CHARS = 30000;
 
     public static ReadBook importText(Context ctx, String name, String text) throws Exception {
         if (text == null || text.trim().length() == 0) return null;
@@ -31,39 +37,84 @@ public class ReadLocalTxt {
         book.local = true;
         book.sourceName = "本地";
         Matcher m = TITLE.matcher(text);
+        java.util.List<int[]> segs = new java.util.ArrayList<int[]>();
+        java.util.List<String> names = new java.util.ArrayList<String>();
         int lastStart = 0;
         String lastTitle = "正文";
         int count = 0;
         while (m.find()) {
             int start = m.start();
+            String title = m.group(0).trim();
+            // 标题行太长基本是正文，跳过（正则已限长，这里再卡一道）
+            if (title.length() > 60) continue;
             if (count == 0 && start > 0) {
-                // 标题前的引子单独成章
-                ReadBook.ReadChapter c = new ReadBook.ReadChapter();
-                c.name = "引子";
-                c.url = "local:" + fileName + "#" + 0 + "-" + start;
-                book.chapters.add(c);
+                segs.add(new int[]{0, start});
+                names.add("引子");
             } else if (count > 0) {
-                ReadBook.ReadChapter c = new ReadBook.ReadChapter();
-                c.name = lastTitle.trim();
-                c.url = "local:" + fileName + "#" + lastStart + "-" + start;
-                book.chapters.add(c);
+                segs.add(new int[]{lastStart, start});
+                names.add(lastTitle.trim());
             }
             lastStart = start;
-            lastTitle = m.group(1);
+            lastTitle = title;
             count++;
         }
         if (count > 0) {
-            ReadBook.ReadChapter c = new ReadBook.ReadChapter();
-            c.name = lastTitle.trim();
-            c.url = "local:" + fileName + "#" + lastStart + "-" + text.length();
-            book.chapters.add(c);
+            segs.add(new int[]{lastStart, text.length()});
+            names.add(lastTitle.trim());
+        }
+        if (segs.isEmpty()) {
+            // 一行标题都没找到：整本按字数自动分章，目录不再只有一章
+            segs = autoSplit(text, 0, text.length());
+            names = new java.util.ArrayList<String>();
+            for (int i = 0; i < segs.size(); i++) names.add("第" + (i + 1) + "章");
+            com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt auto chapters book=" + book.name + " chapters=" + segs.size());
         } else {
+            // 标题找到了，但某章超长（比如只有两三个标题）：把超长章再按字数切开
+            java.util.List<int[]> expanded = new java.util.ArrayList<int[]>();
+            java.util.List<String> expandedNames = new java.util.ArrayList<String>();
+            for (int i = 0; i < segs.size(); i++) {
+                int[] seg = segs.get(i);
+                if (seg[1] - seg[0] > MAX_CHAPTER_CHARS) {
+                    java.util.List<int[]> parts = autoSplit(text, seg[0], seg[1]);
+                    for (int j = 0; j < parts.size(); j++) {
+                        expanded.add(parts.get(j));
+                        expandedNames.add(j == 0 ? names.get(i) : names.get(i) + "（" + (j + 1) + "）");
+                    }
+                } else {
+                    expanded.add(seg);
+                    expandedNames.add(names.get(i));
+                }
+            }
+            segs = expanded;
+            names = expandedNames;
+        }
+        for (int i = 0; i < segs.size(); i++) {
             ReadBook.ReadChapter c = new ReadBook.ReadChapter();
-            c.name = "正文";
-            c.url = "local:" + fileName + "#0-" + text.length();
+            c.name = names.get(i);
+            c.url = "local:" + fileName + "#" + segs.get(i)[0] + "-" + segs.get(i)[1];
             book.chapters.add(c);
         }
+        com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt import book=" + book.name + " chars=" + text.length() + " chapters=" + book.chapters.size());
         return book;
+    }
+
+    /** 在 [from, to) 里按大约 AUTO_CHAPTER_CHARS 字一切，尽量切在换行处不断句。 */
+    private static java.util.List<int[]> autoSplit(String text, int from, int to) {
+        java.util.List<int[]> out = new java.util.ArrayList<int[]>();
+        int start = from;
+        while (to - start > AUTO_CHAPTER_CHARS) {
+            int cut = start + AUTO_CHAPTER_CHARS;
+            int nl = text.indexOf('\n', cut);
+            // 换行在合理范围内就切在换行处，否则硬切
+            if (nl > 0 && nl < cut + 2000 && nl < to) cut = nl + 1;
+            if (cut <= start) cut = start + AUTO_CHAPTER_CHARS;
+            if (cut >= to) break;
+            out.add(new int[]{start, cut});
+            start = cut;
+        }
+        if (start < to) out.add(new int[]{start, to});
+        if (out.isEmpty()) out.add(new int[]{from, to});
+        return out;
     }
 
     /** 按章节 url 里 "#start-end" 取出该章正文。start/end 是字符偏移，

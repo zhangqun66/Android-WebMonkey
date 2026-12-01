@@ -26,6 +26,13 @@ public class ReadBookActivity extends Activity {
     private TextView tvContent;
     private ScrollView scrollView;
     private float fontSp = 18f;
+    // 超长章（比如 TXT 没分出章，一章就是整本）一次塞进 TextView 会卡死/闪退，
+    // 按 3 万字一段显示，用“上页/下页”翻段。
+    private static final int SEG_CHARS = 30000;
+    private String chapterText = "";
+    private int segIndex = 0;
+    private Button btnSegPrev;
+    private Button btnSegNext;
 
     private static int dp(Activity a, int v) {
         return Math.round(v * a.getResources().getDisplayMetrics().density);
@@ -34,7 +41,7 @@ public class ReadBookActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        book = (ReadBook) getIntent().getSerializableExtra("book");
+        book = ReadBookHolder.fromIntent(this, getIntent());
         chapterIndex = getIntent().getIntExtra("chapter", 0);
         if (book == null) {
             finish();
@@ -69,7 +76,7 @@ public class ReadBookActivity extends Activity {
             @Override
             public void onClick(View v) {
                 Intent in = new Intent(ReadBookActivity.this, ReadingDetailActivity.class);
-                in.putExtra("book", book);
+                ReadBookHolder.putIntent(in, book, 0);
                 startActivity(in);
             }
         });
@@ -94,6 +101,27 @@ public class ReadBookActivity extends Activity {
         bar.addView(btnToc);
         bar.addView(btnFontMinus);
         bar.addView(btnFontPlus);
+        btnSegPrev = makeBarBtn(theme, "上页");
+        btnSegPrev.setVisibility(View.GONE);
+        btnSegPrev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (segIndex > 0) { segIndex--; showSegment(); }
+            }
+        });
+        btnSegNext = makeBarBtn(theme, "下页");
+        btnSegNext.setVisibility(View.GONE);
+        btnSegNext.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int total = chapterText.length() == 0 ? 1 : (chapterText.length() + SEG_CHARS - 1) / SEG_CHARS;
+                if (segIndex + 1 < total) { segIndex++; showSegment(); }
+                else if (book.chapters != null && chapterIndex + 1 < book.chapters.size()) loadChapter(chapterIndex + 1);
+                else Toast.makeText(ReadBookActivity.this, "已经是最后一章", Toast.LENGTH_SHORT).show();
+            }
+        });
+        bar.addView(btnSegPrev);
+        bar.addView(btnSegNext);
         root.addView(bar);
         tvTitle = new TextView(this);
         tvTitle.setTextSize(18);
@@ -130,6 +158,23 @@ public class ReadBookActivity extends Activity {
         ReadStore.saveFontSizeSp(this, fontSp);
     }
 
+    private void showSegment() {
+        if (chapterText == null) chapterText = "";
+        int total = chapterText.length() == 0 ? 1 : (chapterText.length() + SEG_CHARS - 1) / SEG_CHARS;
+        if (segIndex < 0) segIndex = 0;
+        if (segIndex >= total) segIndex = total - 1;
+        int from = segIndex * SEG_CHARS;
+        int to = Math.min(chapterText.length(), from + SEG_CHARS);
+        tvContent.setText(chapterText.substring(from, to));
+        if (book != null && book.chapters != null && chapterIndex >= 0 && chapterIndex < book.chapters.size()) {
+            tvTitle.setText(book.chapters.get(chapterIndex).name + (total > 1 ? "（" + (segIndex + 1) + "/" + total + " 页）" : ""));
+        }
+        boolean chunked = total > 1;
+        btnSegPrev.setVisibility(chunked ? View.VISIBLE : View.GONE);
+        btnSegNext.setVisibility(chunked ? View.VISIBLE : View.GONE);
+        scrollView.scrollTo(0, 0);
+    }
+
     private void loadChapter(final int index) {
         if (book.chapters == null || index < 0 || index >= book.chapters.size()) {
             Toast.makeText(this, "没有这一章", Toast.LENGTH_SHORT).show();
@@ -153,11 +198,13 @@ public class ReadBookActivity extends Activity {
                         if (src == null) throw new Exception("找不到该书的书源");
                         text = ReadEngine.content(src, chapter);
                     }
+                    SpiderLog.log("native reading content ok book=" + book.name + " chapter=" + chapter.name + " chars=" + (text == null ? 0 : text.length()));
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            tvContent.setText(text == null || text.length() == 0 ? "这一章是空的" : text);
-                            scrollView.scrollTo(0, 0);
+                            chapterText = text == null || text.length() == 0 ? "这一章是空的" : text;
+                            segIndex = 0;
+                            showSegment();
                         }
                     });
                 } catch (final Throwable t) {

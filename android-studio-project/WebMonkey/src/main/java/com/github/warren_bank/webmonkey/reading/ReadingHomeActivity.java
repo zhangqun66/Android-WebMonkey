@@ -151,8 +151,7 @@ public class ReadingHomeActivity extends Activity {
                 if (position < 0 || position >= shelf.size()) return;
                 ReadBook book = shelf.get(position);
                 Intent in = new Intent(ReadingHomeActivity.this, ReadBookActivity.class);
-                in.putExtra("book", book);
-                in.putExtra("chapter", ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
+                ReadBookHolder.putIntent(in, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
                 startActivity(in);
             }
         });
@@ -168,12 +167,11 @@ public class ReadingHomeActivity extends Activity {
                             public void onClick(DialogInterface dialog, int which) {
                                 if (which == 0) {
                                     Intent in = new Intent(ReadingHomeActivity.this, ReadBookActivity.class);
-                                    in.putExtra("book", book);
-                                    in.putExtra("chapter", ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
+                                    ReadBookHolder.putIntent(in, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
                                     startActivity(in);
                                 } else if (which == 1) {
                                     Intent in = new Intent(ReadingHomeActivity.this, ReadingDetailActivity.class);
-                                    in.putExtra("book", book);
+                                    ReadBookHolder.putIntent(in, book, 0);
                                     startActivity(in);
                                 } else {
                                     ReadStore.removeFromShelf(ReadingHomeActivity.this, book.bookUrl);

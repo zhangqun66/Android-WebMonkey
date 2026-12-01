@@ -69,37 +69,41 @@ public class ReadEngine {
         }
     }
 
-    /** 发请求。urlTemplate 里可含 searchKey / {{searchPage}} / {{page}} 占位，<js>...</js> 先跑 JS。 */
+    /** 发请求。urlTemplate 里可含 searchKey / {{key}} / {{searchPage}} / {{page}} 占位，<js>...</js> 先跑 JS。 */
     public static String fetch(ReadSource src, String urlTemplate, String keyword, int page) throws Exception {
         String spec = urlTemplate == null ? "" : urlTemplate.trim();
         if (spec.contains("<js>")) {
             spec = ReadJs.evalUrlJs(spec, src == null ? "" : src.url);
         }
-        spec = spec.replace("searchKey", keyword == null ? "" : URLEncoder.encode(keyword, "UTF-8"));
-        spec = spec.replace("{{searchPage}}", String.valueOf(page));
-        spec = spec.replace("{{page}}", String.valueOf(page));
-        spec = spec.replace("searchPage", String.valueOf(page));
-        String url = spec;
+        // 先按 Legado 写法把 url 和 ,{"method":...} 切开，关键词在 URL 里要 URL 编码，
+        // 在 POST body 里是原文；以前是整段一起替换，body 里的关键词也被编码错了。
+        String urlPart = spec;
+        String optPart = null;
+        int comma = spec.indexOf(",{");
+        if (comma > 0) {
+            urlPart = spec.substring(0, comma).trim();
+            optPart = spec.substring(comma + 1);
+        }
+        String url = replaceUrlPlaceholders(urlPart, src, keyword, page);
         String method = "GET";
         String body = null;
         String contentType = "application/json";
-        // Legado 写法：url,{"method":"POST","body":{...}}
-        int comma = spec.indexOf(",{");
-        if (comma > 0) {
-            url = spec.substring(0, comma).trim();
+        if (optPart != null) {
             try {
-                JSONObject opt = new JSONObject(spec.substring(comma + 1));
+                JSONObject opt = new JSONObject(optPart);
                 method = opt.optString("method", "GET");
                 if (opt.has("body")) {
                     Object b = opt.get("body");
                     body = b instanceof JSONObject || b instanceof JSONArray ? b.toString() : String.valueOf(b);
-                    body = body.replace("searchKey", keyword == null ? "" : keyword);
-                    body = body.replace("{{searchPage}}", String.valueOf(page));
+                    body = replaceBodyPlaceholders(body, keyword, page);
                 }
                 if (opt.has("contentType")) contentType = opt.optString("contentType");
             } catch (Throwable ignored) {
             }
         }
+        // 很多书源的 searchUrl 是相对地址（/search.php?...），要按书源地址补全，
+        // 否则 new URL 直接报 no protocol，整源搜不到。
+        if (src != null) url = resolveUrl(src.url, url);
         HttpURLConnection conn = null;
         InputStream in = null;
         try {
@@ -147,6 +151,53 @@ public class ReadEngine {
                 try { conn.disconnect(); } catch (Throwable ignored) {}
             }
         }
+    }
+
+    /** URL 里的占位：{{key}} / {{searchKey}} / searchKey（URL 编码）、{{searchPage}} / {{page}} / searchPage；
+     * 剩下的 {{...}} 是 JS 段（比如 {{cookie.removeCookie(source.getKey())}}），跑 Rhino，
+     * 跑失败就替换成空串继续，不让一个 JS 段拖垮整次请求。 */
+    private static String replaceUrlPlaceholders(String urlPart, ReadSource src, String keyword, int page) throws Exception {
+        String enc = keyword == null ? "" : URLEncoder.encode(keyword, "UTF-8");
+        String out = urlPart;
+        out = out.replace("{{key}}", enc);
+        out = out.replace("{{searchKey}}", enc);
+        out = out.replace("searchKey", enc);
+        out = out.replace("{{searchPage}}", String.valueOf(page));
+        out = out.replace("{{page}}", String.valueOf(page));
+        out = out.replace("searchPage", String.valueOf(page));
+        // 剩下的 {{...}} 当 JS 算
+        int start = out.indexOf("{{");
+        while (start >= 0) {
+            int end = out.indexOf("}}", start + 2);
+            if (end < 0) break;
+            String js = out.substring(start + 2, end).trim();
+            String v = "";
+            if (js.length() > 0) {
+                try {
+                    if (src != null && ReadJs.context() == null) ReadJs.setContext(src, null, null);
+                    v = ReadJs.evalToString(js, "", src == null ? "" : src.url);
+                } catch (Throwable t) {
+                    SpiderLog.log("native reading fetch url js fail js=" + js + " err=" + t);
+                    v = "";
+                }
+            }
+            out = out.substring(0, start) + v + out.substring(end + 2);
+            start = out.indexOf("{{");
+        }
+        return out.trim();
+    }
+
+    /** POST body 里的占位：关键词用原文（不 URL 编码）。 */
+    private static String replaceBodyPlaceholders(String body, String keyword, int page) {
+        String k = keyword == null ? "" : keyword;
+        String out = body;
+        out = out.replace("{{key}}", k);
+        out = out.replace("{{searchKey}}", k);
+        out = out.replace("searchKey", k);
+        out = out.replace("{{searchPage}}", String.valueOf(page));
+        out = out.replace("{{page}}", String.valueOf(page));
+        out = out.replace("searchPage", String.valueOf(page));
+        return out;
     }
 
     /** 书源 header 字段：支持 JSON {"User-Agent":"..."}，也支持 "Key: Value" 多行。 */
