@@ -66,6 +66,24 @@ import java.util.regex.Pattern;
  *    回看（直接 m3u8）可以。
  *  - JsServer（8083，csp_PY 聚合）走的不是 SiteApi.getSpider，聚合里
  *    的新版 JS 不在本轮覆盖范围；只覆盖直接 type 3 的 .js 站点。
+ *
+ * fix24-js（2026-12-01，独播库样例：最新写法 class 蜘蛛）：
+ * 迁移文档说的下一版写法是 `export default class X extends Spider`
+ * + 方法名 homeContent/categoryContent/... + 资源挂在 this 上
+ * （this.net / this.local / this.js / this.dialog / this.siteKey）。
+ * jar 的 JsExternalSpider 只认 factory 形式（export default function
+ * 返回 {init, home, homeVod, category, detail, search, play, ...}），
+ * 所以这里在内联之后再加一步转译（transpileClass）：把 class 转成
+ * factory 函数——方法名映射、this 绑到一个 self 对象（net/local/js/
+ * dialog/siteKey/proxyUrl/danmakuUrl 都挂在 self 上）、每个方法都
+ * .bind(self)（这样 this.detailItem 传给 net.map 时 this 不丢）、
+ * constructor 体用 .call(self) 跑、class 里没有的 init 补一个空操作。
+ * 转译遇到不支持的语法（#私有成员、get/set、static、方法体里用 super、
+ * 字段/方法名撞上资源名）一律返回 null，preprocess 回退到原始路径
+ * （fail-open，不比原来更差）。factory 形式（game_live.js）不受影响。
+ * `import {...} from "catvod"` 在 handleImport 里特殊处理：解析成
+ * shim 全局的绑定（net -> globalThis.net 等；Spider 不绑定，class
+ * 转译后不再引用它）。
  */
 public class SpiderJsPreprocess {
 
@@ -110,6 +128,17 @@ public class SpiderJsPreprocess {
             Map<String, Map<String, String>> exportsByPath = new HashMap<String, Map<String, String>>();
             int[] defaultCounter = new int[]{0};
             String body = inlineFile(entry, source, true, inlined, exportsByPath, defaultCounter);
+            // fix24-js：class 写法（export default class X extends Spider）
+            // 转译成 jar 认得的 factory 形式；转译失败回退到原始路径。
+            if (isClassStyle(body)) {
+                String transpiled = transpileClass(body);
+                if (transpiled == null) {
+                    SpiderLog.log("native js class transpile unsupported, using original " + jsPath);
+                    return jsPath;
+                }
+                body = transpiled;
+                SpiderLog.log("native js class transpiled " + jsPath);
+            }
             StringBuilder out = new StringBuilder(shim.length() + body.length() + 256);
             out.append(shim);
             out.append("\n/* ---- spider-js-preprocess: expanded from ").append(jsPath).append(" ---- */\n");
@@ -132,6 +161,600 @@ public class SpiderJsPreprocess {
         if (NET_CALL.matcher(source).find()) return true;
         if (JS_EVAL.matcher(source).find()) return true;
         return false;
+    }
+
+    // ==================== fix24-js: class -> factory 转译 ====================
+
+    /** Class 写法判定：`export default class ...`（在字符串/注释里出现的不算）。 */
+    static boolean isClassStyle(String source) {
+        if (source == null || source.isEmpty()) return false;
+        String stripped = stripLiterals(source);
+        return Pattern.compile("export\\s+default\\s+class\\b").matcher(stripped).find();
+    }
+
+    /** class 方法名 -> factory 返回对象的方法名；null 表示只是 self 上的辅助方法，不进返回对象。 */
+    private static String factoryName(String classMethod) {
+        if ("homeContent".equals(classMethod)) return "home";
+        if ("homeVideoContent".equals(classMethod)) return "homeVod";
+        if ("categoryContent".equals(classMethod)) return "category";
+        if ("detailContent".equals(classMethod)) return "detail";
+        if ("searchContent".equals(classMethod)) return "search";
+        if ("playerContent".equals(classMethod)) return "play";
+        if ("liveContent".equals(classMethod)) return "live";
+        if ("proxy".equals(classMethod)) return "proxy";
+        if ("danmaku".equals(classMethod)) return "danmaku";
+        if ("action".equals(classMethod)) return "action";
+        if ("destroy".equals(classMethod)) return "destroy";
+        if ("init".equals(classMethod)) return "init";
+        return null;
+    }
+
+    /** self 上挂的资源名；class 的字段/方法撞上这些名字会盖掉资源，转译直接失败（fail-open）。 */
+    private static boolean isResourceName(String name) {
+        return "net".equals(name) || "local".equals(name) || "js".equals(name)
+                || "dialog".equals(name) || "siteKey".equals(name)
+                || "proxyUrl".equals(name) || "danmakuUrl".equals(name);
+    }
+
+    /** class 的一个成员：方法 / constructor / 字段。body 含外层花括号；params 不含括号。 */
+    private static class JsMember {
+        String kind;       // "method" | "constructor" | "field"
+        String name;
+        boolean async;
+        boolean generator;
+        String params;     // 方法/constructor 的参数表文本
+        String body;       // 方法/constructor 的体（含外层 {}）
+        String init;       // 字段初始化器文本（不含结尾 ;），无初始化器为 null
+    }
+
+    private static class ClassParseResult {
+        java.util.List<JsMember> members = new java.util.ArrayList<JsMember>();
+        int classEnd;      // class 右花括号之后的位置
+    }
+
+    /**
+     * 把 class 写法的文件转译成 factory 形式。
+     * 返回新源码；class 用了不支持的语法时返回 null（调用方 fail-open，回原始路径）。
+     * 不支持：#私有成员、get/set 访问器、static 成员、方法体里用 super、
+     * 字段/方法名撞上资源名（net/local/js/dialog/siteKey/proxyUrl/danmakuUrl）、
+     * constructor 里除 super(...) 调用外的 super 用法、extends 后面不是简单名字。
+     */
+    static String transpileClass(String source) {
+        if (source == null || source.isEmpty()) return null;
+        String stripped = stripLiterals(source);
+        Matcher m = Pattern.compile("export\\s+default\\s+class\\b").matcher(stripped);
+        if (!m.find()) return null;
+        int declStart = m.start();
+        int i = skipWsComments(source, m.end());
+        // 可选的类名——但如果下一个词就是 extends，说明是匿名 class（export
+        // default class extends Spider），不能把 extends 当成类名吃掉。
+        if (i < source.length() && isIdentStart(source.charAt(i)) && !matchWord(source, i, "extends")) {
+            while (i < source.length() && isIdentChar(source.charAt(i))) i++;
+            i = skipWsComments(source, i);
+        }
+        // 可选的 extends 子句：只接受简单名字（Spider、a.b.C 这类）
+        if (matchWord(source, i, "extends")) {
+            i = skipWsComments(source, i + 7);
+            while (i < source.length()) {
+                char c = source.charAt(i);
+                if (c == '{') break;
+                if (isIdentChar(c) || c == '.') { i++; continue; }
+                i = skipWsComments(source, i);
+                if (i < source.length() && source.charAt(i) == '{') break;
+                return null; // extends 后面不是简单名字
+            }
+        }
+        if (i >= source.length() || source.charAt(i) != '{') return null;
+        ClassParseResult parsed = parseClassBody(source, i + 1);
+        if (parsed == null) return null;
+
+        String ctorBody = null;
+        String ctorParams = "";
+        java.util.List<JsMember> methods = new java.util.ArrayList<JsMember>();
+        java.util.List<JsMember> fields = new java.util.ArrayList<JsMember>();
+        for (JsMember member : parsed.members) {
+            if (isResourceName(member.name)) return null; // 撞上资源名
+            if ("constructor".equals(member.kind)) {
+                if (ctorBody != null) return null;
+                ctorParams = member.params;
+                String body = stripSuperCalls(member.body);
+                if (body == null) return null; // constructor 里有 super.x 这类用法
+                ctorBody = body;
+            } else if ("method".equals(member.kind)) {
+                if (containsSuper(member.body)) return null; // 方法体里用 super
+                methods.add(member);
+            } else {
+                if (member.init != null && containsSuper(member.init)) return null;
+                fields.add(member);
+            }
+        }
+
+        StringBuilder out = new StringBuilder(source.length() + 1024);
+        out.append(source.substring(0, declStart));
+        out.append("export default function() {\n");
+        out.append("    /* spider-js-preprocess fix24-js: class transpiled to factory form */\n");
+        out.append("    var self = {\n");
+        out.append("        net: globalThis.net,\n");
+        out.append("        local: globalThis.__zakaLocal,\n");
+        out.append("        js: globalThis.js,\n");
+        out.append("        dialog: globalThis.__zakaDialog,\n");
+        out.append("        siteKey: \"\",\n");
+        out.append("        proxyUrl: globalThis.getProxyUrl,\n");
+        out.append("        danmakuUrl: globalThis.getDanmakuUrl\n");
+        out.append("    };\n");
+        // 方法：挂在 self 上
+        for (JsMember method : methods) {
+            out.append("    self.").append(method.name).append(" = ");
+            if (method.async) out.append("async ");
+            if (method.generator) out.append("function*");
+            else out.append("function");
+            out.append("(").append(method.params).append(") ").append(method.body).append(";\n");
+        }
+        // 字段：先于 constructor 体初始化（class 字段语义）；用 IIFE 包一层，
+        // 让初始化器里的 this 指向 self（对象字面量里 this 不对，所以不用字面量写法）。
+        for (JsMember field : fields) {
+            if (field.init != null) {
+                out.append("    self.").append(field.name).append(" = (function() { return (")
+                   .append(field.init).append("); }).call(self);\n");
+            }
+        }
+        // constructor 体：this 就是 self（base Spider 的 constructor 是空操作，
+        // 里面的 super(...) 调用在 stripSuperCalls 里已经去掉）。
+        if (ctorBody != null) {
+            out.append("    (function(").append(ctorParams).append(") ").append(ctorBody).append(").call(self);\n");
+        }
+        // 绑定：每个方法都 .bind(self)，这样 this.detailItem 传给 net.map 时 this 不丢。
+        for (JsMember method : methods) {
+            out.append("    self.").append(method.name).append(" = self.").append(method.name).append(".bind(self);\n");
+        }
+        // 返回对象：只放 class 里有的方法（init 没有时补一个空操作，jar 调 init 不会炸）。
+        out.append("    return {\n");
+        boolean hasInit = false;
+        for (JsMember method : methods) {
+            if ("init".equals(method.name)) { hasInit = true; break; }
+        }
+        if (hasInit) {
+            out.append("        init: function() { return self.init.apply(self, arguments); },\n");
+        } else {
+            out.append("        init: function(ext) {},\n");
+        }
+        for (JsMember method : methods) {
+            String fname = factoryName(method.name);
+            if (fname == null || "init".equals(fname)) continue;
+            out.append("        ").append(fname).append(": function() { return self.")
+               .append(method.name).append(".apply(self, arguments); },\n");
+        }
+        out.append("    };\n");
+        out.append("}");
+        out.append(source.substring(parsed.classEnd));
+        return out.toString();
+    }
+
+    /**
+     * 解析 class 体（bodyStart 是左花括号之后的位置）。
+     * 返回成员列表 + class 右花括号之后的位置；遇到不支持的语法返回 null。
+     */
+    private static ClassParseResult parseClassBody(String s, int bodyStart) {
+        ClassParseResult result = new ClassParseResult();
+        int n = s.length();
+        int i = skipWsComments(s, bodyStart);
+        while (i < n) {
+            i = skipWsComments(s, i);
+            if (i >= n) return null; // class 没闭合
+            char c = s.charAt(i);
+            if (c == '}') {
+                result.classEnd = i + 1;
+                return result;
+            }
+            if (c == ';') { i++; continue; }
+            if (c == '#') return null; // #私有成员：不支持
+            boolean async = false;
+            if (matchWord(s, i, "async")) {
+                int after = skipWsComments(s, i + 5);
+                if (after < n && (isIdentStart(s.charAt(after)) || s.charAt(after) == '*')) {
+                    async = true;
+                    i = after;
+                }
+            }
+            boolean generator = false;
+            if (i < n && s.charAt(i) == '*') {
+                generator = true;
+                i = skipWsComments(s, i + 1);
+            }
+            if (i >= n || !isIdentStart(s.charAt(i))) return null;
+            int nameStart = i;
+            while (i < n && isIdentChar(s.charAt(i))) i++;
+            String name = s.substring(nameStart, i);
+            int afterName = skipWsComments(s, i);
+            if ("static".equals(name) && (afterName >= n || s.charAt(afterName) != '(')) return null; // static 成员/块
+            if (("get".equals(name) || "set".equals(name)) && afterName < n && isIdentStart(s.charAt(afterName))) {
+                return null; // get/set 访问器
+            }
+            i = afterName;
+            if (i < n && s.charAt(i) == '(') {
+                // 方法（或 constructor）
+                int closeParen = findMatching(s, i, '(', ')');
+                if (closeParen < 0) return null;
+                String params = s.substring(i + 1, closeParen);
+                int b = skipWsComments(s, closeParen + 1);
+                if (b >= n || s.charAt(b) != '{') return null;
+                int closeBrace = findMatching(s, b, '{', '}');
+                if (closeBrace < 0) return null;
+                JsMember member = new JsMember();
+                member.kind = "constructor".equals(name) ? "constructor" : "method";
+                member.name = name;
+                member.async = async;
+                member.generator = generator;
+                member.params = params;
+                member.body = s.substring(b, closeBrace + 1);
+                result.members.add(member);
+                i = closeBrace + 1;
+                continue;
+            }
+            if (i < n && (s.charAt(i) == '=' || s.charAt(i) == ';')) {
+                // 字段
+                JsMember member = new JsMember();
+                member.kind = "field";
+                member.name = name;
+                if (s.charAt(i) == '=') {
+                    int semi = findFieldEnd(s, i + 1);
+                    if (semi < 0) return null;
+                    member.init = s.substring(i + 1, semi).trim();
+                    i = semi + 1;
+                } else {
+                    member.init = null;
+                    i = i + 1;
+                }
+                result.members.add(member);
+                continue;
+            }
+            return null; // 解析不出的成员
+        }
+        return null;
+    }
+
+    /** 字段初始化器结尾的 `;`（括号/花括号嵌套内不算）。-1 表示没找到。 */
+    private static int findFieldEnd(String s, int start) {
+        int n = s.length();
+        int depthParen = 0, depthBracket = 0, depthBrace = 0;
+        int i = start;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == '"') {
+                int e = skipString(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '`') {
+                int e = skipTemplate(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+                i += 2;
+                while (i < n && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
+                int end = s.indexOf("*/", i + 2);
+                if (end < 0) return -1;
+                i = end + 2;
+                continue;
+            }
+            if (c == '/' && isRegexStart(s, i)) {
+                int e = skipRegex(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '(') depthParen++;
+            else if (c == ')') depthParen--;
+            else if (c == '[') depthBracket++;
+            else if (c == ']') depthBracket--;
+            else if (c == '{') depthBrace++;
+            else if (c == '}') depthBrace--;
+            else if (c == ';' && depthParen == 0 && depthBracket == 0 && depthBrace == 0) return i;
+            i++;
+        }
+        return -1;
+    }
+
+    /** 代码里（字符串/注释/正则之外）有没有出现 `super` 这个词。 */
+    private static boolean containsSuper(String code) {
+        if (code == null) return false;
+        String stripped = stripLiterals(code);
+        return Pattern.compile("\\bsuper\\b").matcher(stripped).find();
+    }
+
+    /**
+     * 去掉 constructor 体里的 `super(...)` 调用（base Spider 的 constructor
+     * 是空操作）。返回去掉后的体；如果还有别的 super 用法（super.x）返回 null。
+     */
+    private static String stripSuperCalls(String body) {
+        String cur = body;
+        while (true) {
+            String stripped = stripLiterals(cur);
+            Matcher m = Pattern.compile("\\bsuper\\b").matcher(stripped);
+            if (!m.find()) return cur;
+            int at = m.start();
+            int after = skipWsComments(cur, m.end());
+            if (after >= cur.length() || cur.charAt(after) != '(') return null;
+            int close = findMatching(cur, after, '(', ')');
+            if (close < 0) return null;
+            int end = close + 1;
+            int e2 = skipWsComments(cur, end);
+            if (e2 < cur.length() && cur.charAt(e2) == ';') end = e2 + 1;
+            cur = cur.substring(0, at) + cur.substring(end);
+        }
+    }
+
+    /**
+     * 把字符串字面量、模板字面量、注释和正则字面量的内容换成空格（长度不变，
+     * 下标对齐），供关键字扫描用。模板里 ${...} 的代码也一并抹掉——
+     * super 写在 ${} 里的情况极罕见，漏检可以接受；但字符串里的 "super"
+     * 绝不能误报。
+     */
+    private static String stripLiterals(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        int n = s.length();
+        int i = 0;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == '"') {
+                int e = skipString(s, i);
+                if (e < 0) { out.append(s.substring(i)); break; }
+                for (int k = i; k < e; k++) out.append(' ');
+                i = e;
+                continue;
+            }
+            if (c == '`') {
+                int e = skipTemplate(s, i);
+                if (e < 0) { out.append(s.substring(i)); break; }
+                for (int k = i; k < e; k++) out.append(' ');
+                i = e;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+                int e = i + 2;
+                while (e < n && s.charAt(e) != '\n') e++;
+                for (int k = i; k < e; k++) out.append(' ');
+                i = e;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
+                int e = s.indexOf("*/", i + 2);
+                if (e < 0) e = n; else e += 2;
+                for (int k = i; k < e; k++) out.append(' ');
+                i = e;
+                continue;
+            }
+            if (c == '/' && isRegexStart(s, i)) {
+                int e = skipRegex(s, i);
+                if (e < 0) { out.append(c); i++; continue; }
+                for (int k = i; k < e; k++) out.append(' ');
+                i = e;
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    /** 跳过空白和注释，返回新下标。 */
+    private static int skipWsComments(String s, int i) {
+        int n = s.length();
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B') { i++; continue; }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+                i += 2;
+                while (i < n && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
+                int end = s.indexOf("*/", i + 2);
+                if (end < 0) return n;
+                i = end + 2;
+                continue;
+            }
+            break;
+        }
+        return i;
+    }
+
+    /** 字符串字面量（' 或 " 开头）之后的位置；未闭合返回 -1。 */
+    private static int skipString(String s, int i) {
+        char q = s.charAt(i); // 开头的引号，闭合必须是同一个
+        int n = s.length();
+        i++;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\\') { i += 2; continue; }
+            if (c == q) return i + 1;
+            if (c == '\n') return -1;
+            i++;
+        }
+        return -1;
+    }
+
+    /** 模板字面量（` 开头）之后的位置；未闭合返回 -1。${...} 按表达式扫描。 */
+    private static int skipTemplate(String s, int i) {
+        int n = s.length();
+        i++;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\\') { i += 2; continue; }
+            if (c == '`') return i + 1;
+            if (c == '$' && i + 1 < n && s.charAt(i + 1) == '{') {
+                int end = skipTemplateExpr(s, i + 2);
+                if (end < 0) return -1;
+                i = end;
+                continue;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** ${...} 内部：扫到与之配对的 } 之后的位置；失败返回 -1。 */
+    private static int skipTemplateExpr(String s, int i) {
+        int n = s.length();
+        int depth = 1;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == '"') {
+                int e = skipString(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '`') {
+                int e = skipTemplate(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+                i += 2;
+                while (i < n && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
+                int end = s.indexOf("*/", i + 2);
+                if (end < 0) return -1;
+                i = end + 2;
+                continue;
+            }
+            if (c == '/' && isRegexStart(s, i)) {
+                int e = skipRegex(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}') {
+                depth--;
+                if (depth == 0) return i + 1;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** i 处的 / 是正则字面量的开头（而不是除法）吗？按前一个有效 token 启发式判断。 */
+    private static boolean isRegexStart(String s, int i) {
+        int j = i - 1;
+        while (j >= 0) {
+            char c = s.charAt(j);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { j--; continue; }
+            break;
+        }
+        if (j < 0) return true;
+        char c = s.charAt(j);
+        if (c == '(' || c == ',' || c == '=' || c == ':' || c == '[' || c == '!' || c == '&'
+                || c == '|' || c == '?' || c == '{' || c == '}' || c == ';'
+                || c == '+' || c == '-' || c == '*' || c == '%' || c == '<' || c == '>'
+                || c == '^' || c == '~') return true;
+        if (isIdentChar(c)) {
+            int start = j;
+            while (start >= 0 && isIdentChar(s.charAt(start))) start--;
+            String word = s.substring(start + 1, j + 1);
+            return "return".equals(word) || "typeof".equals(word) || "case".equals(word)
+                    || "delete".equals(word) || "void".equals(word) || "in".equals(word)
+                    || "of".equals(word) || "instanceof".equals(word) || "new".equals(word)
+                    || "yield".equals(word) || "await".equals(word) || "throw".equals(word)
+                    || "else".equals(word) || "do".equals(word);
+        }
+        return false;
+    }
+
+    /** 正则字面量（/ 开头）之后的位置（含 flags）；失败返回 -1。 */
+    private static int skipRegex(String s, int i) {
+        int n = s.length();
+        i++;
+        boolean inClass = false;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\\') { i += 2; continue; }
+            if (c == '\n') return -1;
+            if (c == '[') inClass = true;
+            else if (c == ']') inClass = false;
+            else if (c == '/' && !inClass) {
+                i++;
+                while (i < n && isIdentChar(s.charAt(i))) i++;
+                return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /**
+     * openIdx 处的开括号（{ 或 (）所配对的右括号位置；失败返回 -1。
+     * 字符串/模板/注释/正则都跳过。
+     */
+    private static int findMatching(String s, int openIdx, char open, char close) {
+        int n = s.length();
+        int depth = 0;
+        int i = openIdx;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == '"') {
+                int e = skipString(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '`') {
+                int e = skipTemplate(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+                i += 2;
+                while (i < n && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
+                int end = s.indexOf("*/", i + 2);
+                if (end < 0) return -1;
+                i = end + 2;
+                continue;
+            }
+            if (c == '/' && isRegexStart(s, i)) {
+                int e = skipRegex(s, i);
+                if (e < 0) return -1;
+                i = e;
+                continue;
+            }
+            if (c == open) depth++;
+            else if (c == close) {
+                depth--;
+                if (depth == 0) return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** s 从 i 起是不是单词 word（后面不能紧跟标识符字符）。 */
+    private static boolean matchWord(String s, int i, String word) {
+        if (i + word.length() > s.length()) return false;
+        if (!s.startsWith(word, i)) return false;
+        int after = i + word.length();
+        return after >= s.length() || !isIdentChar(s.charAt(after));
+    }
+
+    private static boolean isIdentStart(char c) {
+        return c == '_' || c == '$' || Character.isJavaIdentifierStart(c);
+    }
+
+    private static boolean isIdentChar(char c) {
+        return c == '_' || c == '$' || Character.isJavaIdentifierPart(c);
     }
 
     // ==================== 内联 ====================
@@ -240,6 +863,12 @@ public class SpiderJsPreprocess {
         if (modulePath == null) {
             return "\n/* spider-js-preprocess: unparsable import skipped: " + singleLine(stmt) + " */\n";
         }
+        // fix24-js：`import {...} from "catvod"` 不是文件模块，解析成 shim 全局的绑定。
+        // Spider 不绑定（入口 class 转译后不再引用它）；net/js/local/dialog/
+        // proxyUrl/danmakuUrl 绑到 shim 提供的 globalThis.*。
+        if ("catvod".equals(modulePath)) {
+            return catvodBindings(stmt);
+        }
         if (!modulePath.startsWith("./") && !modulePath.startsWith("../")) {
             return "\n/* spider-js-preprocess: bare import not resolved: " + modulePath + " */\n";
         }
@@ -306,6 +935,79 @@ public class SpiderJsPreprocess {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * fix24-js：`import {...} from "catvod"` 的绑定。
+     * catvod 模块不是文件，名字解析到 shim 提供的 globalThis.*：
+     * net/js/local/dialog/proxyUrl/danmakuUrl；Spider 不绑定（入口 class
+     * 转译后不再引用它）。未知名字只留注释（用到时会 ReferenceError）。
+     */
+    private static String catvodBindings(String stmt) {
+        Matcher clauseMatcher = IMPORT_CLAUSE.matcher(stmt.trim());
+        StringBuilder out = new StringBuilder();
+        out.append("\n/* spider-js-preprocess: catvod import resolved to shim globals */\n");
+        if (!clauseMatcher.find()) return out.toString(); // side-effect import：无绑定
+        String clause = clauseMatcher.group(1).trim();
+        if (clause.isEmpty()) return out.toString();
+        Matcher nsMatcher = Pattern.compile("^\\*\\s+as\\s+(\\w+)$").matcher(clause);
+        if (nsMatcher.find()) {
+            out.append("var ").append(nsMatcher.group(1)).append(" = {net: globalThis.net, js: globalThis.js, local: globalThis.__zakaLocal, dialog: globalThis.__zakaDialog, proxyUrl: globalThis.getProxyUrl, danmakuUrl: globalThis.getDanmakuUrl};\n");
+            return out.toString();
+        }
+        String namedPart = null;
+        String defaultName = null;
+        Matcher mixed = Pattern.compile("^(\\w+)\\s*,\\s*\\{(.*)\\}$", Pattern.DOTALL).matcher(clause);
+        if (mixed.find()) {
+            defaultName = mixed.group(1);
+            namedPart = mixed.group(2);
+        } else if (clause.startsWith("{")) {
+            Matcher named = Pattern.compile("^\\{(.*)\\}$", Pattern.DOTALL).matcher(clause);
+            if (named.find()) namedPart = named.group(1);
+        } else if (Pattern.compile("^\\w+$").matcher(clause).find()) {
+            defaultName = clause;
+        }
+        if (defaultName != null) {
+            catvodBinding(out, defaultName, defaultName);
+        }
+        if (namedPart != null) {
+            for (String item : namedPart.split(",")) {
+                String it = item.trim();
+                if (it.isEmpty()) continue;
+                Matcher alias = Pattern.compile("^(\\w+)\\s+as\\s+(\\w+)$").matcher(it);
+                if (alias.find()) {
+                    catvodBinding(out, alias.group(1), alias.group(2));
+                } else if (Pattern.compile("^\\w+$").matcher(it).find()) {
+                    catvodBinding(out, it, it);
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** 一个 catvod 导入名 -> shim 绑定；Spider 和未知名字只留注释。 */
+    private static void catvodBinding(StringBuilder out, String exported, String local) {
+        if ("Spider".equals(exported)) {
+            out.append("/* catvod Spider import dropped (class is transpiled away) */\n");
+            return;
+        }
+        String target = catvodTarget(exported);
+        if (target == null) {
+            out.append("/* catvod import '").append(exported).append("' has no shim binding */\n");
+            return;
+        }
+        out.append("var ").append(local).append(" = ").append(target).append(";\n");
+    }
+
+    /** catvod 导出名 -> shim 全局；null 表示没有对应绑定。 */
+    private static String catvodTarget(String name) {
+        if ("net".equals(name)) return "globalThis.net";
+        if ("js".equals(name)) return "globalThis.js";
+        if ("local".equals(name)) return "globalThis.__zakaLocal";
+        if ("dialog".equals(name)) return "globalThis.__zakaDialog";
+        if ("proxyUrl".equals(name)) return "globalThis.getProxyUrl";
+        if ("danmakuUrl".equals(name)) return "globalThis.getDanmakuUrl";
+        return null;
     }
 
     /** var ns = {exported: local, ...}; */

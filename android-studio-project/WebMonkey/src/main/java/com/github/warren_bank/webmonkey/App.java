@@ -3,6 +3,7 @@ package com.github.warren_bank.webmonkey;
 import com.github.catvod.Runtime;
 import com.github.warren_bank.webmonkey.extras.TLSSocketFactory;
 import com.github.warren_bank.webmonkey.spider.CrashHandler;
+import com.github.warren_bank.webmonkey.spider.SpiderDialogBridge;
 import com.github.warren_bank.webmonkey.spider.SpiderPython;
 import com.github.warren_bank.webmonkey.spider.SpiderRuntime;
 
@@ -58,6 +59,9 @@ public class App extends Application {
 
     // 第 1 期：spider 运行时初始化（只一次，后台线程做验证，见 SpiderRuntime）
     Runtime.init(this);
+    // 第 11 期 fix25-dialog：对话框桥接跟踪前台 Activity（只注册一次，
+    // 供 SpiderDialogBridge.show() 弹 AlertDialog 用）。
+    SpiderDialogBridge.install(this);
     SpiderRuntime.init(this);
 
   }

@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from com.github.catvod import Proxy
 from com.github.catvod.crawler import Spider as JavaSpider
 
-from .net import JsAdapter, NetAdapter
+from .net import DialogAdapter, JsAdapter, LocalAdapter, NetAdapter
 
 
 class Spider:
@@ -24,6 +24,14 @@ class Spider:
         self.siteKey = ""
         self.net = NetAdapter()
         self.js = JsAdapter()
+        # 第 11 期 fix24-py：新版要 self.local / self.dialog。
+        # local 是纯 Python 版（内存 + filesDir 落盘，见 base/net.py）；
+        # dialog 调宿主 Java 桥接 SpiderDialogBridge（第 11 期 fix25-dialog，
+        # 合同照抄 FongMi 的 com.github.catvod.utils.Dialog）。
+        # 注意：siteKey 在 __init__ 时还是 ""（jar 不往 Python 里传），
+        # 所以 local 目前所有站共用一个 "default" 文件，见 APPLY。
+        self.local = LocalAdapter(self.siteKey)
+        self.dialog = DialogAdapter()
 
     def __setattr__(self, name, value):
         # 第 11 期 fix23-py：挡 jar 的注入遮蔽。
@@ -136,13 +144,24 @@ class Spider:
         return []
 
     def loadSpider(self, name):
-        spider = self.runtime.spider(name)
-        if hasattr(self, "net"):
-            spider.net = self.net
-            spider.local = self.local
-            spider.js = self.js
-        if hasattr(self, "dialog"):
-            spider.dialog = self.dialog
+        # 第 11 期 fix24-py：纯 Python 版。原来调 self.runtime.spider(name)，
+        # 但 jar 加载器从不设 self.runtime，调它必 AttributeError。
+        # 做法：用 loadModule 载入同目录的兄弟蜘蛛模块，取它的 Spider 类，
+        # 实例化后把当前站点的 net/local/js/dialog 共享过去（不另建站资源），
+        # 不自动调子蜘蛛的 init（迁移文档：loadSpider 不自动调 init，
+        # 调用方在 init 里显式调 self.child.init(extend)）。
+        # 和 FongMi 的差别：没有 Runtime 注册表（不跟踪子蜘蛛的释放；
+        # 子蜘蛛共用父站点的资源，随父站点一起释放），也不设 runtime。
+        module = self.loadModule(name)
+        cls = getattr(module, "Spider", None)
+        if not isinstance(cls, type) or cls is Spider or not issubclass(cls, Spider):
+            raise TypeError("loadSpider: %s must export a Spider subclass" % name)
+        spider = cls()
+        spider.siteKey = self.siteKey
+        spider.net = self.net
+        spider.local = self.local
+        spider.js = self.js
+        spider.dialog = self.dialog
         return spider
 
     def loadModule(self, name):

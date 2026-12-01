@@ -36,6 +36,26 @@
 //   getDanmakuUrl returns "" so play() does not throw; the host player
 //   ignores the danmaku field anyway. Danmaku itself is blocked (see above).
 //
+// fix24-js additions:
+//   __zakaLocal (backing for class spiders' `this.local`): in-memory JSON
+//   store with get/set/delete. One QuickJS context = one spider = one
+//   site, so isolation holds; values are JSON round-tripped like the
+//   native (which stores JSON text). The jar's classic `local` global is
+//   a different object and is left alone.
+//   __zakaDialog (backing for `this.dialog`): STUB that throws a clear
+//   error — it CANNOT call the host Java bridge. The jar owns its QuickJS
+//   context and only binds its own functions (http/pdfa/crypto/console);
+//   it exposes no API to add a Java-backed global, and the host cannot
+//   reach into the jar's context (the jar is obfuscated; reflecting into
+//   it would be fragile). So JS has no Java-call path at all. The py side
+//   (self.dialog) works because Chaquopy lets Python call Java directly
+//   via jclass. A JS dialog would need a host local HTTP dialog endpoint
+//   (a new local service, same family as the 9978 track) or a jar change.
+//   Until then this.dialog throws instead of silently doing nothing.
+//   Class spiders also use `this.siteKey` ("" — the jar never sets it,
+//   same as the py side), `this.proxyUrl`/`this.danmakuUrl` (bound to
+//   getProxyUrl/getDanmakuUrl below by the transpiled factory).
+//
 // CAVEATS
 //   - net.json returns {error: msg} on transport/JSON failure (the sample
 //     checks result.error). FongMi's native jsonText throws instead; the
@@ -342,6 +362,36 @@
     // Danmaku needs net.connect (not implemented this round), so return ""
     // (the host player ignores the danmaku field anyway).
     globalThis.getDanmakuUrl = function(id) { return ""; };
+
+    // ---------- __zakaLocal (fix24-js: backing for class spiders' this.local) ----------
+    // Per-site JSON store: get(key, defaultValue) / set(key, value) /
+    // delete(key). set/delete return nothing. In-memory only; values are
+    // JSON round-tripped like the native (which stores JSON text).
+    var __zakaLocalStore = {};
+    globalThis.__zakaLocal = {
+        get: function(key, defaultValue) {
+            var k = String(key);
+            if (!Object.prototype.hasOwnProperty.call(__zakaLocalStore, k)) return defaultValue;
+            try { return JSON.parse(__zakaLocalStore[k]); } catch (e) { return __zakaLocalStore[k]; }
+        },
+        set: function(key, value) {
+            var k = String(key);
+            try { __zakaLocalStore[k] = JSON.stringify(value); }
+            catch (e) { __zakaLocalStore[k] = value; }
+        },
+        delete: function(key) { delete __zakaLocalStore[String(key)]; }
+    };
+
+    // ---------- __zakaDialog (fix25-dialog: still a stub, see header) ----------
+    // JS cannot call the host Java bridge: the jar owns its QuickJS context
+    // and only binds its own functions (http/pdfa/crypto/console). There is
+    // no Java-call path from the jar's JS to host Java. The py side
+    // (self.dialog) works because Chaquopy lets Python call Java via jclass.
+    // A JS dialog would need a host local HTTP dialog endpoint or a jar
+    // change; until then this.dialog throws a clear error.
+    globalThis.__zakaDialog = function(options, callback) {
+        throw new Error("dialog 在 JS 侧暂不可用：jar 的 QuickJS 上下文是封闭的，JS 调不到宿主 Java 桥接（py 的 self.dialog 已可用；JS 需要宿主本地 HTTP 对话端点或 jar 改动）");
+    };
 
     // ---------- htmlQuery ----------
     // htmlQuery(html, {queries: {name: {selector, fields: {field:

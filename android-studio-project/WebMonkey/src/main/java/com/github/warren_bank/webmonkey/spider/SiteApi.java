@@ -129,6 +129,11 @@ public class SiteApi {
         // 每个进程只起一次（SpiderJsServer 里的 AtomicBoolean 守卫）；JS聚合源的
         // categoryContent 走 8083 拿数据，没起它分类全是空。
         SpiderJsServer.start(this);
+        // 第 11 期 fix25-9978：同位置起 9978 本地代理服务（SpiderProxyServer）。
+        // 9978 是 py/js 蜘蛛的 proxyLocal 入口（game_live 直播、斗鱼回看都靠它），
+        // 没起它时 Proxy.getUrl() 只是个空壳地址，请求过去没人接。
+        // 每个进程只起一次（SpiderProxyServer 里的 AtomicBoolean 守卫）。
+        SpiderProxyServer.start(this);
         spider = jarLoader.getSpider(site.getKey(), api, ext);
         spiders.put(site.getKey(), spider);
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loaded api=" + site.getApi());
