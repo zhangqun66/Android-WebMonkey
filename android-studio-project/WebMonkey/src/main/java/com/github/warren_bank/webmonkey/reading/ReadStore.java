@@ -3,6 +3,8 @@ package com.github.warren_bank.webmonkey.reading;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.github.warren_bank.webmonkey.spider.SpiderLog;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -35,7 +37,9 @@ public class ReadStore {
                 JSONObject o = a.optJSONObject(i);
                 if (o != null) out.add(ReadSource.fromJson(o));
             }
-        } catch (Throwable ignored) {
+            SpiderLog.log("native reading store loadSources count=" + out.size());
+        } catch (Throwable t) {
+            SpiderLog.log("native reading store loadSources fail err=" + t);
         }
         return out;
     }
@@ -45,7 +49,9 @@ public class ReadStore {
             JSONArray a = new JSONArray();
             for (int i = 0; i < list.size(); i++) a.put(list.get(i).toJson());
             prefs(ctx).edit().putString(KEY_SOURCES, a.toString()).apply();
-        } catch (Throwable ignored) {
+            SpiderLog.log("native reading store saveSources count=" + list.size());
+        } catch (Throwable t) {
+            SpiderLog.log("native reading store saveSources fail err=" + t);
         }
     }
 
@@ -74,7 +80,9 @@ public class ReadStore {
                 JSONObject o = a.optJSONObject(i);
                 if (o != null) out.add(ReadBook.fromJson(o));
             }
-        } catch (Throwable ignored) {
+            SpiderLog.log("native reading store loadShelf count=" + out.size());
+        } catch (Throwable t) {
+            SpiderLog.log("native reading store loadShelf fail err=" + t);
         }
         return out;
     }

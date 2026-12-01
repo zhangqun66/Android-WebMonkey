@@ -337,6 +337,7 @@ public class ReadJs {
         String code = js.trim();
         if (code.startsWith("@js:")) code = code.substring(4).trim();
         if (code.length() == 0) return "";
+        com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading js start js=" + (code.length() > 200 ? code.substring(0, 200) + "..." : code));
         JsContext ctx = context();
         ReadSource src = ctx == null ? null : ctx.src;
         long deadline = System.currentTimeMillis() + 15000;
@@ -355,7 +356,11 @@ public class ReadJs {
             ScriptableObject.putProperty(scope, "baseUrl", Context.javaToJS(baseUrl == null ? "" : baseUrl, scope));
             ScriptableObject.putProperty(scope, "title", Context.javaToJS(ctx == null || ctx.chapter == null ? "" : ctx.chapter.name, scope));
             Object out = cx.evaluateString(scope, code, "bookSourceJs", 1, null);
+            com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading js ok result=" + toJavaString(out).length() + " chars");
             return out;
+        } catch (Exception e) {
+            com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading js fail err=" + e + " js=" + (code.length() > 200 ? code.substring(0, 200) + "..." : code));
+            throw e;
         } finally {
             Context.exit();
         }

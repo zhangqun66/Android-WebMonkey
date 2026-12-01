@@ -14,6 +14,7 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.github.warren_bank.webmonkey.spider.SpiderLog;
 import com.github.warren_bank.webmonkey.spider.SpiderTheme;
 
 import java.util.ArrayList;
@@ -48,10 +49,22 @@ public class ReadingSourceActivity extends Activity {
         title.setTextColor(theme.text);
         root.addView(title);
         TextView hint = new TextView(this);
-        hint.setText("粘贴 Legado 格式的书源 JSON 导入；用了 webJs/webView 的书源暂不支持，导入时会直接提示。");
+        hint.setText("粘贴 Legado 格式的书源 JSON 导入；用了 webJs/webView 的书源暂不支持，导入时会直接提示。\n导入完点下面“回书架搜索”，在书架顶上输入书名就能搜。");
         hint.setTextColor(theme.textSub);
         hint.setTextSize(13);
         root.addView(hint);
+        Button btnSearch = new Button(this);
+        btnSearch.setText("回书架搜索");
+        btnSearch.setTextColor(theme.text);
+        btnSearch.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
+        btnSearch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SpiderLog.log("native reading source back to home search");
+                finish();
+            }
+        });
+        root.addView(btnSearch);
         Button btnImport = new Button(this);
         btnImport.setText("导入书源（粘贴 JSON）");
         btnImport.setTextColor(theme.text);
@@ -98,6 +111,7 @@ public class ReadingSourceActivity extends Activity {
             }
         });
         root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        ReadUi.avoidStatusBar(this, root);
         setContentView(root);
         refresh();
     }
@@ -126,8 +140,10 @@ public class ReadingSourceActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         String text = et.getText().toString().trim();
+                        SpiderLog.log("native reading source import start chars=" + text.length());
                         List<ReadSource> added = ReadSource.parseMany(text);
                         if (added.isEmpty()) {
+                            SpiderLog.log("native reading source import fail no source parsed");
                             Toast.makeText(ReadingSourceActivity.this, "没解析出书源：检查 JSON 格式", Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -141,6 +157,7 @@ public class ReadingSourceActivity extends Activity {
                         }
                         ReadStore.addSources(ReadingSourceActivity.this, added);
                         refresh();
+                        SpiderLog.log("native reading source import ok count=" + added.size() + " webJsCount=" + jsCount);
                         Toast.makeText(ReadingSourceActivity.this,
                                 "已导入 " + added.size() + " 个书源" + (jsCount > 0 ? "（其中 " + jsCount + " 个用了 webJs/webView，暂不支持）" : ""),
                                 Toast.LENGTH_SHORT).show();

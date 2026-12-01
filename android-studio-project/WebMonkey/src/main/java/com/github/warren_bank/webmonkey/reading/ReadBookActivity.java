@@ -108,6 +108,7 @@ public class ReadBookActivity extends Activity {
         applyFont();
         scrollView.addView(tvContent);
         root.addView(scrollView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        ReadUi.avoidStatusBar(this, root);
         setContentView(root);
         loadChapter(chapterIndex);
     }

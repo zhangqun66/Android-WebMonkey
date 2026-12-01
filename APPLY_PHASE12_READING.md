@@ -65,7 +65,26 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
 - `ReadLocalTxt.java`：本地 TXT 按“第X章/回/节”分章，正文存
   getFilesDir()/reading/ 下，章节只记起止偏移，读时现取。
 
-## 明确不支持（第二阶段后仍剩下的边界）
+## 日志（和原来一样）
+- 阅读每一步都用 SpiderLog.log 写进 Download/spider-debug.txt（和影视
+   spider 用的同一个日志文件，带时间，异步落盘不卡主流程）：
+  搜索开始/结果数、详情/目录/正文结果、每次 fetch 的方法/地址/HTTP 码/
+  字节数、JS 开始/成功/失败、书源导入开始/结果、TXT 导入开始/字节数/
+  章数/失败、书架/书源存取结果。出错时记 err=异常，不再静默吞掉。
+  出问题时先看这个文件，就知道卡在哪一步。
+  注意：日志里不记书源 JSON 全文和正文内容，只记地址、数量、错误。
+
+## 修复（2026-12-01，用户实测反馈）
+- TXT 导入闪退重启：原来在主线程整本读 + 正则分章，大文件直接 ANR
+  被系统杀掉重启。改成后台线程导入（先 Toast“正在导入，请稍等…”），
+  读章节时也不再整本读进内存，改按字符偏移流式跳过再读本章。
+- 搜不到/不知道在哪输入：书架顶上的输入框提示改成“点这里输入书名，
+  再点‘搜索’”，键盘上的搜索键也能直接搜；书源页加了“回书架搜索”
+  按钮和提示，导入完点它回书架搜。
+- 避开系统状态栏：targetSdk 35 下 Android 15 强制 edge-to-edge，
+  状态栏会盖住阅读页顶部。5 个阅读页面都在 setContentView 前调
+  ReadUi.avoidStatusBar，按系统 status_bar_height 预留顶边距，
+  再按 WindowInsets 报上来的真实高度重算一次，不叠加。
 - 书源规则里的 webJs / webView（要 WebView 跑页面 JS，本模块没有
   WebView 登录流程）：遇到就报错 + Toast，不静默失败。导入时也会提示
   有几个书源用了 webJs/webView。

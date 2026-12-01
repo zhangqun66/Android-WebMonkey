@@ -60,6 +60,7 @@ public class ReadingSearchActivity extends Activity {
             }
         });
         root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        ReadUi.avoidStatusBar(this, root);
         setContentView(root);
         searchAll(keyword);
     }

@@ -66,29 +66,47 @@ public class ReadLocalTxt {
         return book;
     }
 
-    /** 按章节 url 里 "#start-end" 取出该章正文。 */
+    /** 按章节 url 里 "#start-end" 取出该章正文。start/end 是字符偏移，
+     *  用流式跳过 start 个字符再读本章，不再整本读进内存（大 TXT 换章
+     *  会卡/爆内存）。 */
     public static String readChapter(Context ctx, ReadBook.ReadChapter chapter) throws Exception {
         String url = chapter.url;
         int hash = url.indexOf('#');
         String fileName = url.substring("local:".length(), hash < 0 ? url.length() : hash);
         File f = new File(new File(ctx.getFilesDir(), "reading"), fileName);
-        byte[] data = new byte[(int) f.length()];
-        java.io.FileInputStream in = new java.io.FileInputStream(f);
-        int read = 0;
-        while (read < data.length) {
-            int n = in.read(data, read, data.length - read);
-            if (n < 0) break;
-            read += n;
+        java.io.InputStreamReader reader = new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8");
+        try {
+            if (hash < 0) {
+                StringBuilder sb = new StringBuilder();
+                char[] buf = new char[8192];
+                int n;
+                while ((n = reader.read(buf)) != -1) sb.append(buf, 0, n);
+                return sb.toString();
+            }
+            String[] parts = url.substring(hash + 1).split("-");
+            int start = Integer.parseInt(parts[0]);
+            int end = Integer.parseInt(parts[1]);
+            if (start < 0) start = 0;
+            if (start >= end) return "";
+            char[] skipBuf = new char[8192];
+            int skipped = 0;
+            while (skipped < start) {
+                int want = Math.min(skipBuf.length, start - skipped);
+                int n = reader.read(skipBuf, 0, want);
+                if (n < 0) return "";
+                skipped += n;
+            }
+            int wantChars = end - start;
+            char[] buf = new char[wantChars];
+            int read = 0;
+            while (read < wantChars) {
+                int n = reader.read(buf, read, wantChars - read);
+                if (n < 0) break;
+                read += n;
+            }
+            return new String(buf, 0, read).trim();
+        } finally {
+            reader.close();
         }
-        in.close();
-        String text = new String(data, "UTF-8");
-        if (hash < 0) return text;
-        String[] parts = url.substring(hash + 1).split("-");
-        int start = Integer.parseInt(parts[0]);
-        int end = Integer.parseInt(parts[1]);
-        if (start < 0) start = 0;
-        if (end > text.length()) end = text.length();
-        if (start >= end) return "";
-        return text.substring(start, end).trim();
     }
 }

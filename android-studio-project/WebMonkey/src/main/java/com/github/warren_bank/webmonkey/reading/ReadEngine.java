@@ -133,8 +133,12 @@ public class ReadEngine {
             }
             String text = data == null ? "" : new String(data, charset);
             if (text.startsWith("\uFEFF")) text = text.substring(1);
+            SpiderLog.log("native reading fetch " + method + " " + url + " code=" + code + " bytes=" + (data == null ? 0 : data.length));
             if (code < 200 || code >= 400) throw new Exception("HTTP " + code);
             return text;
+        } catch (Exception e) {
+            SpiderLog.log("native reading fetch fail " + method + " " + url + " err=" + e);
+            throw e;
         } finally {
             if (in != null) {
                 try { in.close(); } catch (Throwable ignored) {}
@@ -398,6 +402,7 @@ public class ReadEngine {
             b.sourceName = src.name;
             if (b.name.length() > 0 && b.bookUrl.length() > 0) out.add(b);
         }
+        SpiderLog.log("native reading explore src=" + src.name + " results=" + out.size());
         return out;
     }
 
@@ -422,6 +427,7 @@ public class ReadEngine {
         v = ReadRule.evalString(body, book.bookUrl, tocRule, jsonRoot, null);
         if (v.length() > 0) book.tocUrl = resolveUrl(book.bookUrl, v);
         if (book.tocUrl == null || book.tocUrl.length() == 0) book.tocUrl = book.bookUrl;
+        SpiderLog.log("native reading detail src=" + src.name + " book=" + book.name + " tocUrl=" + book.tocUrl);
         return book;
     }
 
@@ -455,6 +461,7 @@ public class ReadEngine {
             nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
             if (nextUrl.equals(url)) break;
         }
+        SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " chapters=" + out.size());
         return out;
     }
 
@@ -504,6 +511,8 @@ public class ReadEngine {
             String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, null, null) : "";
             nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
         }
-        return ReadRule.applyReplace(all.toString().trim(), replaceRegex);
+        String result = ReadRule.applyReplace(all.toString().trim(), replaceRegex);
+        SpiderLog.log("native reading content src=" + src.name + " chapter=" + chapter.name + " chars=" + result.length());
+        return result;
     }
 }

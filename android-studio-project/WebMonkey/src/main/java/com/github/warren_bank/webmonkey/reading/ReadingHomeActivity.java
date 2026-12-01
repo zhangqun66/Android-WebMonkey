@@ -74,9 +74,24 @@ public class ReadingHomeActivity extends Activity {
         root.addView(title);
 
         etSearch = new EditText(this);
-        etSearch.setHint("输入书名搜索");
+        etSearch.setHint("点这里输入书名，再点“搜索”");
         etSearch.setTextColor(theme.text);
         etSearch.setHintTextColor(theme.textSub);
+        etSearch.setFocusable(true);
+        etSearch.setFocusableInTouchMode(true);
+        etSearch.setInputType(InputType.TYPE_CLASS_TEXT);
+        etSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        etSearch.setMinHeight(dp(this, 48));
+        etSearch.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                    doSearch();
+                    return true;
+                }
+                return false;
+            }
+        });
         etSearch.setBackgroundDrawable(SpiderTheme.roundedStroke(this, theme.inputBg, theme.border, 8));
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         sp.setMargins(0, dp(this, 10), 0, dp(this, 10));
@@ -89,14 +104,7 @@ public class ReadingHomeActivity extends Activity {
         btnSearch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String key = etSearch.getText().toString().trim();
-                if (key.length() == 0) {
-                    Toast.makeText(ReadingHomeActivity.this, "先输入书名", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                Intent in = new Intent(ReadingHomeActivity.this, ReadingSearchActivity.class);
-                in.putExtra("keyword", key);
-                startActivity(in);
+                doSearch();
             }
         });
         Button btnSource = makeBtn("书源");
@@ -177,7 +185,21 @@ public class ReadingHomeActivity extends Activity {
             }
         });
         root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        ReadUi.avoidStatusBar(this, root);
         setContentView(root);
+    }
+
+    private void doSearch() {
+        String key = etSearch.getText().toString().trim();
+        SpiderLog.log("native reading search start key=" + key);
+        if (key.length() == 0) {
+            Toast.makeText(this, "先在上面输入框里输入书名", Toast.LENGTH_SHORT).show();
+            etSearch.requestFocus();
+            return;
+        }
+        Intent in = new Intent(this, ReadingSearchActivity.class);
+        in.putExtra("keyword", key);
+        startActivity(in);
     }
 
     @Override
@@ -204,33 +226,64 @@ public class ReadingHomeActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_TXT || resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        try {
-            InputStream in = getContentResolver().openInputStream(data.getData());
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            in.close();
-            String text = new String(out.toByteArray(), "UTF-8");
-            String name = "本地小说";
-            String path = data.getData().getLastPathSegment();
-            if (path != null && path.length() > 0) {
-                int slash = path.lastIndexOf('/');
-                name = slash >= 0 ? path.substring(slash + 1) : path;
-                if (name.endsWith(".txt")) name = name.substring(0, name.length() - 4);
-                try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (Throwable ignored) {}
+        final android.net.Uri uri = data.getData();
+        SpiderLog.log("native reading import txt start uri=" + uri);
+        Toast.makeText(this, "正在导入 TXT，请稍等…", Toast.LENGTH_SHORT).show();
+        // 大 TXT 不能在主线程读 + 分章，会 ANR 闪退重启；放后台线程做。
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    long total = 0;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        total += n;
+                    }
+                    in.close();
+                    SpiderLog.log("native reading import txt read bytes=" + total);
+                    String text = new String(out.toByteArray(), "UTF-8");
+                    String name = "本地小说";
+                    String path = uri.getLastPathSegment();
+                    if (path != null && path.length() > 0) {
+                        int slash = path.lastIndexOf('/');
+                        name = slash >= 0 ? path.substring(slash + 1) : path;
+                        if (name.endsWith(".txt")) name = name.substring(0, name.length() - 4);
+                        try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (Throwable ignored) {}
+                    }
+                    final ReadBook book = ReadLocalTxt.importText(ReadingHomeActivity.this, name, text);
+                    if (book == null) {
+                        SpiderLog.log("native reading import txt fail empty text");
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(ReadingHomeActivity.this, "导入失败：文件是空的", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        return;
+                    }
+                    ReadStore.addToShelf(ReadingHomeActivity.this, book);
+                    SpiderLog.log("native reading import txt ok name=" + book.name + " chapters=" + book.chapters.size());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshShelf();
+                            Toast.makeText(ReadingHomeActivity.this, "已导入：" + book.name + "（" + book.chapters.size() + " 章）", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    SpiderLog.log("native reading import txt fail err=" + t);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(ReadingHomeActivity.this, "导入失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
             }
-            ReadBook book = ReadLocalTxt.importText(this, name, text);
-            if (book == null) {
-                Toast.makeText(this, "导入失败：文件是空的", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            ReadStore.addToShelf(this, book);
-            refreshShelf();
-            Toast.makeText(this, "已导入：" + book.name + "（" + book.chapters.size() + " 章）", Toast.LENGTH_SHORT).show();
-        } catch (Throwable t) {
-            SpiderLog.log("native reading import txt fail err=" + t);
-            Toast.makeText(this, "导入失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
-        }
+        }).start();
     }
 }
