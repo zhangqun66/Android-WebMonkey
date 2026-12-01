@@ -91,7 +91,9 @@ public class ReadEngine {
         if (optPart != null) {
             try {
                 JSONObject opt = new JSONObject(optPart);
-                method = opt.optString("method", "GET");
+                // 有的书源写 "method":"post" 小写，HttpURLConnection 只认大写，
+                // 不转就报 ProtocolException，整源搜不到。
+                method = opt.optString("method", "GET").trim().toUpperCase();
                 if (opt.has("body")) {
                     Object b = opt.get("body");
                     body = b instanceof JSONObject || b instanceof JSONArray ? b.toString() : String.valueOf(b);

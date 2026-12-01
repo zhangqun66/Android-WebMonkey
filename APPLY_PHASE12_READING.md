@@ -151,3 +151,19 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   番外、数字序号 1、xxx 等，标题行限长防误切）；一行标题都找不到时整本按约 5000 字
   自动切成“第1章/第2章…”；某章超过 3 万字时再按约 5000 字切开（原标题后加（2）（3））。
   注意：已导入的那本不会自动变，要先从书架移除再重新导入。
+
+## 2026-12-01 修复（第二份日志定位后）
+日志（21:25 搜“大明”）显示新进展和新问题：
+- 相对地址、{{key}}、URL 里 JS 段都好了，多数源能拿到 200 响应。但三类新错：
+  1. @ 链式规则：h3@a、hidden-xs@img、@onclick@js:... 这类写法以前只剥最后一层 @，
+     剩下的 h3@a 扔给 Jsoup 报 SelectorParseException，整源搜不到。现在 ReadRule 按 @
+     链式解析：每段或是子选择器（h3、a、img、class.p10、.hidden-xs）、或是属性名
+     （text/href/src/onclick/class）、或是 @js:（result 是上一步的值），h3@a 就是
+     “h3 里找 a 取文本”。裸词不是已知标签时当 class 名（hidden-xs -> .hidden-xs）。
+  2. POST 小写：有的书源写 "method":"post"，HttpURLConnection 只认大写，报
+     ProtocolException。现在解析时转大写。
+  3. Rhino 在手机上跑不起来：1.7.14 的 JavaMembers 引用了 javax.lang.model.SourceVersion，
+     安卓没有这个类，JS 一跑就 NoClassDefFoundError。降到 1.7.13（安卓上能用的版本）。
+- TXT 目录：21:24 日志里那本《大明极品书生》还是旧导入的 1 章（144 万字一章），
+  日志里没有新的导入记录。自动分章只在重新导入时生效：装新 APK 后，先长按旧书从书架
+  移除，再重新导入，导入完会提示“已导入：XXX（N 章）”，日志里也有 import txt ok。

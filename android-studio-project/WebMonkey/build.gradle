@@ -151,7 +151,7 @@ dependencies {
   implementation 'cn.wanghaomiao:JsoupXpath:2.5.3'
   // 第二阶段 JS（ReadJs）：Legado 原版同款 Rhino 1.7.14，纯 Java，
   // 跑 @js: 规则，不引 Kotlin/AndroidX。
-  implementation 'org.mozilla:rhino:1.7.14'
+  implementation 'org.mozilla:rhino:1.7.13'
   implementation 'org.jsoup:jsoup:1.15.3'
 }
 

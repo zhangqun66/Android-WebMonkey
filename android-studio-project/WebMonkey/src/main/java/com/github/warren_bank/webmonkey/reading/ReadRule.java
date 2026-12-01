@@ -85,6 +85,127 @@ public class ReadRule {
         return new String[]{r, "text"};
     }
 
+    private static final String[] KNOWN_TAGS = {"a","div","span","p","h1","h2","h3","h4","h5","h6","ul","ol","li","table","tr","td","th","thead","tbody","tfoot","img","input","button","form","body","html","head","title","meta","link","script","style","section","article","header","footer","nav","main","aside","figure","figcaption","blockquote","pre","code","em","strong","b","i","u","small","br","hr","label","select","option","textarea","dl","dt","dd","video","audio","source","iframe","svg","path","caption","fieldset","legend","address","cite","abbr","sub","sup","mark","time","data","wbr","details","summary","dialog","menu","picture","map","area","object","embed","param","track","canvas","noscript","template","slot","hgroup","search"};
+    private static final String[] KNOWN_ATTRS = {"text","html","href","src","allText","ownText","onclick","class","id","title","alt","value","content","style","name","rel","target","width","height","data","datetime","poster","placeholder","action","method","type","charset","lang","dir","role"};
+
+    private static boolean isKnownTag(String s) {
+        for (int i = 0; i < KNOWN_TAGS.length; i++) if (KNOWN_TAGS[i].equals(s)) return true;
+        return false;
+    }
+
+    private static boolean isAttrWord(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        for (int i = 0; i < KNOWN_ATTRS.length; i++) if (KNOWN_ATTRS[i].equals(t)) return true;
+        return t.startsWith("data-") || t.startsWith("aria-");
+    }
+
+    /** 按 @ 切链：括号 [] () 和引号里的 @ 不切（JS 段里的括号、正则里的 @ 不会误切）。 */
+    private static List<String> splitChain(String r) {
+        List<String> out = new ArrayList<String>();
+        int depthSquare = 0, depthParen = 0;
+        boolean inSingle = false, inDouble = false;
+        int start = 0;
+        for (int i = 0; i < r.length(); i++) {
+            char c = r.charAt(i);
+            if (c == '\'' && !inDouble) inSingle = !inSingle;
+            else if (c == '"' && !inSingle) inDouble = !inDouble;
+            else if (!inSingle && !inDouble) {
+                if (c == '[') depthSquare++;
+                else if (c == ']') depthSquare--;
+                else if (c == '(') depthParen++;
+                else if (c == ')') depthParen--;
+                else if (c == '@' && depthSquare == 0 && depthParen == 0) {
+                    out.add(r.substring(start, i));
+                    start = i + 1;
+                }
+            }
+        }
+        out.add(r.substring(start));
+        return out;
+    }
+
+    /** 链里一段选择器转 Jsoup 选择器：class.xxx->.xxx、id.xxx->#xxx、tag.xxx->xxx，
+     * 裸词（不是已知标签、不是属性名）当 class 名，比如 hidden-xs -> .hidden-xs。 */
+    private static String chainSelector(String seg) {
+        String t = seg.trim();
+        if (t.length() == 0) return t;
+        if (t.contains(".") || t.contains("#") || t.contains("[") || t.contains(" ") || t.contains(">") || t.contains("+") || t.contains("~") || t.contains(",") || t.contains(":")) {
+            return translateCss(t);
+        }
+        if (t.startsWith("class.") || t.startsWith("id.") || t.startsWith("tag.")) return translateCss(t);
+        if (isKnownTag(t)) return t;
+        return "." + t;
+    }
+
+    /** 链式 CSS 取值：h3@a（h3 里找 a 取文本）、class.bookbox@class.p10、@onclick@js:...、
+     * hidden-xs@img@src 这类写法。以前只剥最后一层 @，h3@a@text、@onclick@js:... 直接
+     * 扔给 Jsoup 报 SelectorParseException，整源搜不到。 */
+    private static String evalChainString(String body, String baseUrl, String rule, Element htmlEl) throws Exception {
+        Document doc = Jsoup.parse(body == null ? "" : body, baseUrl == null ? "" : baseUrl);
+        List<String> segs = splitChain(stripPrefix(rule));
+        Element cur = null;
+        String curText = null;
+        int i = 0;
+        if (segs.size() > 0 && segs.get(0).trim().length() == 0) {
+            cur = htmlEl != null ? htmlEl : doc.body();
+            i = 1;
+        } else if (segs.size() > 0) {
+            Elements els = htmlEl != null ? htmlEl.select(chainSelector(segs.get(0))) : doc.select(chainSelector(segs.get(0)));
+            if (els.isEmpty()) return "";
+            cur = els.first();
+            curText = cur.text();
+            i = 1;
+        }
+        for (; i < segs.size(); i++) {
+            String seg = segs.get(i).trim();
+            if (seg.length() == 0) continue;
+            if (seg.startsWith("js:")) {
+                String result = curText != null ? curText : (cur == null ? "" : cur.outerHtml());
+                curText = ReadJs.evalToString("@js:" + seg.substring(3), result, baseUrl);
+                cur = null;
+                continue;
+            }
+            boolean isLast = (i == segs.size() - 1);
+            boolean attrStep = isAttrWord(seg) && (isLast || (i + 1 < segs.size() && segs.get(i + 1).trim().startsWith("js:")));
+            if (attrStep) {
+                if (cur == null) return curText == null ? "" : curText;
+                if ("text".equals(seg)) curText = cur.text();
+                else if ("html".equals(seg)) curText = cur.html();
+                else if ("allText".equals(seg)) curText = cur.wholeText();
+                else if ("ownText".equals(seg)) curText = cur.ownText();
+                else if ("href".equals(seg) || "src".equals(seg)) curText = cur.absUrl(seg);
+                else curText = cur.attr(seg);
+                continue;
+            }
+            if (cur == null) return curText == null ? "" : curText;
+            Elements els = cur.select(chainSelector(seg));
+            if (els.isEmpty()) return "";
+            cur = els.first();
+            curText = cur.text();
+        }
+        return curText == null ? "" : curText;
+    }
+
+    /** 链式 CSS 取列表：每段都是选择器时一路选下去，尾部是属性名/@js: 时忽略，只返回元素。 */
+    private static List<Object> evalChainList(String body, String baseUrl, String rule) {
+        List<Object> out = new ArrayList<Object>();
+        Document doc = Jsoup.parse(body == null ? "" : body, baseUrl == null ? "" : baseUrl);
+        List<String> segs = splitChain(stripPrefix(rule));
+        Elements els = null;
+        for (int i = 0; i < segs.size(); i++) {
+            String seg = segs.get(i).trim();
+            if (seg.length() == 0) continue;
+            if (seg.startsWith("js:")) break;
+            if (isAttrWord(seg)) break;
+            String sel = chainSelector(seg);
+            els = els == null ? doc.select(sel) : els.select(sel);
+            if (els.isEmpty()) return out;
+        }
+        if (els != null) out.addAll(els);
+        return out;
+    }
+
     /** @put:{...} 存变量、@get:{key} 取变量。对应 AnalyzeRule 的 putPattern / evalPattern。 */
     public static String processPutGet(String rule) {
         if (rule == null) return "";
@@ -288,7 +409,9 @@ public class ReadRule {
             if ("text".equals(attr)) return list.get(0);
             return list.get(0);
         }
-        // CSS
+        // CSS：走 @ 链式解析（h3@a、@onclick@js:、hidden-xs@img@src），
+        // 旧的只剥最后一层 @ 会把 h3@a 整个扔给 Jsoup 报错。
+        if (MODE_CSS.equals(mode)) return evalChainString(body, baseUrl, rule, htmlEl);
         if (htmlEl != null) {
             Elements els = htmlEl.select(r);
             if (els.isEmpty()) return "";
@@ -313,13 +436,14 @@ public class ReadRule {
             if (els.isEmpty()) return "";
             return els.get(0).html();
         }
-        // CSS：先去掉可能带的 @attr 后缀（带点的 @class.p10 也去掉）
-        r = splitCssAttr(r)[0];
-        r = translateCss(r);
-        Document doc = Jsoup.parse(body == null ? "" : body, baseUrl == null ? "" : baseUrl);
-        Elements els = doc.select(r);
-        if (els.isEmpty()) return "";
-        return els.first().html();
+        // CSS：走 @ 链式解析；规则尾部是 @html 或没写属性时返回 inner HTML。
+        String v = evalChainString(body, baseUrl, rule, null);
+        if (v.length() > 0 && !rule.contains("@html") && !rule.contains("@text") && !rule.contains("@js:")) {
+            // 链式返回的是文本；正文默认要 HTML 时重新按链取元素
+            List<Object> els = evalChainList(body, baseUrl, rule);
+            if (!els.isEmpty() && els.get(0) instanceof Element) return ((Element) els.get(0)).html();
+        }
+        return v;
     }
 
     private static String attrOf(Element el, String attr, String baseUrl) {
@@ -497,12 +621,8 @@ public class ReadRule {
             }
             return out;
         }
-        // CSS：列表规则尾部带 @attr（比如 class.bookbox@class.p10）时先去掉再选，
-        // 简写 class./id./tag. 转成 Jsoup 选择器。
-        r = splitCssAttr(r)[0];
-        r = translateCss(r);
-        Document doc = Jsoup.parse(body == null ? "" : body, baseUrl == null ? "" : baseUrl);
-        out.addAll(doc.select(r));
+        // CSS：走 @ 链式解析（h3@a、class.bookbox@class.p10），每段都是选择器时一路选下去。
+        out.addAll(evalChainList(body, baseUrl, rule));
         return out;
     }
 
