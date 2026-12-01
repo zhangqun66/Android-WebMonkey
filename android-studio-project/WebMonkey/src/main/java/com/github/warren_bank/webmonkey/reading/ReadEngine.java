@@ -505,6 +505,88 @@ public class ReadEngine {
         return out;
     }
 
+    /** 发现分类：解析书源的 exploreUrl。支持三种写法：
+     *  JSON 对象 {"玄幻":"https://...","都市":"https://..."}；
+     *  多行 "分类名::地址"；
+     *  单个地址（没有分类名时用书源名当分类名）。返回每项 {分类名, 地址}。 */
+    public static List<String[]> exploreCategories(ReadSource src) {
+        List<String[]> out = new ArrayList<String[]>();
+        String raw = src == null ? "" : src.exploreUrl;
+        if (raw == null) return out;
+        raw = raw.trim();
+        if (raw.length() == 0) return out;
+        if (raw.startsWith("{")) {
+            try {
+                JSONObject o = new JSONObject(raw);
+                java.util.Iterator<String> keys = o.keys();
+                while (keys.hasNext()) {
+                    String name = keys.next();
+                    String url = o.optString(name, "");
+                    if (url.length() > 0) out.add(new String[]{name, url});
+                }
+                return out;
+            } catch (Throwable ignored) {
+            }
+        }
+        String[] lines = raw.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            int sep = line.indexOf("::");
+            if (sep > 0) {
+                out.add(new String[]{line.substring(0, sep).trim(), line.substring(sep + 2).trim()});
+            } else {
+                out.add(new String[]{src.name, line});
+            }
+        }
+        return out;
+    }
+
+    /** 发现：按分类地址拉一页书列表，解析规则和搜索一样（ruleExplore 的
+     *  bookList/name/author/intro/coverUrl/bookUrl）。 */
+    public static List<ReadBook> explore(ReadSource src, String exploreUrl) throws Exception {
+        if (src.ruleExplore == null) {
+            throw new Exception("该书源没有发现规则");
+        }
+        ReadJs.setContext(src, null, null);
+        loginIfNeeded(src);
+        ReadJs.setContext(src, null, null);
+        String body = fetch(src, exploreUrl, "", 1);
+        String listRule = ReadSource.ruleString(src.ruleExplore, "bookList");
+        checkSupported(listRule);
+        List<ReadBook> out = new ArrayList<ReadBook>();
+        Object jsonRoot = null;
+        if (isJson(body)) jsonRoot = parseJson(body);
+        List<Object> items = ReadRule.evalList(body, src.url, listRule, jsonRoot);
+        SpiderLog.log("native reading explore src=" + src.name + " url=" + exploreUrl + " listItems=" + items.size() + " listRule=" + listRule);
+        for (Object itemObj : items) {
+            ReadBook b = new ReadBook();
+            ReadJs.setContext(src, b, null);
+            if (itemObj instanceof JSONObject) {
+                JSONObject item = (JSONObject) itemObj;
+                b.name = safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "name"), item, null, "explore.name");
+                b.author = safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "author"), item, null, "explore.author");
+                b.intro = safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "intro"), item, null, "explore.intro");
+                b.coverUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "coverUrl"), item, null, "explore.coverUrl"));
+                b.bookUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "bookUrl"), item, null, "explore.bookUrl"));
+            } else if (itemObj instanceof Element) {
+                Element el = (Element) itemObj;
+                b.name = safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "name"), null, el, "explore.name");
+                b.author = safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "author"), null, el, "explore.author");
+                b.intro = safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "intro"), null, el, "explore.intro");
+                b.coverUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "coverUrl"), null, el, "explore.coverUrl"));
+                b.bookUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleExplore, "bookUrl"), null, el, "explore.bookUrl"));
+            } else if (itemObj != null) {
+                b.name = String.valueOf(itemObj);
+            }
+            b.sourceUrl = src.url;
+            b.sourceName = src.name;
+            if (b.name.length() > 0 && b.bookUrl.length() > 0) out.add(b);
+        }
+        SpiderLog.log("native reading explore src=" + src.name + " results=" + out.size());
+        return out;
+    }
+
     /** 发现页：按 exploreUrl + ruleExplore 取书单，复用 search 的字段解析。 */
     public static List<ReadBook> explore(ReadSource src, String exploreUrl) throws Exception {
         if (src.ruleExplore == null) throw new Exception("该书源没有 ruleExplore");

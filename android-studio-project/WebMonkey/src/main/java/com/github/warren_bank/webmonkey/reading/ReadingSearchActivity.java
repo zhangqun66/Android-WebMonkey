@@ -24,9 +24,8 @@ import java.util.List;
  */
 public class ReadingSearchActivity extends Activity {
     private List<ReadBook> results = new ArrayList<ReadBook>();
-    private List<String> labels = new ArrayList<String>();
     private List<String> diags = new ArrayList<String>();
-    private ArrayAdapter<String> adapter;
+    private ReadBookAdapter adapter;
     private TextView tvStatus;
     private TextView tvDiag;
 
@@ -54,7 +53,7 @@ public class ReadingSearchActivity extends Activity {
         tvDiag.setTextSize(12);
         root.addView(tvDiag);
         ListView listView = new ListView(this);
-        adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
+        adapter = new ReadBookAdapter(this, theme, results);
         listView.setAdapter(adapter);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
@@ -98,11 +97,6 @@ public class ReadingSearchActivity extends Activity {
                             public void run() {
                                 for (int j = 0; j < list.size(); j++) {
                                     results.add(list.get(j));
-                                    ReadBook b = list.get(j);
-                                    String label = b.name;
-                                    if (b.author != null && b.author.length() > 0) label += "  ·  " + b.author;
-                                    label += "（" + b.sourceName + "）";
-                                    labels.add(label);
                                 }
                                 diags.add(src.name + "：" + list.size() + " 条" + (list.isEmpty() ? "（返回 0 条，可能是书源失效或规则不匹配，详见日志）" : ""));
                                 adapter.notifyDataSetChanged();

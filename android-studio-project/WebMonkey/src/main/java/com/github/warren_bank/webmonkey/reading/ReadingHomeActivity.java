@@ -36,8 +36,7 @@ public class ReadingHomeActivity extends Activity {
     private static final int REQ_TXT = 1001;
     private SpiderTheme theme;
     private ListView listView;
-    private ArrayAdapter<String> adapter;
-    private List<String> labels = new ArrayList<String>();
+    private ReadBookAdapter adapter;
     private List<ReadBook> shelf = new ArrayList<ReadBook>();
     private EditText etSearch;
 
@@ -114,6 +113,13 @@ public class ReadingHomeActivity extends Activity {
                 startActivity(new Intent(ReadingHomeActivity.this, ReadingSourceActivity.class));
             }
         });
+        Button btnExplore = makeBtn("发现");
+        btnExplore.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(ReadingHomeActivity.this, ReadingExploreActivity.class));
+            }
+        });
         Button btnTxt = makeBtn("导入 TXT");
         btnTxt.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -130,6 +136,7 @@ public class ReadingHomeActivity extends Activity {
         });
         row.addView(btnSearch);
         row.addView(btnSource);
+        row.addView(btnExplore);
         row.addView(btnTxt);
         root.addView(row);
 
@@ -143,7 +150,7 @@ public class ReadingHomeActivity extends Activity {
         root.addView(hint);
 
         listView = new ListView(this);
-        adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
+        adapter = new ReadBookAdapter(this, theme, shelf);
         listView.setAdapter(adapter);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
@@ -243,16 +250,11 @@ public class ReadingHomeActivity extends Activity {
     }
 
     private void refreshShelf() {
-        shelf = ReadStore.loadShelf(this);
-        labels.clear();
-        for (int i = 0; i < shelf.size(); i++) {
-            ReadBook b = shelf.get(i);
-            String label = b.name;
-            if (b.author != null && b.author.length() > 0) label += "  ·  " + b.author;
-            if (b.local) label += "（本地）";
-            labels.add(label);
-        }
-        if (labels.isEmpty()) labels.add("书架还是空的：搜一本书加进来，或导入本地 TXT");
+        // 不能 shelf = loadShelf()：适配器拿的是原来那个 list 对象，重赋值就不同步了，
+        // 只能清掉重填同一个 list。
+        java.util.List<ReadBook> fresh = ReadStore.loadShelf(this);
+        shelf.clear();
+        shelf.addAll(fresh);
         adapter.notifyDataSetChanged();
     }
 

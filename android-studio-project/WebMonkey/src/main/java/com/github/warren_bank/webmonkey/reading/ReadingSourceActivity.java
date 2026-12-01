@@ -3,6 +3,8 @@ package com.github.warren_bank.webmonkey.reading;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.AdapterView;
@@ -26,6 +28,7 @@ import java.util.List;
  * 点一条可启用/停用，长按可删除。
  */
 public class ReadingSourceActivity extends Activity {
+    private static final int REQ_PICK_FILE = 1001;
     private List<ReadSource> sources = new ArrayList<ReadSource>();
     private List<String> labels = new ArrayList<String>();
     private ArrayAdapter<String> adapter;
@@ -76,6 +79,28 @@ public class ReadingSourceActivity extends Activity {
             }
         });
         root.addView(btnImport);
+        Button btnFile = new Button(this);
+        btnFile.setText("导入书源（本地文件）");
+        btnFile.setTextColor(theme.text);
+        btnFile.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
+        btnFile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickSourceFile();
+            }
+        });
+        root.addView(btnFile);
+        Button btnUrl = new Button(this);
+        btnUrl.setText("导入书源（网络地址）");
+        btnUrl.setTextColor(theme.text);
+        btnUrl.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
+        btnUrl.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showUrlImportDialog();
+            }
+        });
+        root.addView(btnUrl);
         ListView listView = new ListView(this);
         adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
         listView.setAdapter(adapter);
@@ -146,31 +171,153 @@ public class ReadingSourceActivity extends Activity {
                 .setPositiveButton("导入", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        String text = et.getText().toString().trim();
-                        SpiderLog.log("native reading source import start chars=" + text.length());
-                        List<ReadSource> added = ReadSource.parseMany(text);
-                        if (added.isEmpty()) {
-                            SpiderLog.log("native reading source import fail no source parsed");
-                            Toast.makeText(ReadingSourceActivity.this, "没解析出书源：检查 JSON 格式", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        int jsCount = 0;
-                        for (int i = 0; i < added.size(); i++) {
-                            ReadSource s = added.get(i);
-                            String all = (s.searchUrl == null ? "" : s.searchUrl)
-                                    + (s.ruleSearch == null ? "" : s.ruleSearch.toString())
-                                    + (s.ruleContent == null ? "" : s.ruleContent.toString());
-                            if (all.contains("webJs") || all.contains("webView(")) jsCount++;
-                        }
-                        ReadStore.addSources(ReadingSourceActivity.this, added);
-                        refresh();
-                        SpiderLog.log("native reading source import ok count=" + added.size() + " webJsCount=" + jsCount);
-                        Toast.makeText(ReadingSourceActivity.this,
-                                "已导入 " + added.size() + " 个书源" + (jsCount > 0 ? "（其中 " + jsCount + " 个用了 webJs/webView，暂不支持）" : ""),
-                                Toast.LENGTH_SHORT).show();
+                        importSources(et.getText().toString().trim());
                     }
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 三种导入（粘贴 / 本地文件 / 网络地址）最后都走到这里解析。 */
+    private void importSources(String text) {
+        SpiderLog.log("native reading source import start chars=" + (text == null ? 0 : text.length()));
+        List<ReadSource> added = ReadSource.parseMany(text);
+        if (added.isEmpty()) {
+            SpiderLog.log("native reading source import fail no source parsed");
+            Toast.makeText(ReadingSourceActivity.this, "没解析出书源：检查 JSON 格式", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int jsCount = 0;
+        for (int i = 0; i < added.size(); i++) {
+            ReadSource s = added.get(i);
+            String all = (s.searchUrl == null ? "" : s.searchUrl)
+                    + (s.ruleSearch == null ? "" : s.ruleSearch.toString())
+                    + (s.ruleContent == null ? "" : s.ruleContent.toString());
+            if (all.contains("webJs") || all.contains("webView(")) jsCount++;
+        }
+        ReadStore.addSources(ReadingSourceActivity.this, added);
+        refresh();
+        SpiderLog.log("native reading source import ok count=" + added.size() + " webJsCount=" + jsCount);
+        Toast.makeText(ReadingSourceActivity.this,
+                "已导入 " + added.size() + " 个书源" + (jsCount > 0 ? "（其中 " + jsCount + " 个用了 webJs/webView，暂不支持）" : ""),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** 本地文件：系统文件选择器里浏览目录、点一个 .json 文件导入。 */
+    private void pickSourceFile() {
+        Intent in = new Intent(Intent.ACTION_GET_CONTENT);
+        in.setType("*/*");
+        in.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(in, "选择书源 JSON 文件"), REQ_PICK_FILE);
+        } catch (Throwable t) {
+            Toast.makeText(this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_FILE || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        String text = readTextFromUri(uri);
+        if (text != null) importSources(text.trim());
+    }
+
+    private String readTextFromUri(Uri uri) {
+        java.io.InputStream in = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            int total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > 4 * 1024 * 1024) throw new Exception("文件太大（超过 4MB）");
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), "UTF-8");
+        } catch (Throwable t) {
+            Toast.makeText(this, "读文件失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 网络地址：输入一个书源 JSON 的网址，下载下来导入。 */
+    private void showUrlImportDialog() {
+        final EditText et = new EditText(this);
+        et.setHint("https://…/bookSources.json");
+        et.setMinLines(2);
+        new AlertDialog.Builder(this)
+                .setTitle("从网络地址导入书源")
+                .setView(et)
+                .setPositiveButton("下载并导入", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final String url = et.getText().toString().trim();
+                        if (url.length() == 0 || !(url.startsWith("http://") || url.startsWith("https://"))) {
+                            Toast.makeText(ReadingSourceActivity.this, "先输入 http(s) 开头的地址", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        Toast.makeText(ReadingSourceActivity.this, "正在下载…", Toast.LENGTH_SHORT).show();
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    final String text = fetchUrlText(url);
+                                    runOnUiThread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            importSources(text.trim());
+                                        }
+                                    });
+                                } catch (final Throwable t) {
+                                    SpiderLog.log("native reading source import url fail url=" + url + " err=" + t);
+                                    runOnUiThread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            Toast.makeText(ReadingSourceActivity.this, "下载失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                                        }
+                                    });
+                                }
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static String fetchUrlText(String urlSpec) throws Exception {
+        java.net.HttpURLConnection c = null;
+        java.io.InputStream in = null;
+        try {
+            java.net.URL u = new java.net.URL(urlSpec);
+            c = (java.net.HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(15000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+            in = c.getInputStream();
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            int total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > 4 * 1024 * 1024) throw new Exception("文件太大（超过 4MB）");
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), "UTF-8");
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) {}
+            if (c != null) c.disconnect();
+        }
     }
 }

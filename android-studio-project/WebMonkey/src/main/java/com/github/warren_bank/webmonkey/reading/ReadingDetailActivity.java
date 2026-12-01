@@ -55,6 +55,13 @@ public class ReadingDetailActivity extends Activity {
         title.setTextSize(20);
         title.setTextColor(theme.text);
         root.addView(title);
+        if (book.coverUrl != null && book.coverUrl.length() > 0) {
+            android.widget.ImageView ivCover = new android.widget.ImageView(this);
+            ivCover.setLayoutParams(new LinearLayout.LayoutParams(dp(this, 96), dp(this, 128)));
+            ivCover.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            ReadCover.loadInto(ivCover, book.coverUrl);
+            root.addView(ivCover);
+        }
         tvInfo = new TextView(this);
         tvInfo.setTextColor(theme.textSub);
         tvInfo.setTextSize(14);

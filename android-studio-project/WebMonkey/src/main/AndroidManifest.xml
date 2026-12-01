@@ -146,6 +146,12 @@
       android:exported="false" />
 
     <activity
+      android:name=".reading.ReadingExploreActivity"
+      android:label="阅读"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
       android:name=".TestPatternActivity"
       android:label="@string/testpatternactivity_title"
       android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
