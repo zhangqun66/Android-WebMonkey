@@ -9,6 +9,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.widget.AdapterView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -49,6 +50,9 @@ public class ReadingHomeActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // 不要标题栏：上面那行 "阅读" 是 Activity 的 label，
+        // 藏掉它，顶部标签栏（浏览/影视/阅读）才是第一行，跟影视一样。
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
         super.onCreate(savedInstanceState);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);

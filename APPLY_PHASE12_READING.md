@@ -672,3 +672,22 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
 - 校验：App 里再没有库 id 的引用（只剩注释里提了一句）；javalang
   两个改动文件全过；阅读包 + MainTabs 真 javac 仍全过。ScriptBrowser
   是库文件，单机 javac 编不过是缺库的依赖，只能靠 GitHub Actions。
+
+## 2026-12-02 fix33：藏掉浏览器和阅读的标题栏，让标签栏成第一行
+- 用户发截图：浏览器第一行显示 "WebMonkey"，阅读第一行写着 "阅读"。
+  确认了：这是 Activity 的标题栏（Manifest 里 android:label），
+  影视页没有标题栏是因为 SpiderHomeActivity 在 onCreate 里调了
+  requestWindowFeature(Window.FEATURE_NO_TITLE)，浏览器和阅读没调，
+  所以标题栏还在，标签栏被顶到了第二行。
+- 修法：BrowserActivity_Base.onCreate 和全部 6 个阅读页
+  （ReadingHome/Search/Detail/ReadBook/Source/Explore）的 onCreate
+  里都加 requestWindowFeature(Window.FEATURE_NO_TITLE)，
+  放在 super.onCreate 之前（浏览器那边父类可能先调 setContentView，
+  必须放前面才保险）。Manifest 的 label 不用改（标题栏藏了就
+  不显示，label 只留在最近任务列表里）。
+  注意：全部阅读子页的 label 都是 "阅读"，不藏的话点进搜索/详情/
+  书源/发现也会在第一行看到 "阅读"，所以 6 个页一起藏了。
+- 校验：真 javac 阅读包 21 文件 + MainTabs 全过；
+  BrowserActivity_Base 括号平衡、有 Window import 和
+  FEATURE_NO_TITLE。javalang 这轮在虚拟机里找不到了（模块丢了），
+  没跑成，以 GitHub Actions 为准。

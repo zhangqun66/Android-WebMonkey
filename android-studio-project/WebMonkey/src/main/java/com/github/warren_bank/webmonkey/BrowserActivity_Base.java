@@ -22,6 +22,7 @@ import android.util.Rational;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.Window;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -33,6 +34,10 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
+    // 不要标题栏：上面那行 "WebMonkey" 是 Activity 的 label，
+    // 藏掉它，顶部标签栏（浏览/影视/阅读）才是第一行，跟影视一样。
+    // 必须在 super.onCreate（父类可能调 setContentView）之前调。
+    requestWindowFeature(Window.FEATURE_NO_TITLE);
     super.onCreate(savedInstanceState);
 
     WebViewGm webViewGm = scriptBrowser.getWebView();
