@@ -17,6 +17,13 @@ public interface INovelSource {
             this.id = id == null ? "" : id;
             this.title = title == null ? "" : title;
         }
+
+        /** 目录侧栏用 ArrayAdapter 显示章节：默认会调 toString()，
+         *  没重写的话每行显示的是 INovelSource$Chapter@xxxx 而不是章节名。 */
+        @Override
+        public String toString() {
+            return title == null ? "" : title;
+        }
     }
 
     interface Callback<T> {

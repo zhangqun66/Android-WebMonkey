@@ -339,3 +339,27 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   （novel_collect_legado_integrated.json 等），和书架页的 ReadStore 是两套，
   星标不会同步到书架；翻译走谷歌免费接口（clients5.google.com），要联网，
   翻不出来时会显示“[翻译丢失]”或“[请求异常]”。
+
+## 2026-12-02 原生阅读器（fix19：去掉 WebView）
+- 用户装上 fix18 反馈：接进去了，但目录不对、TTS 冲突，要求改成原生界面、不用 WebView。
+- 目录不对的原因：目录侧栏用 ArrayAdapter<Chapter> 显示章节，默认调 Chapter.toString()，
+  INovelSource.Chapter 没重写 toString()，每行显示的是 INovelSource$Chapter@xxxx 而不是
+  章节名。已加 toString() 返回 title。
+- TTS 冲突的原因：closeReader 只 stop 不 shutdown，每打开一次书就新建一个 TextToSpeech
+  引擎，旧的还在后台占着；而且 ttsInitialized 只在异步 onInit 回调里置位，连续两次
+  startTTS 会建出两个引擎。现在 initTTS 加 ttsInitializing 标志防重复创建，closeReader
+  调 shutdownTTS() 彻底关掉引擎。
+- 原生改法：WebView 换成 ScrollView + TextView（内容本来就是纯文本，不需要 HTML 渲染）。
+  保留了原来文件里的菜单、设置、TTS 面板、翻译引擎、历史、收藏，只换渲染层：
+  renderHtml() -> renderText()，用 Spannable 拼：标题居中灰色、每段首行缩进 2 字、两端
+  对齐（JUSTIFICATION_MODE_INTER_WORD，安卓 8+）、双语译文灰色小字跟在每段下面；
+  选词翻译走系统选词菜单（加“翻译”项），结果用 PopupWindow 气泡显示（复制原文/复制译文
+  都在）；滑到底自动下一章走 ScrollView 滚动监听（要确实滚过 100px 以上才触发，短章节
+  不会连跳）；朗读高亮用 BackgroundColorSpan 标当前段并滚到屏幕中间；自动滚屏用
+  Handler 循环 smoothScrollBy 替代 JS 定时器；点按分区（中间呼出菜单、上部上一页、
+  下部下一页）和原来一样。
+- 状态栏：阅读器 Dialog 原来是全屏沉浸、内容画在状态栏下面。现在取消 FLAG_FULLSCREEN
+  让状态栏正常显示，内容顶部按 ReadUi.avoidStatusBar() 留出状态栏高度，和其它 5 个
+  阅读页一样的做法。
+- 校验：20 个 reading 文件 javalang 全过；grep：createReaderView=2、renderText=6、
+  shutdownTTS=2、avoidStatusBar=1、webView（小写字段）=0，剩下 5 处 WebView 都是注释。
