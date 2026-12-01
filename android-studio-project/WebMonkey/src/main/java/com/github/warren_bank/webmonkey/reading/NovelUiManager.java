@@ -1,0 +1,1771 @@
+package com.github.warren_bank.webmonkey.reading;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.widget.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.HashMap;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+public class NovelUiManager {
+
+    private Context mContext;
+    private INovelSource mSource;
+    private Handler mHandler = new Handler(Looper.getMainLooper());
+
+    // --- UI 变量 ---
+    private FrameLayout wrapper;
+    private WebView webView;
+    private LinearLayout topBar;
+    private FrameLayout sideMenu;
+    private FrameLayout bottomMenu;
+    private LinearLayout ttsPanel;
+
+    // === 关键新增：承载阅读器的全屏 Dialog，避免被其他 Dialog（如 ExperimentUiSpider 专属 UI）覆盖 ===
+    private Dialog mReaderDialog = null;
+
+    private SeekBar chapterSeekBar;
+    private TextView titleView;
+    private TextView ttsStatusView;
+    private ImageView panelPlayPauseIcon;
+    private ImageView collectBtn;
+    private ListView chapterListView;
+    private ProgressBar loadingBar;
+    private TextView tvSpeedValue;
+    private EditText searchBox;
+    private TextView progressInfoView;
+
+    // --- 状态控制 ---
+    private boolean isReaderActive = false;
+    private PowerManager.WakeLock wakeLock;
+    private TextToSpeech tts;
+    private boolean ttsInitialized = false;
+    private boolean isAutoReading = false;
+    private boolean isPageAutoScroll = false;
+
+    private boolean isBilingual = false;
+    private List<String> translatedSegments = new ArrayList<>();
+
+    private float touchDownX, touchDownY;
+    private long touchDownTime;
+
+    // --- 设置项 ---
+    private boolean isAutoLoadNextChapter = true;
+    private int scrollSpeed = 5;
+    private float ttsSpeed = 1.0f;
+    private int fontSize = 24;
+    private float lineSpacing = 1.5f;
+    private int bgColor = 0xFFF4ECD8;
+    private int textColor = Color.BLACK;
+    private boolean isNightMode = false;
+    private boolean autoResume = true;
+    private String bgImagePath = "";
+
+    // --- 业务数据 ---
+    private String currentBookId = "";
+    private String currentBookTitle = "";
+    private String currentBookCover = "";
+
+    private List<INovelSource.Chapter> chapterList = new ArrayList<>();
+    private List<INovelSource.Chapter> displayedChapterList = new ArrayList<>();
+    private ArrayAdapter<INovelSource.Chapter> chapterAdapter;
+    private int currentChapterIndex = 0;
+
+    // --- 进度追踪 ---
+    private int currentScrollY = 0;
+    private int pendingScrollY = 0;
+
+    private List<String> currentSegments = new ArrayList<>();
+    private int currentSegmentIndex = 0;
+
+    // 动态存储文件名变量，避免本地与网络配置冲突
+    private String settingsFileName;
+    private String historyFileName;
+    private String collectFileName;
+
+    private JSONObject historyMap = new JSONObject();
+    private JSONArray collectList = new JSONArray();
+
+    // 关键修正：供 GoBridgeHelper 成功进行模糊反射识别的变量名，必须包含 "key" 字段
+    private String mStorageKey;
+
+    // WebMonkey 适配：原文件用 TVBox 的 Init.getActivity() 拿当前 Activity，
+    // 本项目没有这个类；调用方传进来的 Context 本身就是 Activity，直接取。
+    private Activity getActivity() {
+        if (mContext instanceof Activity) return (Activity) mContext;
+        return null;
+    }
+
+    // WebMonkey 适配：指定从第几章打开（详情页点某章、书架继续阅读时用）；
+    // 不调它时按阅读器自己的历史记录续读（autoResume）或从第 0 章开始。
+    private int startChapterIndex = -1;
+
+    public void openAt(String bookId, String bookTitle, String bookCover, int chapterIndex) {
+        startChapterIndex = chapterIndex;
+        open(bookId, bookTitle, bookCover);
+    }
+
+    // ============================================================
+    // ★ 返回键回调（方向 B）：ExperimentUiSpider 在 UI 场景下注册，
+    //   关闭阅读器后优先让 UI 回退一级，而不是走宿主默认处理。
+    // ============================================================
+    public interface BackHandler {
+        boolean onBack();
+    }
+
+    private static volatile BackHandler sGlobalBackHandler = null;
+
+    /** UI 打开时注册，UI 销毁时清空（传 null）。 */
+    public static void setGlobalBackHandler(BackHandler handler) {
+        sGlobalBackHandler = handler;
+    }
+
+    public static BackHandler getGlobalBackHandler() {
+        return sGlobalBackHandler;
+    }
+
+    // 防重复通知：一次阅读器会话只回调一次
+    private volatile boolean backNotified = false;
+
+    public NovelUiManager(Context context, INovelSource source, String sourceKey) {
+        this.mContext = context;
+        this.mSource = source;
+        this.collectFileName = "novel_collect_" + sourceKey + ".json";
+        this.historyFileName = "novel_history_" + sourceKey + ".json";
+        this.settingsFileName = "novel_reader_settings_" + sourceKey + ".json";
+
+        // 关键赋值：确保在实例化时，将对应的沙盒 Key 写入供反射读取
+        this.mStorageKey = sourceKey;
+
+        loadSettings();
+        loadData();
+    }
+
+    /**
+     * 静态辅助方法：直接通过 Context 和参数解析，安全返回不同沙盒书架下的书籍数据（主页调用）
+     */
+    public static String getBookshelfList(Context context, String params) {
+        String sourceKey = "lego"; // 默认网络书源
+        try {
+            if (params != null && !params.trim().isEmpty()) {
+                JSONObject json = new JSONObject(params);
+                sourceKey = json.optString("source", "lego");
+            }
+        } catch (Exception e) {
+            Log.e("NovelUiManager", "书架参数解析异常: ", e);
+        }
+
+        // 映射对应的书籍收藏配置文件名
+        String fileName;
+        if ("lego".equals(sourceKey) || "legado_integrated".equals(sourceKey)) {
+            fileName = "novel_collect_legado_integrated.json";
+        } else {
+            fileName = "novel_collect_local_files.json";
+        }
+
+        File f = new File(context.getFilesDir(), fileName);
+        if (f.exists()) {
+            try {
+                BufferedReader br = new BufferedReader(new FileReader(f));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+                br.close();
+                return sb.toString();
+            } catch (Exception e) {
+                Log.e("NovelUiManager", "书架配置读取失败: ", e);
+            }
+        }
+        return "[]";
+    }
+
+    private void loadData() {
+        try {
+            File fHist = new File(mContext.getFilesDir(), historyFileName);
+            if (fHist.exists()) {
+                BufferedReader br = new BufferedReader(new FileReader(fHist));
+                String line = br.readLine();
+                if (line != null) historyMap = new JSONObject(line);
+                br.close();
+            }
+            File fColl = new File(mContext.getFilesDir(), collectFileName);
+            if (fColl.exists()) {
+                BufferedReader br = new BufferedReader(new FileReader(fColl));
+                String line = br.readLine();
+                if (line != null) collectList = new JSONArray(line);
+                br.close();
+            }
+        } catch (Exception e) {}
+    }
+
+    private void saveHistory() {
+        try {
+            JSONObject state = new JSONObject();
+            state.put("chapter", currentChapterIndex);
+            state.put("scrollY", currentScrollY);
+            historyMap.put(currentBookId, state);
+
+            FileWriter fw = new FileWriter(new File(mContext.getFilesDir(), historyFileName));
+            fw.write(historyMap.toString());
+            fw.close();
+        } catch (Exception e) {}
+    }
+
+    private void updateCollectionProgress(String chapterTitle) {
+        try {
+            boolean isModified = false;
+            for (int i = 0; i < collectList.length(); i++) {
+                JSONObject b = collectList.getJSONObject(i);
+                if (b.optString("bookId").equals(currentBookId)) {
+                    b.put("lastChapter", chapterTitle);
+                    b.put("updateTime", System.currentTimeMillis());
+                    if (!currentBookCover.isEmpty()) b.put("bookCover", currentBookCover);
+                    isModified = true;
+                    break;
+                }
+            }
+            if (isModified) {
+                FileWriter fw = new FileWriter(new File(mContext.getFilesDir(), collectFileName));
+                fw.write(collectList.toString());
+                fw.close();
+            }
+        } catch (Exception e) {}
+    }
+
+    private void toggleCollect(Activity act) {
+        try {
+            boolean isCollected = false;
+            int removeIndex = -1;
+            for (int i = 0; i < collectList.length(); i++) {
+                JSONObject b = collectList.getJSONObject(i);
+                if (b.optString("bookId").equals(currentBookId)) {
+                    isCollected = true;
+                    removeIndex = i;
+                    break;
+                }
+            }
+
+            if (isCollected) {
+                JSONArray newList = new JSONArray();
+                for (int i = 0; i < collectList.length(); i++) {
+                    if (i != removeIndex) newList.put(collectList.get(i));
+                }
+                collectList = newList;
+                Toast.makeText(act, "已从书架移出", Toast.LENGTH_SHORT).show();
+            } else {
+                JSONObject b = new JSONObject();
+                b.put("bookId", currentBookId);
+                b.put("bookTitle", currentBookTitle);
+                b.put("bookCover", currentBookCover);
+                b.put("updateTime", System.currentTimeMillis());
+                String title = (chapterList.size() > currentChapterIndex) ? chapterList.get(currentChapterIndex).title : "未开始";
+                b.put("lastChapter", title);
+                collectList.put(b);
+                Toast.makeText(act, "已加入书架", Toast.LENGTH_SHORT).show();
+            }
+
+            FileWriter fw = new FileWriter(new File(mContext.getFilesDir(), collectFileName));
+            fw.write(collectList.toString());
+            fw.close();
+            updateCollectBtnState();
+        } catch (Exception e) {}
+    }
+
+    private void updateCollectBtnState() {
+        if (collectBtn == null) return;
+        boolean isCollected = false;
+        for (int i = 0; i < collectList.length(); i++) {
+            JSONObject b = collectList.optJSONObject(i);
+            if (b != null && b.optString("bookId").equals(currentBookId)) {
+                isCollected = true;
+                break;
+            }
+        }
+        collectBtn.setImageResource(isCollected ? android.R.drawable.star_big_on : android.R.drawable.star_big_off);
+    }
+
+    public void open(String bookId, String bookTitle, String bookCover) {
+        if (isReaderActive || wrapper != null) {
+            closeReader();
+        }
+
+        this.currentBookId = bookId;
+        this.currentBookTitle = bookTitle;
+        this.currentBookCover = bookCover;
+        this.chapterList.clear();
+        this.displayedChapterList.clear();
+        this.backNotified = false; // ★ 新一轮会话，重置回退标志
+
+        // 核心修改：将 mHandler.post 改为 postDelayed，延迟 320 毫秒注入
+        // 完美避开 TVBox 文件夹转场 Fragment/Activity 时的布局冲刷冲突
+        mHandler.postDelayed(() -> {
+            if (isReaderActive) return;
+            try {
+                Activity act = getActivity();
+                if (act == null) {
+                    Toast.makeText(mContext, "无法获取界面上下文", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+
+                try {
+                    PowerManager pm = (PowerManager) act.getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NovelReader:TTS");
+                    }
+                } catch (Exception ignored) {}
+
+                isReaderActive = true;
+
+                if (wrapper != null && wrapper.getParent() != null) {
+                    ((ViewGroup) wrapper.getParent()).removeView(wrapper);
+                }
+
+                wrapper = new FrameLayout(act);
+                updateBackground();
+
+                wrapper.setClickable(true);
+                wrapper.setFocusable(true);
+                wrapper.setFocusableInTouchMode(true);
+                wrapper.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+
+                createTopBar(act);
+                createWebView(act);
+                createSideMenu(act);
+                createBottomMenu(act);
+                createTTSPanel(act);
+                createLoadingBar(act);
+                updateCollectBtnState();
+
+                wrapper.addView(webView);
+                wrapper.addView(topBar);
+                wrapper.addView(sideMenu);
+                wrapper.addView(bottomMenu);
+                wrapper.addView(ttsPanel);
+                wrapper.addView(loadingBar);
+
+                // ============================================================
+                // 关键修复：把 wrapper 挂到一个独立的全屏 Dialog 上
+                // 因为宿主 TVBox 或 ExperimentUiSpider 的全屏 Dialog 会盖住 Activity 的 contentView，
+                // 用 Dialog 承载阅读器才能保证它永远处于最顶层。
+                // ============================================================
+                if (mReaderDialog != null) {
+                    try { if (mReaderDialog.isShowing()) mReaderDialog.dismiss(); } catch (Throwable ignored) {}
+                    mReaderDialog = null;
+                }
+
+                mReaderDialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+                    @Override
+                    public void onBackPressed() {
+                        closeReader();
+                    }
+                };
+
+                Window win = mReaderDialog.getWindow();
+                if (win != null) {
+                    win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                    win.setLayout(-1, -1);
+                    win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        win.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+                        win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                        win.setStatusBarColor(Color.TRANSPARENT);
+                        win.setNavigationBarColor(Color.TRANSPARENT);
+                    }
+                    View decor = win.getDecorView();
+                    decor.setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                }
+
+                mReaderDialog.setCancelable(false);
+                mReaderDialog.setCanceledOnTouchOutside(false);
+
+                // ★ 关键修复 1：setCancelable(false) 会让返回键绕过 Dialog 的 onBackPressed，
+                //   直接传给宿主 Activity，导致 closeReader() 永远不会被调用。
+                //   必须手动用 setOnKeyListener 拦截返回键，才能触发 closeReader()
+                //   及其末尾的 BackHandler 回调。
+                mReaderDialog.setOnKeyListener((dialog, keyCode, event) -> {
+                    if (event.getAction() == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_BACK) {
+                        closeReader();
+                        return true;
+                    }
+                    return false;
+                });
+
+                mReaderDialog.setContentView(
+                        wrapper,
+                        new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+                mReaderDialog.show();
+
+                wrapper.requestFocus();
+
+                initTTS(act);
+                fetchChapterList();
+            } catch (Exception e) {
+                isReaderActive = false;
+            }
+        }, 320); // <--- 黄金延迟 320 毫秒，保证在所有手机上 100% 稳定拉起
+    }
+
+    private void fetchChapterList() {
+        showLoading(true);
+        mSource.getChapterList(currentBookId, new INovelSource.Callback<List<INovelSource.Chapter>>() {
+            @Override
+            public void onSuccess(List<INovelSource.Chapter> data) {
+                mHandler.post(() -> {
+                    showLoading(false);
+                    if (data == null || data.isEmpty()) {
+                        closeReader();
+                        return;
+                    }
+                    chapterList.clear();
+                    chapterList.addAll(data);
+
+                    displayedChapterList.clear();
+                    displayedChapterList.addAll(chapterList);
+
+                    if (titleView != null) titleView.setText(currentBookTitle);
+                    if (chapterSeekBar != null) chapterSeekBar.setMax(chapterList.size() - 1);
+
+                    updateProgressInfoText(currentChapterIndex);
+                    updateSideMenu();
+
+                    int targetIndex = 0;
+                    if (startChapterIndex >= 0 && startChapterIndex < chapterList.size()) {
+                        targetIndex = startChapterIndex;
+                        pendingScrollY = 0;
+                    } else if (autoResume && historyMap.has(currentBookId)) {
+                        Object obj = historyMap.opt(currentBookId);
+                        if (obj instanceof JSONObject) {
+                            targetIndex = ((JSONObject) obj).optInt("chapter", 0);
+                            pendingScrollY = ((JSONObject) obj).optInt("scrollY", 0);
+                        } else if (obj instanceof Integer) {
+                            targetIndex = (Integer) obj;
+                        }
+                        if (targetIndex >= chapterList.size()) {
+                            targetIndex = 0;
+                            pendingScrollY = 0;
+                        }
+                    } else {
+                        pendingScrollY = 0;
+                    }
+                    startChapterIndex = -1;
+                    loadChapter(targetIndex);
+                });
+            }
+
+            @Override
+            public void onError(String msg) {
+                mHandler.post(() -> {
+                    showLoading(false);
+                    Toast.makeText(mContext, msg, Toast.LENGTH_SHORT).show();
+                    closeReader();
+                });
+            }
+        });
+    }
+
+    private void loadChapter(int index) {
+        if (index < 0 || index >= chapterList.size()) return;
+        currentChapterIndex = index;
+        currentScrollY = pendingScrollY;
+        saveHistory();
+
+        INovelSource.Chapter chapter = chapterList.get(index);
+        updateCollectionProgress(chapter.title);
+
+        if (chapterSeekBar != null) chapterSeekBar.setProgress(index);
+        updateProgressInfoText(index);
+
+        showLoading(true);
+        String htmlBg = (!bgImagePath.isEmpty()) ? "transparent" : colorToHex(bgColor);
+        if (webView != null) webView.loadDataWithBaseURL(null, "<html><body style='background-color:"+htmlBg+"'></body></html>", "text/html", "UTF-8", null);
+        mSource.getChapterContent(currentBookId, chapter.id, new INovelSource.Callback<String>() {
+            @Override
+            public void onSuccess(String content) {
+                mHandler.post(() -> {
+                    processSegments(content);
+
+                    if (isBilingual) {
+                        translateCurrentSegments(() -> {
+                            renderHtml(chapter.title);
+                            showLoading(false);
+                            if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
+                        });
+                    } else {
+                        renderHtml(chapter.title);
+                        showLoading(false);
+                        if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String msg) {
+                mHandler.post(() -> showLoading(false));
+            }
+        });
+    }
+
+    private void toggleBilingual() {
+        isBilingual = !isBilingual;
+        pendingScrollY = currentScrollY; // 切换时保留滚动位置
+        if (isBilingual) {
+            if (translatedSegments.size() == currentSegments.size()) {
+                renderHtml(chapterList.get(currentChapterIndex).title);
+            } else {
+                translateCurrentSegments(() -> {
+                    pendingScrollY = currentScrollY; // 确保翻译完成后再次校准
+                    renderHtml(chapterList.get(currentChapterIndex).title);
+                });
+            }
+        } else {
+            renderHtml(chapterList.get(currentChapterIndex).title);
+        }
+    }
+
+    // ==========================================
+    //      划词翻译引擎 (谷歌极速隐藏版)
+    // ==========================================
+    private void translateSingleWord(String text, float x, float y) {
+        new Thread(() -> {
+            try {
+                // 智能识别：包含中文则翻译为英文，纯外文则翻译为简体中文
+                String targetLang = text.matches(".*[\\u4e00-\\u9fa5]+.*") ? "en" : "zh-CN";
+                String result = "";
+
+                // 改用 clients5.google.com 划词翻译隐藏接口，防封杀极其稳定
+                URL url = new URL("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + targetLang + "&q=" + URLEncoder.encode(text, "UTF-8"));
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                conn.setConnectTimeout(5000);
+
+                if (conn.getResponseCode() == 200) {
+                    BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = in.readLine()) != null) sb.append(line);
+                    in.close();
+
+                    // 解析 clients5 返回的 JSON: [["译文","en"]] 或 [["译文","原文",null,null,1]]
+                    JSONArray jsonArray = new JSONArray(sb.toString());
+                    if (jsonArray.length() > 0) {
+                        Object firstElement = jsonArray.get(0);
+                        if (firstElement instanceof JSONArray) {
+                            JSONArray sentences = (JSONArray) firstElement;
+                            StringBuilder resBuilder = new StringBuilder();
+                            for (int i = 0; i < sentences.length(); i++) {
+                                // 兼容不同层级结构
+                                if (sentences.get(i) instanceof JSONArray) {
+                                    resBuilder.append(sentences.getJSONArray(i).getString(0));
+                                } else if (sentences.get(i) instanceof String) {
+                                    resBuilder.append(sentences.getString(i));
+                                }
+                            }
+                            result = resBuilder.toString();
+                        } else if (firstElement instanceof String) {
+                            result = (String) firstElement;
+                        }
+                    }
+                }
+
+                if (!result.isEmpty()) {
+                    // 转义字符，防止内容里的换行和引号导致 JS 报错
+                    final String safeOriginal = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\"", "\\\"");
+                    final String safeResult = result.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\"", "\\\"");
+                    mHandler.post(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript("showTooltip('" + safeOriginal + "', '" + safeResult + "', " + x + ", " + y + ");", null);
+                        }
+                    });
+                }
+            } catch (Exception e) {
+                mHandler.post(() -> Toast.makeText(mContext, "划词翻译失败，请检查网络", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    /**
+     * 批量翻译当前页段落 (谷歌极速隐藏版，100% 物理对齐)
+     */
+    private void translateCurrentSegments(Runnable onTranslateFinished) {
+        showLoading(true);
+        new Thread(() -> {
+            try {
+                translatedSegments.clear();
+
+                int chunkSize = 20;
+                for (int i = 0; i < currentSegments.size(); i += chunkSize) {
+                    int end = Math.min(i + chunkSize, currentSegments.size());
+                    List<String> chunk = currentSegments.subList(i, end);
+
+                    // 谷歌翻译支持将多段文本用换行符拼接后一次性翻译，且译文也会保留换行结构
+                    StringBuilder sbText = new StringBuilder();
+                    for(int j = 0; j < chunk.size(); j++) {
+                        sbText.append(chunk.get(j));
+                        if(j < chunk.size() - 1) sbText.append("\n");
+                    }
+
+                    // 改用 clients5.google.com 划词翻译隐藏接口
+                    URL url = new URL("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=en&dt=t&q=" + URLEncoder.encode(sbText.toString(), "UTF-8"));
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                    conn.setConnectTimeout(5000);
+
+                    if (conn.getResponseCode() == 200) {
+                        BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = in.readLine()) != null) sb.append(line);
+                        in.close();
+
+                        JSONArray jsonArray = new JSONArray(sb.toString());
+                        StringBuilder transBuilder = new StringBuilder();
+
+                        if (jsonArray.length() > 0) {
+                            Object firstElement = jsonArray.get(0);
+                            if (firstElement instanceof JSONArray) {
+                                JSONArray sentences = (JSONArray) firstElement;
+                                for (int k = 0; k < sentences.length(); k++) {
+                                    if (sentences.get(k) instanceof JSONArray) {
+                                        transBuilder.append(sentences.getJSONArray(k).getString(0));
+                                    } else if (sentences.get(k) instanceof String) {
+                                        transBuilder.append(sentences.getString(k));
+                                    }
+                                }
+                            } else if (firstElement instanceof String) {
+                                transBuilder.append((String) firstElement);
+                            }
+                        }
+
+                        // 按原始预设的换行符切割，精准还原回 UI 渲染数组
+                        String[] translatedLines = transBuilder.toString().split("\n");
+                        for (int j = 0; j < chunk.size(); j++) {
+                            if (j < translatedLines.length) {
+                                translatedSegments.add(translatedLines[j].trim());
+                            } else {
+                                // 兜底保护
+                                translatedSegments.add("[翻译丢失]");
+                            }
+                        }
+                    } else {
+                        for(int j = 0; j < chunk.size(); j++) {
+                            translatedSegments.add("[请求异常]");
+                        }
+                    }
+                }
+
+                mHandler.post(() -> {
+                    showLoading(false);
+                    if (onTranslateFinished != null) onTranslateFinished.run();
+                });
+            } catch (Exception e) {
+                mHandler.post(() -> {
+                    showLoading(false);
+                    Toast.makeText(mContext, "谷歌翻译接口连接失败", Toast.LENGTH_SHORT).show();
+                    isBilingual = false;
+                    if (onTranslateFinished != null) onTranslateFinished.run();
+                });
+            }
+        }).start();
+    }
+
+
+    private void renderHtml(String title) {
+        if (webView == null) return;
+        String css = "body { padding: 15px 20px; font-family: sans-serif; font-size: " + fontSize + "px; " +
+                     "color: " + colorToHex(textColor) + "; line-height: " + lineSpacing + "; " +
+                     "background-color: transparent; text-align: justify; " +
+                     "-webkit-user-select: auto; user-select: auto; padding-bottom: 200px; margin: 0;} " +
+                     "p { text-indent: 2em; margin-top: 0; margin-bottom: 12px; } " +
+                     ".en-trans { color:#888888; font-size:0.85em; text-indent: 0; display: block; margin-top: 4px; } " +
+                     "h3 { text-align:center; padding-bottom: 10px; margin-bottom: 25px; border-bottom: 1px solid rgba(136,136,136,0.2); color:#888; font-size: 1.1em; font-weight: normal; }";
+        StringBuilder html = new StringBuilder("<html><head><meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'><style>" + css + "</style></head><body>");
+        // 悬浮气泡 UI 加入底部工具栏（复制按钮）
+        html.append("<div id='tooltip' onmousedown='event.stopPropagation();' ontouchstart='event.stopPropagation();' style='display:none; position:fixed; background:rgba(30,30,30,0.95); color:#fff; padding:12px; border-radius:8px; z-index:9999; max-width:85%; font-size:16px; line-height:1.4; box-shadow:0 4px 8px rgba(0,0,0,0.3); pointer-events:auto;'>");
+        html.append("<div id='tt_content' style='margin-bottom:8px;'></div>");
+        html.append("<div style='border-top:1px solid #555; padding-top:8px; text-align:right; font-size:14px;'>");
+        html.append("<span onclick='doCopyOrig()' style='color:#4CAF50; margin-right:20px; padding:6px;'>复制原文</span>");
+        html.append("<span onclick='doCopyTrans()' style='color:#2196F3; padding:6px;'>复制译文</span>");
+        html.append("</div></div>");
+        html.append("<h3>").append(title).append("</h3>");
+
+        for (int i = 0; i < currentSegments.size(); i++) {
+            html.append("<p id='seg_").append(i).append("'>").append(currentSegments.get(i));
+            if (isBilingual && translatedSegments.size() == currentSegments.size()) {
+                html.append("<span class='en-trans'>")
+                    .append(translatedSegments.get(i))
+                    .append("</span>");
+            }
+            html.append("</p>");
+        }
+
+        html.append("<script>");
+        html.append("var autoScrollTimer = null;");
+        html.append("function setAutoScroll(enable, speed) {");
+        html.append("   if(autoScrollTimer) clearInterval(autoScrollTimer);");
+        html.append("   if(enable && speed > 0) {");
+        html.append("       var interval = 100 - (speed * 8);");
+        html.append("       if(interval < 10) interval = 10;");
+        html.append("       autoScrollTimer = setInterval(function(){ window.scrollBy(0, 1); }, interval);");
+        html.append("   }");
+        html.append("}");
+
+        // 滚动时自动隐藏气泡并同步进度
+        html.append("window.onscroll = function(ev) {");
+        html.append("   document.getElementById('tooltip').style.display = 'none';");
+        html.append("   SpiderInterface.syncScroll(Math.round(window.scrollY || document.documentElement.scrollTop));");
+        html.append("   if ((window.innerHeight + window.scrollY) >= document.body.offsetHeight) { SpiderInterface.onScroll(true); }");
+        html.append("};");
+
+        html.append("var selTimer = null;");
+        html.append("document.addEventListener('selectionchange', function() {");
+        html.append("   if(selTimer) clearTimeout(selTimer);");
+        html.append("   var text = window.getSelection().toString().trim();");
+        html.append("   if(text.length > 0 && text.length < 150) {");
+        html.append("       selTimer = setTimeout(function() {");
+        html.append("           var range = window.getSelection().getRangeAt(0);");
+        html.append("           var rect = range.getBoundingClientRect();");
+        html.append("           SpiderInterface.onTextSelected(text, rect.left, rect.bottom);");
+        html.append("       }, 500);");
+        html.append("   } else {");
+        html.append("       setTimeout(function() { if(window.getSelection().toString().trim().length === 0) document.getElementById('tooltip').style.display = 'none'; }, 200);");
+        html.append("   }");
+        html.append("});");
+
+        // 气泡内部交互逻辑
+        html.append("var currentOrig = ''; var currentTrans = '';");
+        html.append("function showTooltip(orig, trans, x, y) {");
+        html.append("   currentOrig = orig; currentTrans = trans;");
+        html.append("   var tt = document.getElementById('tooltip');");
+        html.append("   document.getElementById('tt_content').innerText = trans;");
+        html.append("   tt.style.display = 'block';");
+        html.append("   tt.style.left = Math.max(10, x) + 'px';");
+        html.append("   tt.style.top = Math.max(10, y + 10) + 'px';");
+        html.append("   setTimeout(function(){ if(tt.getBoundingClientRect().bottom > window.innerHeight) tt.style.top = Math.max(10, y - tt.offsetHeight - 20) + 'px'; }, 10);");
+        html.append("}");
+        html.append("function doCopyOrig() {");
+        html.append("   SpiderInterface.copyToClipboard(currentOrig);");
+        html.append("   document.getElementById('tooltip').style.display = 'none';");
+        html.append("   window.getSelection().removeAllRanges();");
+        html.append("}");
+        html.append("function doCopyTrans() {");
+        html.append("   SpiderInterface.copyToClipboard(currentTrans);");
+        html.append("   document.getElementById('tooltip').style.display = 'none';");
+        html.append("   window.getSelection().removeAllRanges();");
+        html.append("}");
+
+        // 自动恢复之前的滚动位置
+        if (pendingScrollY > 0) {
+            html.append("window.onload = function() { setTimeout(function(){ window.scrollTo({top: ").append(pendingScrollY).append(", behavior: 'instant'}); }, 150); };");
+        }
+
+        html.append("</script>");
+        html.append("</body></html>");
+
+        pendingScrollY = 0; // 重置
+        webView.loadDataWithBaseURL(null, html.toString(), "text/html", "UTF-8", null);
+    }
+
+    private void processSegments(String text) {
+        currentSegments.clear();
+        translatedSegments.clear();
+
+        String[] lines = text.split("\n");
+        for (String line : lines) {
+            line = line.replaceAll("^[\\s\\u3000]+|[\\s\\u3000]+$", "");
+            if (!line.isEmpty()) {
+                currentSegments.add(line);
+            }
+        }
+        currentSegmentIndex = 0;
+    }
+
+    private void prevChapter() {
+        if (currentChapterIndex > 0) {
+            pendingScrollY = 0;
+            loadChapter(currentChapterIndex - 1);
+        }
+    }
+
+    private void nextChapter() {
+        if (currentChapterIndex < chapterList.size() - 1) {
+            pendingScrollY = 0;
+            loadChapter(currentChapterIndex + 1);
+        }
+    }
+
+    private void createWebView(Activity act) {
+        // 安全劫持系统自带的复制/粘贴等菜单
+        webView = new WebView(act) {
+            private android.view.ActionMode.Callback getEmptyCallback(android.view.ActionMode.Callback originalCallback) {
+                return new android.view.ActionMode.Callback() {
+                    @Override
+                    public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                        menu.clear(); // 清空系统自带菜单
+                        return true;
+                    }
+                    @Override
+                    public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) {
+                        menu.clear();
+                        return true;
+                    }
+                    @Override
+                    public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) {
+                        return false;
+                    }
+                    @Override
+                    public void onDestroyActionMode(android.view.ActionMode mode) {
+                        if (originalCallback != null) {
+                            try { originalCallback.onDestroyActionMode(mode); } catch (Exception e) {}
+                        }
+                    }
+                };
+            }
+
+            @Override
+            public android.view.ActionMode startActionMode(android.view.ActionMode.Callback callback) {
+                return super.startActionMode(getEmptyCallback(callback));
+            }
+
+            @Override
+            public android.view.ActionMode startActionMode(android.view.ActionMode.Callback callback, int type) {
+                return super.startActionMode(getEmptyCallback(callback), type);
+            }
+        };
+
+        webView.setBackgroundColor(0);
+        webView.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+
+        // 禁用双击缩放
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+
+        // 注册给 JS 调用的底层接口
+        webView.addJavascriptInterface(new Object(){
+            @JavascriptInterface
+            public void onScroll(boolean isBottom) {
+                if(isBottom && !isAutoReading && !loadingBar.isShown()) {
+                    mHandler.post(() -> nextChapter());
+                }
+            }
+            @JavascriptInterface
+            public void syncScroll(int scrollY) {
+                currentScrollY = scrollY;
+            }
+            @JavascriptInterface
+            public void onTextSelected(String text, float x, float y) {
+                translateSingleWord(text, x, y);
+            }
+            @JavascriptInterface
+            public void copyToClipboard(String text) {
+                mHandler.post(() -> {
+                    try {
+                        android.content.ClipboardManager clipboard = (android.content.ClipboardManager) mContext.getSystemService(Context.CLIPBOARD_SERVICE);
+                        android.content.ClipData clip = android.content.ClipData.newPlainText("novel_text", text);
+                        if (clipboard != null) {
+                            clipboard.setPrimaryClip(clip);
+                            Toast.makeText(mContext, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
+                        }
+                    } catch (Exception e) {}
+                });
+            }
+        }, "SpiderInterface");
+
+        // 解决轻点变成长按选词的点击与翻页判定
+        webView.setOnTouchListener(new View.OnTouchListener() {
+            private float startX, startY;
+            private boolean isClick;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = event.getX();
+                        startY = event.getY();
+                        isClick = true;
+                        break;
+
+                    case MotionEvent.ACTION_MOVE:
+                        if (Math.abs(event.getX() - startX) > 15 || Math.abs(event.getY() - startY) > 15) {
+                            isClick = false;
+                        }
+                        break;
+
+                    case MotionEvent.ACTION_UP:
+                        long duration = event.getEventTime() - event.getDownTime();
+                        if (isClick && duration < 400) {
+                            MotionEvent cancelEvent = MotionEvent.obtain(event);
+                            cancelEvent.setAction(MotionEvent.ACTION_CANCEL);
+                            v.onTouchEvent(cancelEvent);
+                            cancelEvent.recycle();
+
+                            webView.evaluateJavascript("window.getSelection().removeAllRanges();", null);
+
+                            float x = event.getX();
+                            float y = event.getY();
+                            float width = v.getWidth();
+                            float height = v.getHeight();
+
+                            float px = x / width;
+                            float py = y / height;
+
+                            // 1. 中间部分：呼出/隐藏菜单
+                            if (px > 0.3f && px < 0.7f && py > 0.3f && py < 0.7f) {
+                                toggleMenus();
+                            }
+                            // 2. 上部或左部：上一页
+                            else if (py <= 0.3f || px <= 0.3f) {
+                                if (!webView.canScrollVertically(-1)) {
+                                    prevChapter();
+                                } else {
+                                    webView.evaluateJavascript("window.scrollBy(0, -(window.innerHeight - 50));", null);
+                                }
+                            }
+                            // 3. 下部或右部：下一页
+                            else if (py >= 0.7f || px >= 0.7f) {
+                                if (!webView.canScrollVertically(1)) {
+                                    nextChapter();
+                                } else {
+                                    webView.evaluateJavascript("window.scrollBy(0, window.innerHeight - 50);", null);
+                                }
+                            }
+                            return true;
+                        }
+                        break;
+                }
+                return false;
+            }
+        });
+    }
+
+    // ==========================================
+    //      TTS 朗读系统 (跟随系统设置)
+    // ==========================================
+    private void initTTS(Activity act) {
+        if (ttsInitialized) return;
+        if (act == null) return;
+
+        String systemDefaultEngine = null;
+        try {
+            systemDefaultEngine = android.provider.Settings.Secure.getString(
+                act.getContentResolver(),
+                "tts_default_synth"
+            );
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+
+        final String finalEngine = systemDefaultEngine;
+
+        tts = new TextToSpeech(act, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                String actualEngine = tts.getDefaultEngine();
+                if (finalEngine != null && actualEngine != null && !actualEngine.equals(finalEngine)) {
+                    mHandler.post(() -> {
+                        String errMsg = "【TTS警告】系统设定的TTS引擎由于架构冲突，被降级至: " + actualEngine;
+                        Toast.makeText(act, errMsg, Toast.LENGTH_LONG).show();
+                    });
+                }
+
+                int langResult = tts.setLanguage(Locale.CHINA);
+                if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    ttsInitialized = false;
+                    mHandler.post(() -> {
+                        Toast.makeText(act, "当前生效的语音引擎不支持中文朗读！", Toast.LENGTH_SHORT).show();
+                        if (panelPlayPauseIcon != null) panelPlayPauseIcon.setImageResource(android.R.drawable.ic_media_play);
+                    });
+                    return;
+                }
+
+                tts.setSpeechRate(ttsSpeed);
+                ttsInitialized = true;
+            } else {
+                ttsInitialized = false;
+                mHandler.post(() -> Toast.makeText(act, "TTS 初始化失败", Toast.LENGTH_SHORT).show());
+            }
+        }, finalEngine);
+    }
+
+    private void startTTS() {
+        if (!ttsInitialized) { initTTS(getActivity()); return; }
+        if (tts != null) tts.setSpeechRate(ttsSpeed);
+        if (currentSegments.isEmpty()) return;
+
+        try {
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(4 * 60 * 60 * 1000L);
+            }
+        } catch (Exception e) {}
+        isAutoReading = true;
+        hideMenus(); updateTTSUI(); readNextSegment();
+    }
+
+    private void readNextSegment() {
+        if (!isAutoReading || tts == null) return;
+        if (currentSegmentIndex >= currentSegments.size()) {
+            if (isAutoLoadNextChapter && currentChapterIndex < chapterList.size() - 1) {
+                if (tts != null) tts.stop();
+                mHandler.post(() -> nextChapter());
+                return;
+            } else { stopTTS(); return; }
+        }
+        HashMap<String, String> params = new HashMap<>();
+        params.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "id");
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String s) { mHandler.post(() -> highlightCurrentSegment()); }
+            @Override public void onDone(String s) { currentSegmentIndex++; readNextSegment(); }
+            @Override public void onError(String s) { currentSegmentIndex++; readNextSegment(); }
+        });
+        tts.speak(currentSegments.get(currentSegmentIndex), TextToSpeech.QUEUE_FLUSH, params);
+    }
+
+    private void highlightCurrentSegment() {
+        if (webView != null && isAutoReading) {
+            String js = "var el = document.getElementById('seg_" + currentSegmentIndex + "');" +
+                        "if(el){ el.style.color = '#D32F2F';" +
+                        "el.scrollIntoView({behavior: 'smooth', block: 'center'});" +
+                        "if(" + (currentSegmentIndex > 0) + ") " +
+                        "document.getElementById('seg_" + (currentSegmentIndex-1) + "').style.color = '" + colorToHex(textColor) + "';}";
+            webView.evaluateJavascript(js, null);
+        }
+    }
+
+    private void stopTTS() {
+        isAutoReading = false;
+        if (tts != null) tts.stop();
+        try { if (wakeLock != null && wakeLock.isHeld()) { wakeLock.release(); } } catch (Exception e) {}
+        updateTTSUI();
+    }
+
+    private void toggleTTS() { if (isAutoReading) stopTTS(); else startTTS(); }
+
+    private void updateTTSUI() {
+        mHandler.post(() -> {
+            if (panelPlayPauseIcon != null) panelPlayPauseIcon.setImageResource(isAutoReading ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+        });
+    }
+
+    public void closeReader() {
+        // 防止重复调用造成清两次 & 回退两次
+        if (!isReaderActive && wrapper == null && mReaderDialog == null) return;
+
+        saveHistory();
+        if (mHandler != null) mHandler.removeCallbacksAndMessages(null);
+        stopTTS();
+
+        if (webView != null) {
+            try {
+                if (webView.getParent() != null) ((ViewGroup) webView.getParent()).removeView(webView);
+                webView.stopLoading();
+                webView.getSettings().setJavaScriptEnabled(false);
+                webView.clearHistory();
+                webView.removeAllViews();
+                webView.destroy();
+            } catch (Exception e) {}
+            webView = null;
+        }
+
+        if (wrapper != null) {
+            ViewGroup parent = (ViewGroup) wrapper.getParent();
+            if (parent != null) {
+                parent.removeView(wrapper);
+                parent.requestLayout();
+                parent.invalidate();
+            }
+            wrapper.removeAllViews();
+            wrapper = null;
+        }
+
+        // === 关键修复：关闭承载阅读器的全屏 Dialog ===
+        if (mReaderDialog != null) {
+            try {
+                if (mReaderDialog.isShowing()) mReaderDialog.dismiss();
+            } catch (Throwable ignored) {}
+            mReaderDialog = null;
+        }
+
+        isReaderActive = false;
+        chapterList.clear();
+        displayedChapterList.clear();
+        System.gc();
+
+        // ============================================================
+        // ★ 方向 B：关闭阅读器后，优先把回退交给 ExperimentUiSpider 的 UI，
+        //   让 UI WebView 执行 handleAndroidBack() 回退一级。
+        //   没有注册 handler 时（纯 Java / TVBox 原生宿主场景），
+        //   模拟一次返回键给宿主 Activity，让宿主回退到上一页。
+        // ============================================================
+        if (!backNotified) {
+            backNotified = true;
+            final BackHandler handler = sGlobalBackHandler;
+            if (handler != null) {
+                // UI 平台场景：优先让 UI 回退
+                mHandler.postDelayed(() -> {
+                    try { handler.onBack(); } catch (Throwable ignored) {}
+                }, 200);
+            } else {
+                // ★ 纯 Java / 原生宿主场景：模拟返回键给宿主
+                mHandler.postDelayed(() -> {
+                    try {
+                        Activity act = getActivity();
+                        if (act != null) {
+                            KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK);
+                            KeyEvent up   = new KeyEvent(KeyEvent.ACTION_UP,   KeyEvent.KEYCODE_BACK);
+                            act.dispatchKeyEvent(down);
+                            act.dispatchKeyEvent(up);
+                        }
+                    } catch (Throwable ignored) {}
+                }, 200);
+            }
+        }
+    }
+
+    // ==========================================
+    //      UI 组件构建
+    // ==========================================
+    private void createTopBar(Activity act) {
+        topBar = new LinearLayout(act);
+        topBar.setBackgroundColor(0xFFF7F5F0);
+        topBar.setElevation(dpToPx(act, 10));
+        topBar.setPadding(0, dpToPx(act, 60), 0, dpToPx(act, 15));
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        topBar.setLayoutParams(lp);
+        topBar.setVisibility(View.GONE);
+
+        ImageView backBtn = createIconView(act, android.R.drawable.ic_menu_revert, 30);
+        backBtn.setColorFilter(Color.DKGRAY);
+        backBtn.setPadding(10, 10, 10, 10);
+        backBtn.setOnClickListener(v -> closeReader());
+
+        titleView = new TextView(act);
+        titleView.setText("正在加载...");
+        titleView.setTextColor(Color.BLACK);
+        titleView.setTextSize(18);
+        titleView.getPaint().setFakeBoldText(true);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
+
+        collectBtn = createIconView(act, android.R.drawable.star_big_off, 28);
+        collectBtn.setPadding(10, 0, 10, 0);
+        collectBtn.setColorFilter(0xFFFFA000);
+        collectBtn.setOnClickListener(v -> toggleCollect(act));
+
+        ttsStatusView = new TextView(act);
+        ttsStatusView.setText("朗读中");
+        ttsStatusView.setTextColor(0xFF007AFF);
+        ttsStatusView.setTextSize(12);
+        ttsStatusView.setPadding(0, 0, dpToPx(act, 10), 0);
+        ttsStatusView.setVisibility(View.GONE);
+
+        topBar.addView(backBtn);
+        topBar.addView(titleView);
+        topBar.addView(collectBtn);
+        topBar.addView(ttsStatusView);
+    }
+
+    private void createSideMenu(Activity act) {
+        sideMenu = new FrameLayout(act);
+        sideMenu.setBackgroundColor(0x99000000);
+        sideMenu.setVisibility(View.GONE);
+        sideMenu.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+        sideMenu.setOnClickListener(v -> {
+            hideInputMethod(act);
+            hideSideMenu();
+        });
+
+        LinearLayout content = new LinearLayout(act);
+        int width = (int)(act.getResources().getDisplayMetrics().widthPixels * 0.85);
+        content.setLayoutParams(new FrameLayout.LayoutParams(width, -1, Gravity.LEFT));
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBackgroundColor(0xFFF0E6D2);
+        content.setOnClickListener(v -> hideInputMethod(act));
+        content.setPadding(0, dpToPx(act, 35), 0, 0);
+
+        TextView head = new TextView(act);
+        head.setText("章节目录");
+        head.setTextColor(Color.BLACK);
+        head.setTextSize(20);
+        head.getPaint().setFakeBoldText(true);
+        head.setPadding(dpToPx(act, 20), dpToPx(act, 10), 0, dpToPx(act, 10));
+
+        searchBox = new EditText(act);
+        searchBox.setHint("搜索章节...");
+        searchBox.setHintTextColor(Color.GRAY);
+        searchBox.setTextColor(Color.BLACK);
+        searchBox.setBackground(getRoundedBg(0xFFE0D0B0, 5));
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, dpToPx(act, 40));
+        searchLp.setMargins(dpToPx(act, 15), 0, dpToPx(act, 15), dpToPx(act, 10));
+        searchBox.setLayoutParams(searchLp);
+        searchBox.setPadding(dpToPx(act, 10), 0, dpToPx(act, 10), 0);
+        searchBox.setSingleLine(true);
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                filterChapterList(s.toString());
+            }
+        });
+
+        chapterListView = new ListView(act);
+        chapterListView.setDividerHeight(0);
+        chapterListView.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        chapterListView.setOnItemClickListener((p, v, pos, id) -> {
+            hideInputMethod(act);
+            if (pos < displayedChapterList.size()) {
+                INovelSource.Chapter selected = displayedChapterList.get(pos);
+                int realIndex = chapterList.indexOf(selected);
+                if (realIndex != -1) {
+                    pendingScrollY = 0;
+                    loadChapter(realIndex);
+                    hideSideMenu();
+                }
+            }
+        });
+        content.addView(head);
+        content.addView(searchBox);
+        content.addView(chapterListView);
+        sideMenu.addView(content);
+    }
+
+    private void filterChapterList(String query) {
+        displayedChapterList.clear();
+        if (query == null || query.trim().isEmpty()) {
+            displayedChapterList.addAll(chapterList);
+        } else {
+            for (INovelSource.Chapter c : chapterList) {
+                if (c.title != null && c.title.contains(query)) {
+                    displayedChapterList.add(c);
+                }
+            }
+        }
+        if (chapterAdapter != null) chapterAdapter.notifyDataSetChanged();
+    }
+
+    private void updateSideMenu() {
+        if (chapterListView != null) {
+            chapterAdapter = new ArrayAdapter<INovelSource.Chapter>(mContext, android.R.layout.simple_list_item_1, displayedChapterList) {
+                @Override
+                public View getView(int position, View convertView, ViewGroup parent) {
+                    TextView tv = (TextView) super.getView(position, convertView, parent);
+                    tv.setTextColor(Color.BLACK);
+                    tv.setPadding(dpToPx(getContext(), 20), dpToPx(getContext(), 15), 0, dpToPx(getContext(), 15));
+                    return tv;
+                }
+            };
+            chapterListView.setAdapter(chapterAdapter);
+        }
+    }
+
+    private void createBottomMenu(Activity act) {
+        bottomMenu = new FrameLayout(act);
+        bottomMenu.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2);
+        lp.gravity = Gravity.BOTTOM;
+        bottomMenu.setLayoutParams(lp);
+        bottomMenu.setOnClickListener(v -> {});
+
+        LinearLayout panel = new LinearLayout(act);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(0xFFF7F5F0);
+        panel.setElevation(dpToPx(act, 10));
+        panel.setPadding(0, dpToPx(act, 15), 0, dpToPx(act, 40));
+
+        // 第一行：导航
+        LinearLayout navRow = new LinearLayout(act);
+        navRow.setOrientation(LinearLayout.HORIZONTAL);
+        navRow.setGravity(Gravity.CENTER_VERTICAL);
+        navRow.setPadding(dpToPx(act, 15), 0, dpToPx(act, 15), 0);
+
+        TextView btnPrev = new TextView(act);
+        btnPrev.setText("上一章");
+        btnPrev.setTextColor(Color.DKGRAY);
+        btnPrev.setTextSize(14);
+        btnPrev.setPadding(10, 20, 20, 20);
+        btnPrev.setOnClickListener(v -> prevChapter());
+
+        TextView btnNext = new TextView(act);
+        btnNext.setText("下一章");
+        btnNext.setTextColor(Color.DKGRAY);
+        btnNext.setTextSize(14);
+        btnNext.setPadding(20, 20, 10, 20);
+        btnNext.setOnClickListener(v -> nextChapter());
+        chapterSeekBar = new SeekBar(act);
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        seekLp.gravity = Gravity.CENTER_VERTICAL;
+        chapterSeekBar.setLayoutParams(seekLp);
+        chapterSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStopTrackingTouch(SeekBar s) { pendingScrollY = 0; loadChapter(s.getProgress()); }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onProgressChanged(SeekBar s, int i, boolean fromUser) { if (fromUser) updateProgressInfoText(i); }
+        });
+        navRow.addView(btnPrev);
+        navRow.addView(chapterSeekBar);
+        navRow.addView(btnNext);
+
+        // 第二行：进度
+        progressInfoView = new TextView(act);
+        progressInfoView.setTextColor(Color.GRAY);
+        progressInfoView.setTextSize(12);
+        progressInfoView.setGravity(Gravity.CENTER);
+        progressInfoView.setPadding(0, dpToPx(act, 5), 0, dpToPx(act, 15));
+        progressInfoView.setText("正在加载...");
+
+        // 第三行：功能图标
+        LinearLayout funcRow = new LinearLayout(act);
+        funcRow.setOrientation(LinearLayout.HORIZONTAL);
+        funcRow.setGravity(Gravity.CENTER);
+        funcRow.setPadding(0, dpToPx(act, 5), 0, 0);
+
+        funcRow.addView(createIconBtn(act, "目录", android.R.drawable.ic_menu_sort_by_size, v -> { hideMenus(); showSideMenu(); }));
+        funcRow.addView(createIconBtn(act, "中英", android.R.drawable.ic_menu_sort_alphabetically, v -> { hideMenus(); toggleBilingual(); }));
+        funcRow.addView(createIconBtn(act, "朗读", android.R.drawable.ic_lock_silent_mode_off, v -> { hideMenus(); showTTSPanel(); }));
+        funcRow.addView(createIconBtn(act, "设置", android.R.drawable.ic_menu_preferences, v -> { hideMenus(); showSettingsDialog(act); }));
+
+        panel.addView(navRow);
+        panel.addView(progressInfoView);
+        panel.addView(funcRow);
+        bottomMenu.addView(panel);
+    }
+
+    private void updateProgressInfoText(int index) {
+        if (progressInfoView != null && !chapterList.isEmpty()) {
+            if (index >= chapterList.size()) index = chapterList.size() - 1;
+            if (index < 0) index = 0;
+            int total = chapterList.size();
+            int percent = (int)(((float)(index + 1) / total) * 100);
+            String title = chapterList.get(index).title;
+            if (title != null && title.length() > 10) title = title.substring(0, 10) + "...";
+            String info = String.format(Locale.CHINA, "%s · %d/%d · %d%%", title, index + 1, total, percent);
+            progressInfoView.setText(info);
+        }
+    }
+
+    private void createTTSPanel(Activity act) {
+        ttsPanel = new LinearLayout(act);
+        ttsPanel.setOrientation(LinearLayout.VERTICAL);
+        ttsPanel.setBackgroundColor(0xFFD7CCC8);
+        ttsPanel.setVisibility(View.GONE);
+        ttsPanel.setLayoutParams(new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        ttsPanel.setPadding(dpToPx(act, 20), dpToPx(act, 20), dpToPx(act, 20), dpToPx(act, 50));
+
+        panelPlayPauseIcon = createIconView(act, android.R.drawable.ic_media_pause, 60);
+        panelPlayPauseIcon.setOnClickListener(v -> toggleTTS());
+
+        tvSpeedValue = new TextView(act);
+        tvSpeedValue.setTextColor(Color.BLACK);
+        tvSpeedValue.setTextSize(16);
+        tvSpeedValue.setGravity(Gravity.CENTER);
+        tvSpeedValue.setPadding(0, 20, 0, 20);
+        updateTTSSpeedText();
+        tvSpeedValue.setOnClickListener(v -> {
+            if (ttsSpeed >= 3.0f) ttsSpeed = 0.5f;
+            else ttsSpeed += 0.25f;
+            if (tts != null) tts.setSpeechRate(ttsSpeed);
+            updateTTSSpeedText();
+            saveSettings();
+            Toast.makeText(act, "语速: " + String.format("%.2f", ttsSpeed), Toast.LENGTH_SHORT).show();
+        });
+
+        Button btnStop = new Button(act);
+        btnStop.setText("停止朗读");
+        btnStop.setOnClickListener(v -> stopTTS());
+
+        ttsPanel.addView(panelPlayPauseIcon);
+        ttsPanel.addView(tvSpeedValue);
+        ttsPanel.addView(btnStop);
+    }
+
+    private void updateTTSSpeedText() {
+        if (tvSpeedValue != null) {
+            tvSpeedValue.setText("当前语速: " + String.format(Locale.getDefault(), "%.1f", ttsSpeed) + "x (点击调节)");
+        }
+    }
+
+    // ==========================================
+    //      设置界面与文件浏览
+    // ==========================================
+    private void showSettingsDialog(Activity act) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(act, android.R.style.Theme_Translucent_NoTitleBar);
+        AlertDialog dialog = builder.create();
+
+        LinearLayout panel = new LinearLayout(act);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(getTopRoundedBg(0xFFF8F8F8, 15));
+        panel.setPadding(dpToPx(act, 20), dpToPx(act, 25), dpToPx(act, 20), dpToPx(act, 80));
+
+        // 1. 字号
+        LinearLayout rowFont = new LinearLayout(act);
+        rowFont.setGravity(Gravity.CENTER_VERTICAL);
+        rowFont.setPadding(0, 0, 0, dpToPx(act, 20));
+
+        TextView labelFont = new TextView(act);
+        labelFont.setText("字号"); labelFont.setTextColor(0xFF888888); labelFont.setTextSize(16);
+        labelFont.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(act, 65), -2));
+        LinearLayout fontStepper = new LinearLayout(act);
+        fontStepper.setLayoutParams(new LinearLayout.LayoutParams(0, dpToPx(act, 42), 1.0f));
+        fontStepper.setBackground(getRoundedBg(0xFFE8E8E8, 10));
+        fontStepper.setGravity(Gravity.CENTER);
+
+        TextView btnSub = new TextView(act); btnSub.setText("A-");
+        btnSub.setPadding(40, 0, 40, 0); btnSub.setTextColor(Color.BLACK);
+        btnSub.setOnClickListener(v -> { if(fontSize > 12) fontSize -= 2; refreshSettingDialog(dialog, act); });
+        TextView tvSize = new TextView(act); tvSize.setText(String.valueOf(fontSize)); tvSize.getPaint().setFakeBoldText(true);
+        tvSize.setTextColor(Color.BLACK); tvSize.setTextSize(16);
+
+        TextView btnAdd = new TextView(act); btnAdd.setText("A+"); btnAdd.setPadding(40, 0, 40, 0); btnAdd.setTextColor(Color.BLACK);
+        btnAdd.setOnClickListener(v -> { if(fontSize < 64) fontSize += 2; refreshSettingDialog(dialog, act); });
+
+        fontStepper.addView(btnSub); fontStepper.addView(tvSize); fontStepper.addView(btnAdd);
+        rowFont.addView(labelFont); rowFont.addView(fontStepper);
+        panel.addView(rowFont);
+
+        // 2. 背景选择
+        LinearLayout rowBg = new LinearLayout(act);
+        rowBg.setGravity(Gravity.CENTER_VERTICAL);
+        rowBg.setPadding(0, 0, 0, dpToPx(act, 20));
+
+        TextView labelBg = new TextView(act);
+        labelBg.setText("背景"); labelBg.setTextColor(0xFF888888); labelBg.setTextSize(16);
+        labelBg.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(act, 65), -2));
+        HorizontalScrollView hsv = new HorizontalScrollView(act);
+        hsv.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+        LinearLayout colorList = new LinearLayout(act);
+        colorList.setOrientation(LinearLayout.HORIZONTAL);
+        colorList.setGravity(Gravity.CENTER_VERTICAL);
+        int[] bgs = {0xFFF4ECD8, 0xFFFFFFFF, 0xFFCDEFC6, 0xFF1A1A1A, 0xFFDCC6A6};
+        for (int c : bgs) {
+            FrameLayout frame = new FrameLayout(act);
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dpToPx(act, 48), dpToPx(act, 48));
+            flp.rightMargin = dpToPx(act, 10);
+            frame.setLayoutParams(flp);
+
+            View colorCircle = new View(act);
+            boolean isSelected = bgImagePath.isEmpty() && (bgColor == c);
+            if (isSelected) colorCircle.setBackground(getRoundedBorderBg(c, 12, 0xFF007AFF));
+            else colorCircle.setBackground(getRoundedBg(c, 12));
+            colorCircle.setOnClickListener(v -> {
+                bgColor = c;
+                bgImagePath = "";
+                isNightMode = (c == 0xFF1A1A1A);
+                textColor = isNightMode ? 0xFF888888 : Color.BLACK;
+                refreshSettingDialog(dialog, act);
+            });
+            frame.addView(colorCircle);
+            colorList.addView(frame);
+        }
+        hsv.addView(colorList);
+
+        FrameLayout imgFrame = new FrameLayout(act);
+        LinearLayout.LayoutParams iflp = new LinearLayout.LayoutParams(dpToPx(act, 48), dpToPx(act, 48));
+        iflp.leftMargin = dpToPx(act, 5);
+        imgFrame.setLayoutParams(iflp);
+
+        View imgBtnBg = new View(act);
+        if (!bgImagePath.isEmpty()) imgBtnBg.setBackground(getRoundedBorderBg(0xFFE0E0E0, 12, 0xFF007AFF));
+        else imgBtnBg.setBackground(getRoundedBg(0xFFE0E0E0, 12));
+
+        ImageView imgIcon = new ImageView(act);
+        imgIcon.setImageResource(android.R.drawable.ic_menu_gallery);
+        imgIcon.setColorFilter(Color.GRAY);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dpToPx(act, 24), dpToPx(act, 24));
+        ilp.gravity = Gravity.CENTER;
+        imgIcon.setLayoutParams(ilp);
+
+        imgFrame.addView(imgBtnBg);
+        imgFrame.addView(imgIcon);
+        imgFrame.setOnClickListener(v -> {
+            dialog.dismiss();
+            File root = Environment.getExternalStorageDirectory();
+            showFilePicker(act, root, dialog);
+        });
+        rowBg.addView(labelBg);
+        rowBg.addView(hsv);
+        rowBg.addView(imgFrame);
+        panel.addView(rowBg);
+
+        // 3. 自动滚屏
+        LinearLayout rowScroll = new LinearLayout(act);
+        rowScroll.setGravity(Gravity.CENTER_VERTICAL);
+        TextView labelScroll = new TextView(act);
+        labelScroll.setText("自动滚屏"); labelScroll.setTextColor(0xFF888888); labelScroll.setPadding(0,0,20,0);
+
+        SeekBar sb = new SeekBar(act);
+        sb.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
+        sb.setMax(10); sb.setProgress(scrollSpeed);
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStopTrackingTouch(SeekBar s) { saveSettings(); }
+            @Override public void onProgressChanged(SeekBar s, int i, boolean b) {
+                scrollSpeed = i;
+                isPageAutoScroll = (scrollSpeed > 0);
+                if(webView != null) webView.evaluateJavascript("setAutoScroll(" + isPageAutoScroll + ", " + scrollSpeed + ");", null);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+        });
+        rowScroll.addView(labelScroll); rowScroll.addView(sb); panel.addView(rowScroll);
+
+        LinearLayout rowAuto = new LinearLayout(act);
+        rowAuto.setGravity(Gravity.CENTER_VERTICAL);
+        TextView labelAuto = new TextView(act);
+        labelAuto.setText("自动续读上次进度"); labelAuto.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
+        Switch sw = new Switch(act); sw.setChecked(autoResume);
+        sw.setOnCheckedChangeListener((b, checked) -> { autoResume = checked; saveSettings(); });
+        rowAuto.addView(labelAuto); rowAuto.addView(sw);
+        panel.addView(rowAuto);
+
+        dialog.show();
+        dialog.setContentView(panel);
+        setDialogWindow(dialog);
+    }
+
+    private void showFilePicker(Activity act, File dir, AlertDialog parentSettingsDialog) {
+        if (!dir.exists() || !dir.isDirectory()) {
+            Toast.makeText(act, "无法访问目录", Toast.LENGTH_SHORT).show();
+            if(parentSettingsDialog != null) showSettingsDialog(act);
+            return;
+        }
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(act);
+        builder.setTitle(dir.getAbsolutePath());
+        File[] files = dir.listFiles();
+        List<File> fileList = new ArrayList<>();
+        if (files != null) {
+            Arrays.sort(files, (f1, f2) -> {
+                if (f1.isDirectory() && !f2.isDirectory()) return -1;
+                if (!f1.isDirectory() && f2.isDirectory()) return 1;
+                return f1.getName().compareToIgnoreCase(f2.getName());
+            });
+            for (File f : files) {
+                if (f.getName().startsWith(".")) continue;
+                if (f.isDirectory()) {
+                    fileList.add(f);
+                } else {
+                    String name = f.getName().toLowerCase();
+                    if (name.endsWith(".jpg") || name.endsWith(".png") || name.endsWith(".jpeg") || name.endsWith(".webp")) {
+                        fileList.add(f);
+                    }
+                }
+            }
+        }
+
+        boolean isRoot = dir.getAbsolutePath().equals(Environment.getExternalStorageDirectory().getAbsolutePath());
+        String[] items = new String[fileList.size() + (isRoot ? 0 : 1)];
+        int offset = isRoot ? 0 : 1;
+        if (!isRoot) items[0] = "📁  .. (返回上一级)";
+
+        for (int i = 0; i < fileList.size(); i++) {
+            File f = fileList.get(i);
+            items[i + offset] = (f.isDirectory() ? "📁 " : "🖼️ ") + f.getName();
+        }
+
+        builder.setItems(items, (dialog, which) -> {
+            if (!isRoot && which == 0) {
+                showFilePicker(act, dir.getParentFile(), parentSettingsDialog);
+                return;
+            }
+            File selected = fileList.get(which - offset);
+            if (selected.isDirectory()) {
+                showFilePicker(act, selected, parentSettingsDialog);
+            } else {
+                bgImagePath = selected.getAbsolutePath();
+                saveSettings();
+                updateBackground();
+                showSettingsDialog(act);
+            }
+        });
+        builder.setNegativeButton("取消", (dialog, which) -> {
+            if(parentSettingsDialog != null) showSettingsDialog(act);
+        });
+        builder.show();
+    }
+
+    private void refreshSettingDialog(AlertDialog d, Activity a) {
+        updateBackground();
+        pendingScrollY = currentScrollY; // 保留滚动进度
+        loadChapter(currentChapterIndex);
+        saveSettings();
+        d.dismiss();
+        showSettingsDialog(a);
+    }
+
+    private void updateBackground() {
+        if (wrapper == null) return;
+        if (bgImagePath != null && !bgImagePath.isEmpty()) {
+            File imgFile = new File(bgImagePath);
+            if (imgFile.exists()) {
+                Bitmap bitmap = BitmapFactory.decodeFile(bgImagePath);
+                if (bitmap != null) {
+                    wrapper.setBackground(new BitmapDrawable(mContext.getResources(), bitmap));
+                    return;
+                }
+            }
+        }
+        wrapper.setBackgroundColor(bgColor);
+    }
+
+    private void setDialogWindow(AlertDialog dialog) {
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.getDecorView().setPadding(0, 0, 0, 0);
+            WindowManager.LayoutParams wlp = window.getAttributes();
+            wlp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            wlp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            wlp.gravity = Gravity.BOTTOM;
+            wlp.dimAmount = 0.3f;
+            window.setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+            window.setAttributes(wlp);
+        }
+    }
+
+    private void createLoadingBar(Activity act) {
+        if (loadingBar != null) return;
+        loadingBar = new ProgressBar(act);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(100, 100);
+        lp.gravity = Gravity.CENTER; loadingBar.setLayoutParams(lp); loadingBar.setVisibility(View.GONE);
+    }
+
+    private void showLoading(boolean show) { if (loadingBar != null) loadingBar.setVisibility(show ? View.VISIBLE : View.GONE); }
+
+    private View createIconBtn(Context ctx, String t, int i, View.OnClickListener l) {
+        LinearLayout ll = new LinearLayout(ctx);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setGravity(Gravity.CENTER);
+        ll.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1.0f));
+        ll.setOnClickListener(l);
+
+        ImageView iv = new ImageView(ctx);
+        iv.setImageResource(i);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(ctx, 24), dpToPx(ctx, 24)));
+        iv.setColorFilter(Color.DKGRAY);
+        TextView tv = new TextView(ctx);
+        tv.setText(t);
+        tv.setTextSize(12);
+        tv.setTextColor(Color.DKGRAY);
+        tv.setGravity(Gravity.CENTER);
+
+        ll.addView(iv);
+        ll.addView(tv);
+        return ll;
+    }
+
+    private ImageView createIconView(Context ctx, int r, int s) { ImageView iv = new ImageView(ctx);
+        iv.setImageResource(r); iv.setLayoutParams(new LinearLayout.LayoutParams(dpToPx(ctx,s), dpToPx(ctx,s))); return iv; }
+    private int dpToPx(Context c, float dp) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, c.getResources().getDisplayMetrics()); }
+    private String colorToHex(int c) { return String.format("#%06X", (0xFFFFFF & c)); }
+
+    private void toggleMenus() { if (bottomMenu == null) return;
+        if (bottomMenu.getVisibility() == View.VISIBLE) hideMenus(); else { bottomMenu.setVisibility(View.VISIBLE); topBar.setVisibility(View.VISIBLE); } }
+    private void hideMenus() { if(bottomMenu!=null) bottomMenu.setVisibility(View.GONE);
+        if(topBar!=null) topBar.setVisibility(View.GONE); if(ttsPanel!=null) ttsPanel.setVisibility(View.GONE); if(sideMenu!=null) sideMenu.setVisibility(View.GONE); }
+    private void hideSideMenu() { sideMenu.setVisibility(View.GONE); }
+    private void showSideMenu() { sideMenu.setVisibility(View.VISIBLE); }
+    private void showTTSPanel() { if(!ttsInitialized) initTTS(getActivity()); ttsPanel.setVisibility(View.VISIBLE);
+        if(!isAutoReading) startTTS(); }
+
+    private GradientDrawable getTopRoundedBg(int color, int radiusDp) { GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color); float r = dpToPx(mContext, radiusDp); gd.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0}); return gd; }
+    private GradientDrawable getRoundedBg(int color, int radiusDp) { GradientDrawable gd = new GradientDrawable(); gd.setColor(color); gd.setCornerRadius(dpToPx(mContext, radiusDp));
+        return gd; }
+    private GradientDrawable getRoundedBorderBg(int color, int radiusDp, int borderColor) { GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color); gd.setCornerRadius(dpToPx(mContext, radiusDp)); gd.setStroke(dpToPx(mContext, 2.5f), borderColor); return gd; }
+    private void hideInputMethod(Activity act) { try { View view = act.getCurrentFocus();
+        if (view != null) { InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE); imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        } } catch (Exception e) {} }
+
+    private void saveSettings() {
+        try {
+            JSONObject json = new JSONObject();
+            json.put("fontSize", fontSize);
+            json.put("bgColor", bgColor);
+            json.put("bgImage", bgImagePath);
+            json.put("ttsSpeed", (double)ttsSpeed);
+            json.put("autoResume", autoResume);
+            json.put("scrollSpeed", scrollSpeed);
+            FileWriter fw = new FileWriter(new File(mContext.getFilesDir(), settingsFileName));
+            fw.write(json.toString());
+            fw.close();
+        } catch (Exception e) {}
+    }
+
+    private void loadSettings() {
+        try {
+            File f = new File(mContext.getFilesDir(), settingsFileName);
+            if (f.exists()) {
+                BufferedReader br = new BufferedReader(new FileReader(f));
+                JSONObject json = new JSONObject(br.readLine());
+                br.close();
+                fontSize = json.optInt("fontSize", 24);
+                bgColor = json.optInt("bgColor", 0xFFF4ECD8);
+                bgImagePath = json.optString("bgImage", "");
+                ttsSpeed = (float)json.optDouble("ttsSpeed", 1.0);
+                autoResume = json.optBoolean("autoResume", true);
+                scrollSpeed = json.optInt("scrollSpeed", 5);
+                isPageAutoScroll = (scrollSpeed > 0);
+                if(bgColor==0xFF1A1A1A){ isNightMode=true; textColor=0xFF888888;
+                }
+            }
+        } catch (Exception e) {}
+    }
+}

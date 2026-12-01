@@ -319,3 +319,23 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   目录要 28 秒。现在 8 个线程 + CompletionService 流式补位：哪个跑完马上补
   下一页，不等整批；同样 7 页大约 12 秒。瓶颈主要还是站本身慢（每页 3~8 秒），
   线程只是把等待重叠起来，再多加线程也快不了多少。
+
+## 2026-12-02 新版阅读器（整合用户提供的 NovelUiManager）
+- 用户说旧阅读界面难看，发来一个 WebView 阅读器 NovelUiManager（1749 行，
+  自带 TTS 朗读、谷歌翻译双语对照、划词翻译、字体/行距/背景/夜间模式、阅读
+  进度续读、章节列表搜索、章节进度条），要求只整合接口。
+- 整合方式：原文件整个拷进 reading 包，只改了 3 处适配——(1) 它用的
+  Init.getActivity() 是 TVBox 猫影视的静态 Activity 持有类，本项目没有，
+  改成从传进来的 Context 取 Activity；(2) initTTS 加空保护；(3) 加了
+  openAt(bookId, title, cover, chapterIndex)，详情页点某章、书架继续阅读时
+  能直接落到那一章（原文件只会按自己的历史续读或从第 0 章开始）。另补了它
+  引用但没给的 INovelSource 接口（Chapter{id,title} + Callback + 两个方法），
+  以及 ReadNovelSource 适配器（目录/正文走已有的 ReadEngine/ReadStore/
+  ReadLocalTxt，本地书和网络书都支持，后台线程抓，回调由阅读器自己贴回主线程）。
+- 入口：详情页点章节、“开始阅读”、书架点书、长按“继续阅读”都进新版阅读器；
+  详情页长按章节进旧版阅读器（退路）。关掉新版阅读器后只关阅读器，不会像原
+  文件默认那样再模拟一次返回键把详情页也退掉（注册了一个空的 BackHandler）。
+- 注意：新版阅读器的星标收藏、阅读历史、字体等设置存在它自己的文件里
+  （novel_collect_legado_integrated.json 等），和书架页的 ReadStore 是两套，
+  星标不会同步到书架；翻译走谷歌免费接口（clients5.google.com），要联网，
+  翻不出来时会显示“[翻译丢失]”或“[请求异常]”。

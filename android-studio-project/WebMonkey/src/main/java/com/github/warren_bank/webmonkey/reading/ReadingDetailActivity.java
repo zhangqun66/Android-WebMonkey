@@ -115,6 +115,13 @@ public class ReadingDetailActivity extends Activity {
                 openRead(position);
             }
         });
+        listView.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                openOldRead(position);
+                return true;
+            }
+        });
         root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
         ReadUi.avoidStatusBar(this, root);
         setContentView(root);
@@ -132,6 +139,13 @@ public class ReadingDetailActivity extends Activity {
 
     private void openRead(int chapter) {
         if (chapters != null && !chapters.isEmpty()) book.chapters = chapters;
+        ReadNovelSource.openReader(this, book, chapter);
+    }
+
+    /** 旧版阅读器（长按章节进）：新版出问题时的退路。 */
+    private void openOldRead(int chapter) {
+        if (chapters != null && !chapters.isEmpty()) book.chapters = chapters;
+        Toast.makeText(this, "旧版阅读器", Toast.LENGTH_SHORT).show();
         Intent in = new Intent(this, ReadBookActivity.class);
         ReadBookHolder.putIntent(in, book, 0);
         in.putExtra("chapter", chapter);

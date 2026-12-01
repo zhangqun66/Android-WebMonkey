@@ -157,9 +157,7 @@ public class ReadingHomeActivity extends Activity {
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 if (position < 0 || position >= shelf.size()) return;
                 ReadBook book = shelf.get(position);
-                Intent in = new Intent(ReadingHomeActivity.this, ReadBookActivity.class);
-                ReadBookHolder.putIntent(in, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
-                startActivity(in);
+                ReadNovelSource.openReader(ReadingHomeActivity.this, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
             }
         });
         listView.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
@@ -176,9 +174,7 @@ public class ReadingHomeActivity extends Activity {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 if (which == 0) {
-                                    Intent in = new Intent(ReadingHomeActivity.this, ReadBookActivity.class);
-                                    ReadBookHolder.putIntent(in, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
-                                    startActivity(in);
+                                    ReadNovelSource.openReader(ReadingHomeActivity.this, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
                                 } else if (which == 1) {
                                     Intent in = new Intent(ReadingHomeActivity.this, ReadingDetailActivity.class);
                                     ReadBookHolder.putIntent(in, book, 0);
