@@ -528,6 +528,24 @@ public class ReadEngine {
             } catch (Throwable ignored) {
             }
         }
+        if (raw.startsWith("[")) {
+            // exploreUrl 是 JSON 数组：[{"title":"男生","url":"..."}, ...]，常见于
+            // 鬼书集网这类源。以前没解析，整串 JSON 被当成地址去抓，直接 404。
+            // url 为空的是分组标题，跳过；解析不到有效分类时退回下面的行解析。
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String name = o.optString("title", "");
+                    if (name.length() == 0) name = o.optString("name", "");
+                    String u = o.optString("url", "");
+                    if (name.length() > 0 && u.length() > 0) out.add(new String[]{name, u});
+                }
+                if (!out.isEmpty()) return out;
+            } catch (Throwable ignored) {
+            }
+        }
         String[] lines = raw.split("\n");
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].trim();
@@ -637,8 +655,11 @@ public class ReadEngine {
         ReadJs.setContext(src, book, null);
         final List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
         // 目录分页多线程抓：每页站点响应要 2~5 秒，一页一页等太慢（977 章的书要将近 1 分钟）。
-        // 4 个线程并行抓，抓完按页码拼回顺序——发现顺序不等于页码顺序（比如第 12 页
-        // 可能比第 4 页先被发现），最多抓 20 页。
+        // 8 个线程并行抓，抓完按页码拼回顺序——发现顺序不等于页码顺序（比如第 12 页
+        // 可能比第 4 页先被发现），最多抓 20 页。流式补位：用 CompletionService 等
+        // 任意一个跑完就马上补下一页，不等整批都跑完——以前是 4 个一批等齐，最慢的
+        // 一页（8 秒）会拖住整批，7 页目录要 28 秒；现在 8 个槽位轮流补，同样 7 页
+        // 大约 12 秒。瓶颈主要还是站本身慢（每页 3~8 秒），线程只是把等待重叠起来。
         final java.util.concurrent.ConcurrentLinkedQueue<String> queue = new java.util.concurrent.ConcurrentLinkedQueue<String>();
         final java.util.Set<String> visited = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
         final java.util.Map<String, List<ReadBook.ReadChapter>> pageChapters = new java.util.concurrent.ConcurrentHashMap<String, List<ReadBook.ReadChapter>>();
@@ -649,29 +670,28 @@ public class ReadEngine {
         queue.add(url);
         visited.add(url);
         pageOrder.add(url);
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
         try {
-            while (!queue.isEmpty() && fetched.get() < 20) {
-                java.util.List<String> batch = new ArrayList<String>();
-                while (batch.size() < 4 && !queue.isEmpty() && fetched.get() + batch.size() < 20) {
+            java.util.concurrent.ExecutorCompletionService<Object> ecs = new java.util.concurrent.ExecutorCompletionService<Object>(pool);
+            int submitted = 0;
+            while (fetched.get() < 20 && (!queue.isEmpty() || submitted > 0)) {
+                while (submitted < 8 && !queue.isEmpty() && fetched.get() < 20) {
                     String u = queue.poll();
-                    if (u != null && u.length() > 0) batch.add(u);
-                }
-                if (batch.isEmpty()) break;
-                fetched.addAndGet(batch.size());
-                java.util.List<java.util.concurrent.Future<?>> futures = new ArrayList<java.util.concurrent.Future<?>>();
-                for (int bi = 0; bi < batch.size(); bi++) {
-                    final String pageUrl = batch.get(bi);
-                    futures.add(pool.submit(new Runnable() {
+                    if (u == null || u.length() == 0) continue;
+                    fetched.incrementAndGet();
+                    final String pageUrl = u;
+                    ecs.submit(new java.util.concurrent.Callable<Object>() {
                         @Override
-                        public void run() {
+                        public Object call() {
                             fetchTocPage(fsrc, fbook, pageUrl, pageChapters, queue, visited, pageOrder);
+                            return null;
                         }
-                    }));
+                    });
+                    submitted++;
                 }
-                for (int fi = 0; fi < futures.size(); fi++) {
-                    try { futures.get(fi).get(); } catch (Throwable ignored) {}
-                }
+                if (submitted == 0) break;
+                try { ecs.take(); } catch (Throwable ignored) {}
+                submitted--;
             }
         } finally {
             pool.shutdown();

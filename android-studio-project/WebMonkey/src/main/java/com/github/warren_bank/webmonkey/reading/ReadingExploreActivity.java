@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -40,12 +41,11 @@ public class ReadingExploreActivity extends Activity {
     private List<ReadSource> exploreSources = new ArrayList<ReadSource>();
     private ReadSource curSource;
     private List<String[]> curCats = new ArrayList<String[]>();
-    private LinearLayout rowPages;
-    private Button btnPrev;
-    private Button btnNext;
     private String curCatName = "";
     private String curCatUrl = "";
-    private int curPage = 1;
+    private int curPage = 0;
+    private boolean loading = false;
+    private boolean hasMore = true;
 
     private static int dp(Activity a, int v) {
         return Math.round(v * a.getResources().getDisplayMetrics().density);
@@ -79,39 +79,6 @@ public class ReadingExploreActivity extends Activity {
             }
         });
         root.addView(btnBack);
-        rowPages = new LinearLayout(this);
-        rowPages.setOrientation(LinearLayout.HORIZONTAL);
-        rowPages.setVisibility(View.GONE);
-        btnPrev = new Button(this);
-        btnPrev.setText("上一页");
-        btnPrev.setTextColor(theme.text);
-        btnPrev.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
-        btnPrev.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (mode == MODE_BOOKS && curPage > 1) {
-                    curPage--;
-                    loadPage();
-                }
-            }
-        });
-        btnNext = new Button(this);
-        btnNext.setText("下一页");
-        btnNext.setTextColor(theme.text);
-        btnNext.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
-        btnNext.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (mode == MODE_BOOKS) {
-                    curPage++;
-                    loadPage();
-                }
-            }
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-        rowPages.addView(btnPrev, lp);
-        rowPages.addView(btnNext, lp);
-        root.addView(rowPages);
         listView = new ListView(this);
         textAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
         listView.setAdapter(textAdapter);
@@ -119,6 +86,21 @@ public class ReadingExploreActivity extends Activity {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 onPick(position);
+            }
+        });
+        listView.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
+            }
+
+            @Override
+            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                // 只在书单页、没在拉、还有下一页时触发；留 2 条提前量，滑到底前就开始拉。
+                // 首次布局也会调一次（书不够一屏时自动补下一页，直到铺满屏幕为止）。
+                if (mode == MODE_BOOKS && !loading && hasMore && totalItemCount > 0
+                        && firstVisibleItem + visibleItemCount >= totalItemCount - 2) {
+                    loadMore();
+                }
             }
         });
         root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
@@ -147,7 +129,6 @@ public class ReadingExploreActivity extends Activity {
     private void showSources() {
         mode = MODE_SOURCES;
         curSource = null;
-        rowPages.setVisibility(View.GONE);
         tvTitle.setText("发现 · 选书源");
         List<ReadSource> all = ReadStore.loadSources(this);
         exploreSources.clear();
@@ -171,7 +152,6 @@ public class ReadingExploreActivity extends Activity {
 
     private void showCats() {
         mode = MODE_CATS;
-        rowPages.setVisibility(View.GONE);
         tvTitle.setText("发现 · " + curSource.name);
         curCats = ReadEngine.exploreCategories(curSource);
         labels.clear();
@@ -185,23 +165,27 @@ public class ReadingExploreActivity extends Activity {
         mode = MODE_BOOKS;
         curCatName = catName;
         curCatUrl = catUrl;
-        curPage = 1;
+        curPage = 0;
+        hasMore = true;
+        loading = false;
         tvTitle.setText("发现 · " + catName);
         books.clear();
         bookAdapter = new ReadBookAdapter(this, theme, books);
         listView.setAdapter(bookAdapter);
         bookAdapter.notifyDataSetChanged();
-        rowPages.setVisibility(View.VISIBLE);
-        loadPage();
+        loadMore();
     }
 
-    private void loadPage() {
-        tvStatus.setText("正在拉书单…（第 " + curPage + " 页）");
-        btnPrev.setEnabled(curPage > 1);
+    /** 无限滚动：拉下一页往下追加，不清空；一页拉空说明到底了，不再拉；
+     *  拉失败不推进页码，往下再滑一次可以重试。 */
+    private void loadMore() {
+        if (loading || !hasMore) return;
+        loading = true;
+        final int page = curPage + 1;
+        tvStatus.setText(page == 1 ? "正在拉书单…" : "正在拉第 " + page + " 页…（已 " + books.size() + " 本）");
         final ReadSource src = curSource;
         final String catName = curCatName;
         final String catUrl = curCatUrl;
-        final int page = curPage;
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -210,10 +194,16 @@ public class ReadingExploreActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            books.clear();
-                            books.addAll(list);
-                            bookAdapter.notifyDataSetChanged();
-                            tvStatus.setText(list.isEmpty() ? "第 " + page + " 页没拉到书，可能是规则不匹配或已到最后一页，详见日志" : "第 " + page + " 页 · 共 " + list.size() + " 本");
+                            loading = false;
+                            if (list.isEmpty()) {
+                                hasMore = false;
+                                tvStatus.setText(books.isEmpty() ? "这个分类没拉到书，可能是规则不匹配，详见日志" : "已到底 · 共 " + books.size() + " 本");
+                            } else {
+                                curPage = page;
+                                books.addAll(list);
+                                bookAdapter.notifyDataSetChanged();
+                                tvStatus.setText("共 " + books.size() + " 本（已拉到第 " + curPage + " 页，继续往下翻自动加载）");
+                            }
                         }
                     });
                 } catch (final Throwable t) {
@@ -221,7 +211,8 @@ public class ReadingExploreActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            tvStatus.setText("拉取失败：" + t.getMessage());
+                            loading = false;
+                            tvStatus.setText("第 " + page + " 页拉取失败：" + t.getMessage() + "，再往下翻一次重试");
                             Toast.makeText(ReadingExploreActivity.this, "拉取失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
                         }
                     });
