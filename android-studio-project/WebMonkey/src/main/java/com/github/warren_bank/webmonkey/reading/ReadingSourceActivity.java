@@ -96,17 +96,24 @@ public class ReadingSourceActivity extends Activity {
                 final ReadSource s = sources.get(position);
                 new AlertDialog.Builder(ReadingSourceActivity.this)
                         .setTitle(s.name)
-                        .setMessage("删除这个书源？")
-                        .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                        .setItems(new String[]{"复制书源 JSON", "删除"}, new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
-                                sources.remove(position);
-                                ReadStore.saveSources(ReadingSourceActivity.this, sources);
-                                refresh();
+                                if (which == 0) {
+                                    try {
+                                        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("bookSource", s.toJson().toString()));
+                                        Toast.makeText(ReadingSourceActivity.this, "已复制书源 JSON，粘贴发给我就能定位", Toast.LENGTH_SHORT).show();
+                                    } catch (Throwable t) {
+                                        Toast.makeText(ReadingSourceActivity.this, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                                    }
+                                } else {
+                                    sources.remove(position);
+                                    ReadStore.saveSources(ReadingSourceActivity.this, sources);
+                                    refresh();
+                                }
                             }
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
+                        }).show();
                 return true;
             }
         });

@@ -151,7 +151,9 @@ public class ReadRule {
             cur = htmlEl != null ? htmlEl : doc.body();
             i = 1;
         } else if (segs.size() > 0) {
-            Elements els = htmlEl != null ? htmlEl.select(chainSelector(segs.get(0))) : doc.select(chainSelector(segs.get(0)));
+            String sel0 = chainSelector(segs.get(0));
+            if (sel0.length() == 0) return "";
+            Elements els = htmlEl != null ? htmlEl.select(sel0) : doc.select(sel0);
             if (els.isEmpty()) return "";
             cur = els.first();
             curText = cur.text();
@@ -179,7 +181,9 @@ public class ReadRule {
                 continue;
             }
             if (cur == null) return curText == null ? "" : curText;
-            Elements els = cur.select(chainSelector(seg));
+            String sel = chainSelector(seg);
+            if (sel.length() == 0) return curText == null ? "" : curText;
+            Elements els = cur.select(sel);
             if (els.isEmpty()) return "";
             cur = els.first();
             curText = cur.text();
@@ -199,6 +203,7 @@ public class ReadRule {
             if (seg.startsWith("js:")) break;
             if (isAttrWord(seg)) break;
             String sel = chainSelector(seg);
+            if (sel.length() == 0) continue;
             els = els == null ? doc.select(sel) : els.select(sel);
             if (els.isEmpty()) return out;
         }

@@ -358,6 +358,16 @@ public class ReadEngine {
         return ReadRule.applyReplace(field(body, baseUrl, rule, jsonRoot, htmlEl), replaceRegex);
     }
 
+    /** 单个字段取值：失败只记日志、返回空串，不让一个坏字段拖垮整次搜索/目录/详情。 */
+    public static String safeEval(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl, String where) {
+        try {
+            return ReadRule.evalString(body, baseUrl, rule, jsonRoot, htmlEl);
+        } catch (Throwable t) {
+            SpiderLog.log("native reading field fail where=" + where + " rule=" + rule + " err=" + t);
+            return "";
+        }
+    }
+
     public static Object parseJson(String body) throws Exception {
         String t = body.trim();
         if (t.startsWith("[")) return new JSONArray(t);
@@ -393,29 +403,43 @@ public class ReadEngine {
         List<ReadBook> out = new ArrayList<ReadBook>();
         Object jsonRoot = null;
         if (isJson(body)) jsonRoot = parseJson(body);
-        for (Object itemObj : ReadRule.evalList(body, src.url, listRule, jsonRoot)) {
+        List<Object> items = ReadRule.evalList(body, src.url, listRule, jsonRoot);
+        SpiderLog.log("native reading search src=" + src.name + " key=" + keyword + " listItems=" + items.size() + " listRule=" + listRule);
+        for (Object itemObj : items) {
             ReadBook b = new ReadBook();
             ReadJs.setContext(src, b, null);
             if (itemObj instanceof JSONObject) {
                 JSONObject item = (JSONObject) itemObj;
-                b.name = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), item, null);
-                b.author = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "author"), item, null);
-                b.intro = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "intro"), item, null);
-                b.coverUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "coverUrl"), item, null));
-                b.bookUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), item, null));
+                b.name = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), item, null, "search.name");
+                b.author = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "author"), item, null, "search.author");
+                b.intro = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "intro"), item, null, "search.intro");
+                b.coverUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "coverUrl"), item, null, "search.coverUrl"));
+                b.bookUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), item, null, "search.bookUrl"));
             } else if (itemObj instanceof Element) {
                 Element el = (Element) itemObj;
-                b.name = field(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), null, el);
-                b.author = field(body, src.url, ReadSource.ruleString(src.ruleSearch, "author"), null, el);
-                b.intro = field(body, src.url, ReadSource.ruleString(src.ruleSearch, "intro"), null, el);
-                b.coverUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleSearch, "coverUrl"), null, el));
-                b.bookUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), null, el));
+                b.name = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), null, el, "search.name");
+                b.author = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "author"), null, el, "search.author");
+                b.intro = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "intro"), null, el, "search.intro");
+                b.coverUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "coverUrl"), null, el, "search.coverUrl"));
+                b.bookUrl = resolveUrl(src.url, safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), null, el, "search.bookUrl"));
             } else if (itemObj != null) {
                 b.name = String.valueOf(itemObj);
             }
             b.sourceUrl = src.url;
             b.sourceName = src.name;
             if (b.name.length() > 0 && b.bookUrl.length() > 0) out.add(b);
+        }
+        if (out.isEmpty() && !items.isEmpty()) {
+            // 列表找到了，书名/地址却全空：把第一条的取值记下来，下次看日志就知道是哪个字段的规则不对
+            Object first = items.get(0);
+            if (first instanceof Element) {
+                Element el = (Element) first;
+                String n = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), null, el, "search.diag.name");
+                String u = safeEval(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), null, el, "search.diag.bookUrl");
+                SpiderLog.log("native reading search empty src=" + src.name + " firstName=" + n + " firstBookUrl=" + u + " nameRule=" + ReadSource.ruleString(src.ruleSearch, "name") + " bookUrlRule=" + ReadSource.ruleString(src.ruleSearch, "bookUrl"));
+            } else {
+                SpiderLog.log("native reading search empty src=" + src.name + " firstItem=" + String.valueOf(first));
+            }
         }
         SpiderLog.log("native reading search src=" + src.name + " key=" + keyword + " results=" + out.size());
         return out;
@@ -469,15 +493,15 @@ public class ReadEngine {
         Object jsonRoot = null;
         if (isJson(body)) jsonRoot = parseJson(body);
         String v;
-        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "name"), jsonRoot, null);
+        v = safeEval(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "name"), jsonRoot, null, "detail.name");
         if (v.length() > 0) book.name = v;
-        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "author"), jsonRoot, null);
+        v = safeEval(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "author"), jsonRoot, null, "detail.author");
         if (v.length() > 0) book.author = v;
-        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "intro"), jsonRoot, null);
+        v = safeEval(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "intro"), jsonRoot, null, "detail.intro");
         if (v.length() > 0) book.intro = v;
-        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "coverUrl"), jsonRoot, null);
+        v = safeEval(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "coverUrl"), jsonRoot, null, "detail.coverUrl");
         if (v.length() > 0) book.coverUrl = resolveUrl(book.bookUrl, v);
-        v = ReadRule.evalString(body, book.bookUrl, tocRule, jsonRoot, null);
+        v = safeEval(body, book.bookUrl, tocRule, jsonRoot, null, "detail.tocUrl");
         if (v.length() > 0) book.tocUrl = resolveUrl(book.bookUrl, v);
         if (book.tocUrl == null || book.tocUrl.length() == 0) book.tocUrl = book.bookUrl;
         SpiderLog.log("native reading detail src=" + src.name + " book=" + book.name + " tocUrl=" + book.tocUrl);
@@ -504,8 +528,8 @@ public class ReadEngine {
                     c.url = resolveUrl(nextUrl, ReadRule.evalString(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), item, null));
                 } else if (itemObj instanceof Element) {
                     Element el = (Element) itemObj;
-                    c.name = field(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el);
-                    c.url = resolveUrl(nextUrl, field(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el));
+                    c.name = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.chapterName");
+                    c.url = resolveUrl(nextUrl, safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.chapterUrl"));
                 }
                 if (c.name.length() > 0 && c.url.length() > 0) out.add(c);
             }
@@ -547,7 +571,9 @@ public class ReadEngine {
                 String html = ReadRule.evalHtml(body, nextUrl, rule, null);
                 if (html.length() == 0) {
                     Document doc = Jsoup.parse(body, nextUrl);
-                    Elements els = doc.select(ReadRule.firstSegment(rule));
+                    String sel = ReadRule.firstSegment(rule);
+                    if (sel.length() == 0) return all.length() > 0 ? all.toString() : "";
+                    Elements els = doc.select(sel);
                     if (els.isEmpty()) return all.length() > 0 ? all.toString() : "";
                     html = els.first().html();
                 }

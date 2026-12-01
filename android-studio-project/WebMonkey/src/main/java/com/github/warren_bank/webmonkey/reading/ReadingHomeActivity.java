@@ -160,9 +160,12 @@ public class ReadingHomeActivity extends Activity {
             public boolean onItemLongClick(AdapterView<?> parent, View view, final int position, long id) {
                 if (position < 0 || position >= shelf.size()) return true;
                 final ReadBook book = shelf.get(position);
+                final String[] items = book.local
+                        ? new String[]{"继续阅读", "查看目录", "重新分章", "从书架移除"}
+                        : new String[]{"继续阅读", "查看目录", "从书架移除"};
                 new AlertDialog.Builder(ReadingHomeActivity.this)
                         .setTitle(book.name)
-                        .setItems(new String[]{"继续阅读", "查看目录", "从书架移除"}, new DialogInterface.OnClickListener() {
+                        .setItems(items, new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 if (which == 0) {
@@ -173,6 +176,8 @@ public class ReadingHomeActivity extends Activity {
                                     Intent in = new Intent(ReadingHomeActivity.this, ReadingDetailActivity.class);
                                     ReadBookHolder.putIntent(in, book, 0);
                                     startActivity(in);
+                                } else if (book.local && which == 2) {
+                                    resplitBook(book);
                                 } else {
                                     ReadStore.removeFromShelf(ReadingHomeActivity.this, book.bookUrl);
                                     refreshShelf();
@@ -185,6 +190,37 @@ public class ReadingHomeActivity extends Activity {
         root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
         ReadUi.avoidStatusBar(this, root);
         setContentView(root);
+    }
+
+    /** 本地书重新分章：已在书架的旧书不用删了重导，直接按新规则重切目录。 */
+    private void resplitBook(final ReadBook book) {
+        Toast.makeText(this, "正在重新分章…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final java.util.List<ReadBook.ReadChapter> chapters = ReadLocalTxt.resplit(ReadingHomeActivity.this, book);
+                    if (chapters == null || chapters.isEmpty()) throw new Exception("分章失败");
+                    book.chapters = chapters;
+                    ReadStore.addToShelf(ReadingHomeActivity.this, book);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshShelf();
+                            Toast.makeText(ReadingHomeActivity.this, "已重新分章：" + chapters.size() + " 章", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading resplit fail book=" + book.name + " err=" + t);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(ReadingHomeActivity.this, "重新分章失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     private void doSearch() {

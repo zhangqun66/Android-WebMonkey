@@ -120,6 +120,42 @@ public class ReadingDetailActivity extends Activity {
 
     private void loadToc() {
         if (book.local) {
+            // 旧导入的本地书可能只有 1 章（整本当一章）：打开目录时自动按新规则重切，
+            // 不用删了重导；短书重切后还是 1 章，不会变多。
+            if (book.chapters == null || book.chapters.size() <= 1) {
+                labels.clear();
+                labels.add("正在重新分章…");
+                adapter.notifyDataSetChanged();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            final java.util.List<ReadBook.ReadChapter> chapters2 = ReadLocalTxt.resplit(ReadingDetailActivity.this, book);
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (chapters2 != null && !chapters2.isEmpty()) {
+                                        book.chapters = chapters2;
+                                        ReadStore.addToShelf(ReadingDetailActivity.this, book);
+                                    }
+                                    chapters = book.chapters;
+                                    showChapters();
+                                }
+                            });
+                        } catch (final Throwable t) {
+                            SpiderLog.log("native reading detail resplit fail book=" + book.name + " err=" + t);
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    chapters = book.chapters;
+                                    showChapters();
+                                }
+                            });
+                        }
+                    }
+                }).start();
+                return;
+            }
             chapters = book.chapters;
             showChapters();
             return;

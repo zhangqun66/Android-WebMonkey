@@ -36,6 +36,36 @@ public class ReadLocalTxt {
         book.bookUrl = "local:" + fileName;
         book.local = true;
         book.sourceName = "本地";
+        book.chapters = splitChapters(fileName, text);
+        com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt import book=" + book.name + " chars=" + text.length() + " chapters=" + book.chapters.size());
+        return book;
+    }
+
+    /** 已在书架里的旧书重新分章：不用删了重导，直接读存着的文件按新规则重切目录。 */
+    public static java.util.List<ReadBook.ReadChapter> resplit(Context ctx, ReadBook book) throws Exception {
+        if (book == null || book.bookUrl == null || !book.bookUrl.startsWith("local:")) return null;
+        String fileName = book.bookUrl.substring("local:".length());
+        int hash = fileName.indexOf('#');
+        if (hash >= 0) fileName = fileName.substring(0, hash);
+        File f = new File(new File(ctx.getFilesDir(), "reading"), fileName);
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            String text = new String(out.toByteArray(), "UTF-8");
+            java.util.List<ReadBook.ReadChapter> chapters = splitChapters(fileName, text);
+            com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt resplit book=" + book.name + " chars=" + text.length() + " chapters=" + chapters.size());
+            return chapters;
+        } finally {
+            in.close();
+        }
+    }
+
+    /** 按标题切，找不到标题或某章太长时按字数自动切。只算章节，不写文件。 */
+    public static java.util.List<ReadBook.ReadChapter> splitChapters(String fileName, String text) {
+        java.util.List<ReadBook.ReadChapter> out = new java.util.ArrayList<ReadBook.ReadChapter>();
         Matcher m = TITLE.matcher(text);
         java.util.List<int[]> segs = new java.util.ArrayList<int[]>();
         java.util.List<String> names = new java.util.ArrayList<String>();
@@ -67,7 +97,7 @@ public class ReadLocalTxt {
             segs = autoSplit(text, 0, text.length());
             names = new java.util.ArrayList<String>();
             for (int i = 0; i < segs.size(); i++) names.add("第" + (i + 1) + "章");
-            com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt auto chapters book=" + book.name + " chapters=" + segs.size());
+            com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt auto chapters chapters=" + segs.size());
         } else {
             // 标题找到了，但某章超长（比如只有两三个标题）：把超长章再按字数切开
             java.util.List<int[]> expanded = new java.util.ArrayList<int[]>();
@@ -92,10 +122,9 @@ public class ReadLocalTxt {
             ReadBook.ReadChapter c = new ReadBook.ReadChapter();
             c.name = names.get(i);
             c.url = "local:" + fileName + "#" + segs.get(i)[0] + "-" + segs.get(i)[1];
-            book.chapters.add(c);
+            out.add(c);
         }
-        com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading txt import book=" + book.name + " chars=" + text.length() + " chapters=" + book.chapters.size());
-        return book;
+        return out;
     }
 
     /** 在 [from, to) 里按大约 AUTO_CHAPTER_CHARS 字一切，尽量切在换行处不断句。 */
