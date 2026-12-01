@@ -615,8 +615,8 @@ public class ReadEngine {
                 if (!abs.startsWith(dir)) continue;
                 String tail = abs.substring(dir.length());
                 // 第 1 页的链接（index_1.html / xxx_1.html）就是当前页本身，跳过，不然同一批章节会重复加两遍
-                if (tail.matches("(?i)(index|page)[_-]?1\.html?") || tail.matches("(?i)[^/]*_1\.html?")) continue;
-                if (tail.matches("(?i)(index|page)[_-]?\d+\.html?") || tail.matches("(?i)[^/]*_\d+\.html?")) {
+                if (tail.matches("(?i)(index|page)[_-]?1\\.html?") || tail.matches("(?i)[^/]*_1\\.html?")) continue;
+                if (tail.matches("(?i)(index|page)[_-]?\\d+\\.html?") || tail.matches("(?i)[^/]*_\\d+\\.html?")) {
                     if (!out.contains(abs)) out.add(abs);
                 }
             }
