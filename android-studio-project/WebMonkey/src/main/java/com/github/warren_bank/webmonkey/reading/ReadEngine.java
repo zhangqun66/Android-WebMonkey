@@ -528,7 +528,15 @@ public class ReadEngine {
             if (pageUrl == null || pageUrl.length() == 0) continue;
             if (!visited.add(pageUrl)) continue;
             fetched++;
-            String body = fetch(src, pageUrl, "", 1);
+            String body;
+            try {
+                body = fetch(src, pageUrl, "", 1);
+            } catch (Throwable t) {
+                // 某一页目录抓失败（比如下一页地址是错的、404）只记日志跳过，
+                // 别让已经抓到的章节全丢了。
+                SpiderLog.log("native reading toc page fail src=" + src.name + " url=" + pageUrl + " err=" + t);
+                continue;
+            }
             String listRule = ReadSource.ruleString(src.ruleToc, "chapterList");
             checkSupported(listRule);
             Object jsonRoot = null;
@@ -593,7 +601,22 @@ public class ReadEngine {
         } catch (Throwable e) {
             SpiderLog.log("native reading toc next fail src=" + src.name + " err=" + e);
         }
-        return out;
+        // JS 里 url 没取到时会返回 undefined/null 之类的假地址（比如 "undefined"），
+        // 拼到目录地址后面就变成 .../undefined，直接 404；这种地址丢掉，
+        // 外面再用页面里的分页链接兜底。
+        java.util.List<String> clean = new ArrayList<String>();
+        for (int i = 0; i < out.size(); i++) {
+            String u = out.get(i);
+            if (u == null) continue;
+            u = u.trim();
+            if (u.length() == 0 || "undefined".equals(u) || "null".equals(u)) continue;
+            if (u.endsWith("/undefined") || u.endsWith("/null")) continue;
+            clean.add(u);
+        }
+        if (clean.size() != out.size()) {
+            SpiderLog.log("native reading toc next filtered src=" + src.name + " rule=" + (nextRule.length() > 200 ? nextRule.substring(0, 200) + "..." : nextRule) + " dropped=" + (out.size() - clean.size()));
+        }
+        return clean;
     }
 
     /** 目录分页兜底：书源规则没算出下一页时，跟页面里同目录的 index_2.html / xxx_2.html

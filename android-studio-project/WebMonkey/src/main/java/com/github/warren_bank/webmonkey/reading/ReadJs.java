@@ -437,17 +437,19 @@ public class ReadJs {
 
     public static List<String> evalToStringList(String js, Object result, String baseUrl, String srcHtml) throws Exception {
         Object out = eval(js, result, baseUrl, srcHtml);
+        // JS 返回的数组里混进 undefined/null 元素（比如 nextTocUrl 的 JS 里 url 没取到），
+        // 转成字符串会变成 "undefined"，后面当成地址去抓就 404；这里直接丢掉。
         List<String> list = new ArrayList<String>();
         if (out instanceof NativeArray) {
             NativeArray a = (NativeArray) out;
             for (int i = 0; i < (int) a.getLength(); i++) {
                 Object v = a.get(i, a);
                 String s = toJavaString(v);
-                if (s.length() > 0) list.add(s);
+                if (s.length() > 0 && !"undefined".equals(s) && !"null".equals(s)) list.add(s);
             }
         } else {
             String s = toJavaString(out);
-            if (s.length() > 0) list.add(s);
+            if (s.length() > 0 && !"undefined".equals(s) && !"null".equals(s)) list.add(s);
         }
         return list;
     }
