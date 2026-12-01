@@ -1,11 +1,13 @@
 package com.github.warren_bank.webmonkey.spider;
 
 import android.app.Activity;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -15,6 +17,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.io.ByteArrayInputStream;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -33,7 +36,7 @@ import java.util.Map;
  * 1x1 VISIBLE 肉眼基本看不见，但页面按可见处理）。用解析页的 header
  * 当初始请求头加载解析页；WebViewClient 的 shouldInterceptRequest
  * （两个签名都重写）和 shouldOverrideUrlLoading 拦截其中的媒体地址，
- * 只取第一个；20 秒没嗅到就超时。所有回调都在主线程回。
+ * 只取第一个；45 秒没嗅到就超时。所有回调都在主线程回。
  *
  * 注意：有些解析页是 JS 发请求取 JSON 再拼出地址的，网络层嗅不到那种，
  * 超时后走失败选择框——这是已知限制，见 APPLY 文档。
@@ -43,6 +46,10 @@ import java.util.Map;
  * fix32：start() 里记构建指纹（native sniffer start v32）、onPageFinished
  * 开头记日志；驱动注入改两路（onPageFinished + start 后 3 秒），触发改成
  * 等 episodeManagerInstance 就绪再做一次；探针改由 start() 调度（6 秒/14 秒）。
+ * fix33：对标原版 CustomWebView——广告/统计域名直接返回空响应（不下载，
+ * 不拖 load 事件），补齐原版漏掉的 WebSettings + 第三方 Cookie；
+ * 超时 20 秒 → 45 秒、驱动 12 次 → 30 次、探针加 30 秒第三次、
+ * logUrl 上限 40 条 → 60 条。指纹日志保持 "native sniffer start v32" 不变。
  * Java 8、无 lambda、无 androidx。
  */
 public class SpiderSniffer {
@@ -52,11 +59,11 @@ public class SpiderSniffer {
         /** 嗅到第一个媒体地址。requestHeaders 是浏览器发请求时的 header。 */
         void onFound(String url, Map<String, String> requestHeaders);
 
-        /** 20 秒内没嗅到。 */
+        /** 45 秒内没嗅到。 */
         void onTimeout();
     }
 
-    private static final long TIMEOUT_MS = 20000;
+    private static final long TIMEOUT_MS = 45000;
 
     private final Activity activity;
     private final FrameLayout parent;
@@ -67,24 +74,25 @@ public class SpiderSniffer {
     private Runnable timeoutTask;
     private boolean done = false;
     private boolean destroyed = false;
-    // fix27 诊断：记下前 40 个拦截到的请求地址，看播放页到底发了什么
-    //（只记前 40 条，避免日志爆炸；命中媒体地址时 checkHit 另行处理）。
+    // fix27 诊断：记下前 60 个拦截到的请求地址，看播放页到底发了什么
+    //（只记前 60 条，避免日志爆炸；命中媒体地址时 checkHit 另行处理）。
     private int logCount = 0;
     // fix31 诊断：抓页面 console（Alpine 报错、未处理的 Promise 拒绝
     // 如 WASM 加载失败都会出现在这里），只记前 30 条，避免日志爆炸。
     private int consoleCount = 0;
-    // fix32 诊断：start() 后约 6 秒和约 14 秒各跑一次状态探针
+    // fix32 诊断：start() 后约 6 秒、约 14 秒和约 30 秒各跑一次状态探针
     //（fix31 是挂在 onPageFinished 后的 4 秒/12 秒；但装机日志里探针一行
     // 都没有，onPageFinished 本身可能根本没触发，所以改由 start() 调度）。
     private Runnable probeTask6s;
     private Runnable probeTask14s;
+    private Runnable probeTask30s;
     private boolean probesScheduled = false;
     // fix32：loadUrl 后约 3 秒再注入一次驱动（onPageFinished 之外的第二通道）。
     private Runnable driverTask;
 
-    /** 记一条嗅探到的请求地址（最多前 40 条）。 */
+    /** 记一条嗅探到的请求地址（最多前 60 条）。 */
     private synchronized void logUrl(String url) {
-        if (logCount >= 40) return;
+        if (logCount >= 60) return;
         logCount++;
         SpiderLog.log("native sniffer url " + logCount + " " + url);
     }
@@ -121,6 +129,52 @@ public class SpiderSniffer {
                 || lower.contains("/m3u8/");
     }
 
+    /**
+     * fix33：内置广告/统计域名表（对标原版 TVBox CustomWebView.isAd——
+     * 原版查线路配置里的 ads 列表，宿主侧没有那份列表，改用内置常见表；
+     * 视频地址不可能来自这些域名）。host 等于表项或以 "." + 表项结尾都算命中。
+     */
+    private static final String[] AD_HOSTS = {
+            "googletagmanager.com",
+            "googletagservices.com",
+            "google-analytics.com",
+            "analytics.google.com",
+            "doubleclick.net",
+            "googlesyndication.com",
+            "googleadservices.com",
+            "connect.facebook.net",
+            "facebook.net",
+            "hotjar.com",
+            "hm.baidu.com",
+            "umeng.com",
+            "cnzz.com"
+    };
+
+    /** fix33：host 是不是广告/统计域名（小写比较，不用正则）。 */
+    private static boolean isAdHost(String host) {
+        if (host == null || host.length() == 0) return false;
+        String lower = host.toLowerCase();
+        for (int i = 0; i < AD_HOSTS.length; i++) {
+            String ad = AD_HOSTS[i];
+            if (lower.equals(ad) || lower.endsWith("." + ad)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * fix33：广告/统计请求直接返回的空响应（对标原版 shouldInterceptRequest
+     * 里 isAd(host) 就 return empty）——这些资源实打实下载会拖住 load 事件，
+     * 页面永远走不完。失败时返回 null（等于不拦截，让请求正常走）。
+     */
+    private static WebResourceResponse emptyResponse() {
+        try {
+            return new WebResourceResponse("text/plain", "utf-8",
+                    new ByteArrayInputStream("".getBytes()));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** 开始嗅探：必须在主线程调。 */
     public void start(final String url, final Map<String, String> headers) {
         if (destroyed || done) return;
@@ -132,9 +186,17 @@ public class SpiderSniffer {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             // fix28：原版 TVBox CustomWebView 就有这一行，我们之前漏了——
             // WebView 默认要求用户手势才能播媒体，1 像素隐形 WebView 没人能点，
-            // 播放页的 ArtPlayer 永远不开始加载，m3u8 请求根本不发，嗅探 20 秒超时。
+            // 播放页的 ArtPlayer 永远不开始加载，m3u8 请求根本不发，嗅探 45 秒超时。
             // 设成 false 才能让视频自动加载，原版就是这么播 4kvm 的。
             settings.setMediaPlaybackRequiresUserGesture(false);
+            // fix33：补齐原版 TVBox CustomWebView.initSettings 里我们漏掉的设置。
+            settings.setUseWideViewPort(true);
+            settings.setLoadWithOverviewMode(true);
+            settings.setDatabaseEnabled(true);
+            settings.setSupportZoom(true);
+            settings.setBuiltInZoomControls(true);
+            settings.setDisplayZoomControls(false);
+            settings.setJavaScriptCanOpenWindowsAutomatically(false);
             // 解析页有时认 UA，有就用 playerContent 给的，没有就用 WebView 默认的。
             String ua = findHeader(headers, "User-Agent");
             if (ua != null && ua.length() > 0) settings.setUserAgentString(ua);
@@ -143,6 +205,18 @@ public class SpiderSniffer {
                 public WebResourceResponse shouldInterceptRequest(WebView view,
                         WebResourceRequest request) {
                     if (request != null && request.getUrl() != null) {
+                        // fix33：广告/统计域名直接返回空响应（对标原版 isAd），
+                        // 不下载、不记 logUrl、不进 checkHit。host 为空也拦
+                        //（原版 TextUtils.isEmpty(host) 同样返回空响应）。
+                        String host = null;
+                        try {
+                            host = request.getUrl().getHost();
+                        } catch (Throwable ignored) {
+                        }
+                        if (host == null || host.length() == 0 || isAdHost(host)) {
+                            SpiderLog.log("native sniffer blocked " + host);
+                            return emptyResponse();
+                        }
                         // 第 7 期 fix8：把浏览器发请求时的 header 也抓下来
                         //（里面有 Referer、User-Agent），-13 重试时合并进 MPV 的 header。
                         Map<String, String> rh = null;
@@ -160,6 +234,18 @@ public class SpiderSniffer {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                    // fix33：同上，广告/统计域名直接返回空响应。
+                    if (url != null) {
+                        String host = null;
+                        try {
+                            host = Uri.parse(url).getHost();
+                        } catch (Throwable ignored) {
+                        }
+                        if (host == null || host.length() == 0 || isAdHost(host)) {
+                            SpiderLog.log("native sniffer blocked " + host);
+                            return emptyResponse();
+                        }
+                    }
                     logUrl(url);
                     checkHit(url, new HashMap<String, String>());
                     return null;
@@ -234,6 +320,11 @@ public class SpiderSniffer {
             // 初始请求带上 playerContent 的 header（Referer 之类解析页可能要认）。
             Map<String, String> extra = headers == null
                     ? new HashMap<String, String>() : headers;
+            // fix33：原版 start() 里 setAcceptThirdPartyCookies(this, true)。
+            try {
+                CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+            } catch (Throwable ignored) {
+            }
             // fix32：构建指纹——日志里有没有 "native sniffer start v32" 这一行，
             // 就能证明装的包是不是最新构建，不再靠猜（fix31 的装机日志从构建完成
             // 前就开始了，装的很可能是旧包）。
@@ -255,8 +346,8 @@ public class SpiderSniffer {
                 }
             };
             handler.postDelayed(driverTask, 3000);
-            // fix32：探针改由 start() 调度（start 后约 6 秒和约 14 秒各一次），
-            // 不再挂在 onPageFinished 上。
+            // fix32：探针改由 start() 调度（start 后约 6 秒、约 14 秒各一次；
+            // fix33 再加一次约 30 秒），不再挂在 onPageFinished 上。
             scheduleProbes();
         } catch (Throwable e) {
             SpiderLog.log("native sniffer fail start " + e);
@@ -271,7 +362,7 @@ public class SpiderSniffer {
             + "if(window.__zakaSniffDriver)return;"
             + "window.__zakaSniffDriver=true;var n=0;"
             + "function drive(){n++;"
-            + "if(n>12){clearInterval(window.__zakaSniffTimer);return;}"
+            + "if(n>30){clearInterval(window.__zakaSniffTimer);return;}"
             + "try{"
             + "if(!window.__zakaSniffTriggered){"
             + "var em=window.episodeManagerInstance;"
@@ -342,7 +433,7 @@ public class SpiderSniffer {
         }
     }
 
-    /** fix32：start() 后约 6 秒和约 14 秒各跑一次探针（只排一次）。 */
+    /** fix32：start() 后约 6 秒、约 14 秒和约 30 秒各跑一次探针（只排一次）。 */
     private synchronized void scheduleProbes() {
         if (probesScheduled) return;
         probesScheduled = true;
@@ -358,8 +449,16 @@ public class SpiderSniffer {
                 runProbe();
             }
         };
+        // fix33：超时放宽到 45 秒，再加一次 30 秒探针（页面可能 14 秒还没解析完）。
+        probeTask30s = new Runnable() {
+            @Override
+            public void run() {
+                runProbe();
+            }
+        };
         handler.postDelayed(probeTask6s, 6000);
         handler.postDelayed(probeTask14s, 14000);
+        handler.postDelayed(probeTask30s, 30000);
     }
 
     /** 命中一个媒体地址：只取第一个，其余忽略（拦截在 IO 线程跑，所以要同步）。 */
@@ -377,7 +476,7 @@ public class SpiderSniffer {
         });
     }
 
-    /** 20 秒超时回调（主线程）。 */
+    /** 45 秒超时回调（主线程）。 */
     private synchronized void onTimeoutInner() {
         if (done || destroyed) return;
         done = true;
@@ -407,6 +506,10 @@ public class SpiderSniffer {
         if (probeTask14s != null) {
             handler.removeCallbacks(probeTask14s);
             probeTask14s = null;
+        }
+        if (probeTask30s != null) {
+            handler.removeCallbacks(probeTask30s);
+            probeTask30s = null;
         }
         if (driverTask != null) {
             handler.removeCallbacks(driverTask);
