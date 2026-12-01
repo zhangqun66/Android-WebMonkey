@@ -544,13 +544,20 @@ public class ReadEngine {
 
     /** 发现页：按 exploreUrl + ruleExplore 取书单，复用 search 的字段解析。 */
     public static List<ReadBook> explore(ReadSource src, String exploreUrl) throws Exception {
+        return explore(src, exploreUrl, 1);
+    }
+
+    /** 发现分页：page>1 时把地址里的 {{page}} 或尾巴的数字页码（…/1.html）
+     *  换成对应页码；没有页码的地址只能拉第 1 页。 */
+    public static List<ReadBook> explore(ReadSource src, String exploreUrl, int page) throws Exception {
         if (src.ruleExplore == null) throw new Exception("该书源没有 ruleExplore");
         String url = exploreUrl == null || exploreUrl.length() == 0 ? src.exploreUrl : exploreUrl;
         if (url == null || url.trim().length() == 0) throw new Exception("该书源没有 exploreUrl");
+        url = explorePageUrl(url, page);
         ReadJs.setContext(src, null, null);
         loginIfNeeded(src);
         ReadJs.setContext(src, null, null);
-        String body = fetch(src, url, "", 1);
+        String body = fetch(src, url, "", page);
         String listRule = ReadSource.ruleString(src.ruleExplore, "bookList");
         if (listRule.length() == 0) listRule = ReadSource.ruleString(src.ruleSearch, "bookList");
         checkSupported(listRule);
@@ -581,6 +588,23 @@ public class ReadEngine {
         }
         SpiderLog.log("native reading explore src=" + src.name + " results=" + out.size());
         return out;
+    }
+
+    private static String explorePageUrl(String url, int page) {
+        if (url == null) return "";
+        if (page <= 1) return url;
+        if (url.contains("{{page}}") || url.contains("{{searchPage}}")) return url;
+        int slash = url.lastIndexOf('/');
+        String tail = slash >= 0 ? url.substring(slash + 1) : url;
+        if (tail.contains("?") || tail.contains("#")) return url;
+        int dot = tail.lastIndexOf('.');
+        String num = dot > 0 ? tail.substring(0, dot) : tail;
+        if (num.length() == 0) return url;
+        for (int i = 0; i < num.length(); i++) {
+            if (num.charAt(i) < '0' || num.charAt(i) > '9') return url;
+        }
+        String nt = String.valueOf(page) + (dot > 0 ? tail.substring(dot) : "");
+        return (slash >= 0 ? url.substring(0, slash + 1) : "") + nt;
     }
 
     /** 详情页：补全简介/封面/目录地址；规则缺失时原值不动。 */
@@ -822,11 +846,26 @@ public class ReadEngine {
         String nextUrl = chapter.url;
         for (int p = 0; p < 10 && nextUrl != null && nextUrl.length() > 0; p++) {
             String curUrl = nextUrl;
-            String body = fetch(src, nextUrl, "", 1);
+            String body;
+            try {
+                body = fetch(src, nextUrl, "", 1);
+            } catch (Throwable t) {
+                // 某一页抓失败（超时、500 等）：已拉到的页保留，只结束分页；
+                // 第一页就失败才抛错，让阅读页显示失败而不是空白。
+                SpiderLog.log("native reading content page fail src=" + src.name + " chapter=" + chapter.name + " url=" + curUrl + " err=" + t);
+                if (all.length() > 0) break;
+                if (t instanceof Exception) throw (Exception) t;
+                throw new Exception(t);
+            }
             String part;
             if (isJson(body)) {
                 Object root = parseJson(body);
-                String v = ReadRule.evalString(body, nextUrl, rule, root, null);
+                String v = "";
+                try {
+                    v = ReadRule.evalString(body, nextUrl, rule, root, null);
+                } catch (Throwable t) {
+                    SpiderLog.log("native reading content eval fail src=" + src.name + " chapter=" + chapter.name + " err=" + t);
+                }
                 part = v.length() > 0 ? v : body;
                 if (all.length() > 0) all.append("\n");
                 all.append(part);
@@ -845,14 +884,25 @@ public class ReadEngine {
                 part = Jsoup.parse(body).text();
             } else {
                 // CSS / XPath / Regex 统一走 ReadRule，取第一块 HTML 再转文本
-                String html = ReadRule.evalHtml(body, nextUrl, rule, null);
+                String html = "";
+                try {
+                    html = ReadRule.evalHtml(body, nextUrl, rule, null);
+                } catch (Throwable t) {
+                    SpiderLog.log("native reading content eval fail src=" + src.name + " chapter=" + chapter.name + " err=" + t);
+                }
                 if (html.length() == 0) {
-                    Document doc = Jsoup.parse(body, nextUrl);
-                    String sel = ReadRule.firstSegment(rule);
-                    if (sel.length() == 0) return all.length() > 0 ? all.toString() : "";
-                    Elements els = doc.select(sel);
-                    if (els.isEmpty()) return all.length() > 0 ? all.toString() : "";
-                    html = els.first().html();
+                    // 链式规则在这一页没取到（比如 tag.div.3 这一页只有 3 个 div）：退回第一段
+                    // 选择器取整块内容，总比整章失败强；再取不到就结束分页，保留已拉到的页。
+                    try {
+                        Document doc = Jsoup.parse(body, nextUrl);
+                        String sel = ReadRule.translateCss(ReadRule.firstChainSegment(rule));
+                        if (sel.length() > 0) {
+                            Elements els = doc.select(sel);
+                            if (!els.isEmpty()) html = els.first().html();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (html.length() == 0) break;
                 }
                 html = html.replaceAll("(?i)<br[^>]*>", "\n");
                 html = html.replaceAll("(?i)</p>\\s*<p[^>]*>", "\n\n");

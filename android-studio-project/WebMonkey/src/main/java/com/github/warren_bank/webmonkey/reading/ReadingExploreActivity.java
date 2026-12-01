@@ -40,6 +40,12 @@ public class ReadingExploreActivity extends Activity {
     private List<ReadSource> exploreSources = new ArrayList<ReadSource>();
     private ReadSource curSource;
     private List<String[]> curCats = new ArrayList<String[]>();
+    private LinearLayout rowPages;
+    private Button btnPrev;
+    private Button btnNext;
+    private String curCatName = "";
+    private String curCatUrl = "";
+    private int curPage = 1;
 
     private static int dp(Activity a, int v) {
         return Math.round(v * a.getResources().getDisplayMetrics().density);
@@ -73,6 +79,39 @@ public class ReadingExploreActivity extends Activity {
             }
         });
         root.addView(btnBack);
+        rowPages = new LinearLayout(this);
+        rowPages.setOrientation(LinearLayout.HORIZONTAL);
+        rowPages.setVisibility(View.GONE);
+        btnPrev = new Button(this);
+        btnPrev.setText("上一页");
+        btnPrev.setTextColor(theme.text);
+        btnPrev.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
+        btnPrev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (mode == MODE_BOOKS && curPage > 1) {
+                    curPage--;
+                    loadPage();
+                }
+            }
+        });
+        btnNext = new Button(this);
+        btnNext.setText("下一页");
+        btnNext.setTextColor(theme.text);
+        btnNext.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
+        btnNext.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (mode == MODE_BOOKS) {
+                    curPage++;
+                    loadPage();
+                }
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        rowPages.addView(btnPrev, lp);
+        rowPages.addView(btnNext, lp);
+        root.addView(rowPages);
         listView = new ListView(this);
         textAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
         listView.setAdapter(textAdapter);
@@ -108,6 +147,7 @@ public class ReadingExploreActivity extends Activity {
     private void showSources() {
         mode = MODE_SOURCES;
         curSource = null;
+        rowPages.setVisibility(View.GONE);
         tvTitle.setText("发现 · 选书源");
         List<ReadSource> all = ReadStore.loadSources(this);
         exploreSources.clear();
@@ -131,6 +171,7 @@ public class ReadingExploreActivity extends Activity {
 
     private void showCats() {
         mode = MODE_CATS;
+        rowPages.setVisibility(View.GONE);
         tvTitle.setText("发现 · " + curSource.name);
         curCats = ReadEngine.exploreCategories(curSource);
         labels.clear();
@@ -142,29 +183,41 @@ public class ReadingExploreActivity extends Activity {
 
     private void showBooks(final String catName, final String catUrl) {
         mode = MODE_BOOKS;
+        curCatName = catName;
+        curCatUrl = catUrl;
+        curPage = 1;
         tvTitle.setText("发现 · " + catName);
-        tvStatus.setText("正在拉书单…");
         books.clear();
         bookAdapter = new ReadBookAdapter(this, theme, books);
         listView.setAdapter(bookAdapter);
         bookAdapter.notifyDataSetChanged();
+        rowPages.setVisibility(View.VISIBLE);
+        loadPage();
+    }
+
+    private void loadPage() {
+        tvStatus.setText("正在拉书单…（第 " + curPage + " 页）");
+        btnPrev.setEnabled(curPage > 1);
         final ReadSource src = curSource;
+        final String catName = curCatName;
+        final String catUrl = curCatUrl;
+        final int page = curPage;
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    final List<ReadBook> list = ReadEngine.explore(src, catUrl);
+                    final List<ReadBook> list = ReadEngine.explore(src, catUrl, page);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             books.clear();
                             books.addAll(list);
                             bookAdapter.notifyDataSetChanged();
-                            tvStatus.setText(list.isEmpty() ? "这个分类没拉到书，可能是规则不匹配，详见日志" : "共 " + list.size() + " 本");
+                            tvStatus.setText(list.isEmpty() ? "第 " + page + " 页没拉到书，可能是规则不匹配或已到最后一页，详见日志" : "第 " + page + " 页 · 共 " + list.size() + " 本");
                         }
                     });
                 } catch (final Throwable t) {
-                    SpiderLog.log("native reading explore fail src=" + src.name + " cat=" + catName + " err=" + t);
+                    SpiderLog.log("native reading explore fail src=" + src.name + " cat=" + catName + " page=" + page + " err=" + t);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {

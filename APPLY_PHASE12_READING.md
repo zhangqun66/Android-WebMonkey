@@ -289,3 +289,19 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   只给它补上登录（loginIfNeeded）和规则检查（checkSupported，和 search 一致）。
   另外：本机装了 JDK 17 + 真实依赖 jar（jsoup/Rhino/json-path/JsoupXpath），
   17 个阅读文件已通过真 javac 编译检查，不再只靠语法解析。
+
+## 2026-12-02 修复（正文第 2 页失败整章 + 发现没有下一页）
+- 《仙子的修行》（永远的神小说）正文规则是 class.readcontent@tag.div.3@html：
+  第 1 页能取到（2618 字），第 2 页的 .readcontent 里不到 4 个 div，链式取到
+  空；正文的兜底又把整条规则当选择器扔给 Jsoup（firstSegment 只去 ## 尾巴，
+  不切 @ 链），SelectorParseException 直接杀掉整章，第 1 页的 2618 字也丢了。
+  这轮：正文每页单独隔离（抓取、解析、兜底都包一层），某一页失败只结束分页、
+  保留已拉到的页；兜底改成第一段选择器（新 firstChainSegment，只取 @ 链第 1
+  段，再 translateCss）取整块内容，再取不到才结束分页；第一页就失败仍抛错。
+  注意：firstSegment 不能改成切 @ 链——field() 靠它去 ## 尾巴，改了会把
+  h3@a@href 这类字段规则截断成 h3。
+- 发现只有一页：阅友小说这类分类地址是 …/1103/1.html，explore 只拉第 1 页。
+  这轮：ReadEngine.explore 加了带页码的重载，{{page}}/{{searchPage}} 由 fetch
+  替换，尾巴是数字页码的地址（…/1.html）换成对应页码；发现页书单下方多了
+  “上一页 / 下一页”，状态栏显示“第 N 页 · 共 M 本”。没有页码的地址只能拉
+  第 1 页。

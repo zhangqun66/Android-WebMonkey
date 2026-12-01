@@ -767,4 +767,14 @@ public class ReadRule {
         int idx = rule.indexOf("##");
         return idx >= 0 ? rule.substring(0, idx).trim() : rule.trim();
     }
+
+    /** 链式规则的第一段选择器（class.readcontent@tag.div.3@html -> class.readcontent），
+     *  正文兜底时用它取整块内容。注意和 firstSegment 的区别：firstSegment 只去 ## 尾巴，
+     *  是给 field() 用的，不能改——改了会把 h3@a@href 这类字段规则截断。 */
+    public static String firstChainSegment(String rule) {
+        if (rule == null) return "";
+        List<String> segs = splitChain(stripPrefix(firstSegment(rule)));
+        if (segs.isEmpty()) return "";
+        return segs.get(0).trim();
+    }
 }
