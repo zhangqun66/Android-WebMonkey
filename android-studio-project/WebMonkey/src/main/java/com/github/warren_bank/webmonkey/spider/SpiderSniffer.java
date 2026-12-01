@@ -59,6 +59,16 @@ public class SpiderSniffer {
     private Runnable timeoutTask;
     private boolean done = false;
     private boolean destroyed = false;
+    // fix27 诊断：记下前 40 个拦截到的请求地址，看播放页到底发了什么
+    //（只记前 40 条，避免日志爆炸；命中媒体地址时 checkHit 另行处理）。
+    private int logCount = 0;
+
+    /** 记一条嗅探到的请求地址（最多前 40 条）。 */
+    private synchronized void logUrl(String url) {
+        if (logCount >= 40) return;
+        logCount++;
+        SpiderLog.log("native sniffer url " + logCount + " " + url);
+    }
 
     public SpiderSniffer(Activity activity, FrameLayout parent, Listener listener) {
         this.activity = activity;
@@ -94,6 +104,11 @@ public class SpiderSniffer {
             settings.setJavaScriptEnabled(true);
             settings.setDomStorageEnabled(true);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            // fix28：原版 TVBox CustomWebView 就有这一行，我们之前漏了——
+            // WebView 默认要求用户手势才能播媒体，1 像素隐形 WebView 没人能点，
+            // 播放页的 ArtPlayer 永远不开始加载，m3u8 请求根本不发，嗅探 20 秒超时。
+            // 设成 false 才能让视频自动加载，原版就是这么播 4kvm 的。
+            settings.setMediaPlaybackRequiresUserGesture(false);
             // 解析页有时认 UA，有就用 playerContent 给的，没有就用 WebView 默认的。
             String ua = findHeader(headers, "User-Agent");
             if (ua != null && ua.length() > 0) settings.setUserAgentString(ua);
@@ -110,6 +125,7 @@ public class SpiderSniffer {
                         } catch (Throwable ignored) {
                         }
                         if (rh == null) rh = new HashMap<String, String>();
+                        logUrl(request.getUrl().toString());
                         checkHit(request.getUrl().toString(), rh);
                     }
                     // 只记录、不拦截：返回 null 让请求正常走。
@@ -118,6 +134,7 @@ public class SpiderSniffer {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                    logUrl(url);
                     checkHit(url, new HashMap<String, String>());
                     return null;
                 }
@@ -139,6 +156,22 @@ public class SpiderSniffer {
                         return true;
                     }
                     return false;
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    // fix28：原版 TVBox onPageFinished 会执行一条自动点击脚本
+                    //（CustomWebView.evaluate(getScript)）。我们没有按站配的脚本，
+                    // 用一条通用兜底：让页面里所有 <video> 都 play()，触发加载。
+                    // 配合上面 setMediaPlaybackRequiresUserGesture(false)，
+                    // 播不了的站就多一次机会；没有 video 元素时这行什么也不做。
+                    try {
+                        view.evaluateJavascript(
+                                "document.querySelectorAll('video').forEach(function(v){v.play();});",
+                                null);
+                    } catch (Throwable ignored) {
+                    }
                 }
             });
             // 1x1 像素、不可见：必须挂在布局里 JS 才能正常跑，不要用 GONE。
