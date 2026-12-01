@@ -154,6 +154,17 @@ public class ScriptBrowser {
         }
       });
     }
+    // 工具栏菜单按钮（⋮）：标题栏藏了之后，浏览器设置菜单就靠它了。
+    // 点一下弹出 overflow 菜单（设置、备份、退出那些）。
+    View btnMenu = browser.findViewById(R.id.btnMenu);
+    if (btnMenu != null) {
+      btnMenu.setOnClickListener(new View.OnClickListener() {
+        @Override
+        public void onClick(View v) {
+          if (activity != null) activity.openOptionsMenu();
+        }
+      });
+    }
     webView.setWebViewClient(
       new ScriptBrowserWebViewClientGm(
         scriptStore,
@@ -345,6 +356,10 @@ public class ScriptBrowser {
 
   public View getReloadButton() {
     return browser == null ? null : browser.findViewById(R.id.btnReload);
+  }
+
+  public View getMenuButton() {
+    return browser == null ? null : browser.findViewById(R.id.btnMenu);
   }
 
   private void runOnUiThread(Runnable action) {

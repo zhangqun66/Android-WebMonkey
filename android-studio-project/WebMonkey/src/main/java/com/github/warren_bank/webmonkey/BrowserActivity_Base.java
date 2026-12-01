@@ -109,6 +109,8 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
       if (divider != null) divider.setBackgroundColor(theme.border);
       TextView btnReload = (TextView) scriptBrowser.getReloadButton();
       if (btnReload != null) btnReload.setTextColor(theme.textSub);
+      TextView btnMenu = (TextView) scriptBrowser.getMenuButton();
+      if (btnMenu != null) btnMenu.setTextColor(theme.textSub);
     } catch (Throwable ignored) {}
   }
 

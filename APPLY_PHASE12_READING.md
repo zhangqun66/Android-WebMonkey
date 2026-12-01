@@ -691,3 +691,22 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   BrowserActivity_Base 括号平衡、有 Window import 和
   FEATURE_NO_TITLE。javalang 这轮在虚拟机里找不到了（模块丢了），
   没跑成，以 GitHub Actions 为准。
+
+## 2026-12-02 fix34：浏览器工具栏加 ⋮ 菜单按钮（标题栏藏了，设置菜单不能丢）
+- 用户：浏览器设置的三个点图标忘记了？还有阅读第一行和影视不一样？
+- ⋮ 菜单：fix33 藏了标题栏，但原来标题栏右边的 ⋮（overflow 菜单，
+  设置、备份、退出都在里面）也跟着没了。补一个：工具栏刷新按钮
+  右边加一个 ⋮ 按钮（btnMenu，40×40dp，跟刷新按钮一样大一样色），
+  点一下调 activity.openOptionsMenu() 弹出原来的菜单。
+  接线在库的 ScriptBrowser.init() 里（跟 btnReload 一块），
+  另加 getMenuButton() getter，App 侧 applyBrowserToolbarTheme 里
+  按主题给它着色（跟刷新按钮一样是次字色）。这样标题栏藏了，
+  设置菜单还在工具栏里。
+- 阅读第一行：fix33 已经把 "阅读" 标题栏藏了，装上 fix33 后阅读
+  第一行就是标签栏（浏览/影视/阅读），跟影视一样。标签栏本身
+  两边都是 MainTabs.buildTabBar 同一个做法，只是颜色参数不同
+  （影视用 SpiderTheme.topBg，阅读用 ReadTheme.CARD，都是近黑，
+  肉眼基本看不出差别）。如果装上 fix33+fix34 后阅读第一行还跟
+  影视不一样，截个图发来，我再对。
+- 校验：XML 合规；btnMenu 在布局/库/App 里各有 1/4/2 处；
+  openOptionsMenu 已接线；阅读包 + MainTabs 真 javac 全过。

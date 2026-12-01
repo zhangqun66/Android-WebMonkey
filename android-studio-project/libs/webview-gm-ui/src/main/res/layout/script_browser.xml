@@ -55,6 +55,17 @@
             android:text="↻"
             android:textSize="22sp"
             android:textColor="#B0B0B0" />
+
+        <!-- 菜单（⋮）：标题栏藏了之后，浏览器设置菜单就靠它了 -->
+        <TextView
+            android:id="@+id/btnMenu"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:text="⋮"
+            android:textSize="22sp"
+            android:textColor="#B0B0B0" />
     </LinearLayout>
 
     <View
