@@ -26,6 +26,10 @@
         android:title="@string/menu_spider">
     </item>
     <item
+        android:id="@+id/menu_reading"
+        android:title="@string/menu_reading">
+    </item>
+    <item
         android:id="@+id/menu_database_backup"
         android:title="@string/menu_database_backup">
     </item>

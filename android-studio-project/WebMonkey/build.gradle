@@ -143,6 +143,16 @@ dependencies {
   // dev.jdtech.mpv.MPVLib（@JvmStatic create，Java 直调），不依赖
   // AndroidX，不用加 Kotlin 插件。
   implementation 'io.github.midasvo:libmpv:1.4.0'
+
+  // 完整阅读解析（ReadRule）：Jayway JsonPath 全语法 + JsoupXpath 全语法。
+  // 和 refgd/legado 用的版本一致：json-path 2.10.0、JsoupXpath 2.5.3，
+  // 都是纯 Java，不引 Kotlin/AndroidX/协程。
+  implementation 'com.jayway.jsonpath:json-path:2.10.0'
+  implementation 'cn.wanghaomiao:JsoupXpath:2.5.3'
+  // 第二阶段 JS（ReadJs）：Legado 原版同款 Rhino 1.7.14，纯 Java，
+  // 跑 @js: 规则，不引 Kotlin/AndroidX。
+  implementation 'org.mozilla:rhino:1.7.14'
+  implementation 'org.jsoup:jsoup:1.15.3'
 }
 
 // 第 2 期：Chaquopy（Python）配置。Python 版本钉在 3.10（Chaquopy 17.2 的默认版本，

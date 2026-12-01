@@ -1,0 +1,179 @@
+package com.github.warren_bank.webmonkey.reading;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.github.warren_bank.webmonkey.spider.SpiderLog;
+import com.github.warren_bank.webmonkey.spider.SpiderTheme;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * ReadingDetailActivity：书详情 + 目录。进页先按书源的 ruleBookInfo
+ * 补简介/目录地址，再按 ruleToc 拉目录；本地书直接用自带的章节。
+ */
+public class ReadingDetailActivity extends Activity {
+    private ReadBook book;
+    private List<ReadBook.ReadChapter> chapters = new ArrayList<ReadBook.ReadChapter>();
+    private List<String> labels = new ArrayList<String>();
+    private ArrayAdapter<String> adapter;
+    private TextView tvInfo;
+    private Button btnRead;
+    private Button btnShelf;
+
+    private static int dp(Activity a, int v) {
+        return Math.round(v * a.getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        book = (ReadBook) getIntent().getSerializableExtra("book");
+        if (book == null) {
+            finish();
+            return;
+        }
+        final SpiderTheme theme = SpiderTheme.load(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(theme.bg);
+        int pad = dp(this, 12);
+        root.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this);
+        title.setText(book.name);
+        title.setTextSize(20);
+        title.setTextColor(theme.text);
+        root.addView(title);
+        tvInfo = new TextView(this);
+        tvInfo.setTextColor(theme.textSub);
+        tvInfo.setTextSize(14);
+        root.addView(tvInfo);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        btnRead = new Button(this);
+        btnRead.setText("开始阅读");
+        btnRead.setTextColor(theme.text);
+        btnRead.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
+        btnRead.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        btnRead.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openRead(0);
+            }
+        });
+        btnShelf = new Button(this);
+        btnShelf.setText("加入书架");
+        btnShelf.setTextColor(theme.text);
+        btnShelf.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
+        btnShelf.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        btnShelf.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ReadStore.addToShelf(ReadingDetailActivity.this, book);
+                Toast.makeText(ReadingDetailActivity.this, "已加入书架", Toast.LENGTH_SHORT).show();
+            }
+        });
+        row.addView(btnRead);
+        row.addView(btnShelf);
+        root.addView(row);
+        ListView listView = new ListView(this);
+        adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
+        listView.setAdapter(adapter);
+        listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                openRead(position);
+            }
+        });
+        root.addView(listView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        showInfo();
+        loadToc();
+    }
+
+    private void showInfo() {
+        StringBuilder sb = new StringBuilder();
+        if (book.author != null && book.author.length() > 0) sb.append("作者：").append(book.author).append("\n");
+        if (book.sourceName != null && book.sourceName.length() > 0) sb.append("书源：").append(book.sourceName).append("\n");
+        if (book.intro != null && book.intro.length() > 0) sb.append("\n").append(book.intro);
+        tvInfo.setText(sb.toString());
+    }
+
+    private void openRead(int chapter) {
+        if (chapters != null && !chapters.isEmpty()) book.chapters = chapters;
+        Intent in = new Intent(this, ReadBookActivity.class);
+        in.putExtra("book", book);
+        in.putExtra("chapter", chapter);
+        startActivity(in);
+    }
+
+    private void loadToc() {
+        if (book.local) {
+            chapters = book.chapters;
+            showChapters();
+            return;
+        }
+        labels.clear();
+        labels.add("正在拉目录…");
+        adapter.notifyDataSetChanged();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ReadSource src = findSource(book.sourceUrl);
+                    if (src == null) throw new Exception("找不到该书的书源");
+                    ReadBook detailed = ReadEngine.detail(src, book);
+                    final List<ReadBook.ReadChapter> toc = ReadEngine.toc(src, detailed);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            book.intro = detailed.intro;
+                            book.tocUrl = detailed.tocUrl;
+                            if (detailed.coverUrl != null && detailed.coverUrl.length() > 0) book.coverUrl = detailed.coverUrl;
+                            showInfo();
+                            chapters = toc;
+                            book.chapters = toc;
+                            showChapters();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    SpiderLog.log("native reading toc fail book=" + book.name + " err=" + t);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            labels.clear();
+                            labels.add("目录拉取失败：" + t.getMessage());
+                            adapter.notifyDataSetChanged();
+                            Toast.makeText(ReadingDetailActivity.this, "目录失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showChapters() {
+        labels.clear();
+        for (int i = 0; i < chapters.size(); i++) labels.add(chapters.get(i).name);
+        if (labels.isEmpty()) labels.add("没有目录");
+        adapter.notifyDataSetChanged();
+    }
+
+    private ReadSource findSource(String url) {
+        List<ReadSource> list = ReadStore.loadSources(this);
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).url.equals(url)) return list.get(i);
+        }
+        return null;
+    }
+}

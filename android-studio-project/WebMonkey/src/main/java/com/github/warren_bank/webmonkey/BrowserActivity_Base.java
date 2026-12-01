@@ -4,6 +4,7 @@ import com.github.warren_bank.webmonkey.file_input.CaptureImageFileHelper;
 import com.github.warren_bank.webmonkey.file_input.InputFileHelper;
 import com.github.warren_bank.webmonkey.settings.SettingsActivity;
 import com.github.warren_bank.webmonkey.spider.SpiderHomeActivity;
+import com.github.warren_bank.webmonkey.reading.ReadingHomeActivity;
 import com.github.warren_bank.webmonkey.spider.SpiderLine;
 import com.github.warren_bank.webmonkey.spider.SpiderSheet;
 import com.github.warren_bank.webmonkey.spider.SpiderTheme;
@@ -108,6 +109,11 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
           });
         }
       }).start();
+      return true;
+    } else if (item.getItemId() == R.id.menu_reading) {
+      // 轻量阅读模块：菜单「阅读」直接进书架，不用选线路。
+      Intent in = new Intent(BrowserActivity_Base.this, ReadingHomeActivity.class);
+      startActivity(in);
       return true;
     } else if (item.getItemId() == R.id.menu_database_backup) {
       BackupRestoreHelper.chooseBackupFile(BrowserActivity_Base.this, getDbFilename());

@@ -1,0 +1,509 @@
+package com.github.warren_bank.webmonkey.reading;
+
+import com.github.warren_bank.webmonkey.spider.SpiderLog;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * ReadEngine：阅读模块的书源解析引擎，Java 8、无 lambda、无 AndroidX。
+ *
+ * 完整移植（纯 Java，不引 Kotlin/AndroidX，见 ReadRule）：
+ *  - 搜索 / 详情 / 目录 / 正文 / 发现五步，每步都是：按模板拼 URL（支持 GET 和
+ *    searchUrl 里 ",{\"method\":\"POST\",\"body\":...}" 这种 Legado 写法，
+ *    body 里 searchKey / searchPage 会被替换），发请求，拿回 JSON 或 HTML，
+ *    再按规则取字段。
+ *  - 规则语法见 ReadRule：@json:/@css:/@xpath:/@regex: 前缀、&&/||/%%
+ *    组合、{{...}} 内嵌规则、Jayway JsonPath 全语法、JsoupXpath 全语法、
+ *    replaceRegex 替换、nextTocUrl/nextContentUrl 下一页。
+ *  - JS 见 ReadJs（第二阶段）：@js: 用 Rhino 跑，java.ajax/connect、
+ *    source/book/chapter 的 get/put、base64/hex/md5 等都接了；
+ *    不支持 webJs/webView（要 WebView 跑页面）。
+ *  - 登录：书源有 loginUrl + loginCheckJs 时先跑检查 JS，失败就先请求
+ *    一次 loginUrl 再继续；loginUi（要弹 WebView 登录页）不支持。
+ *
+ * 网络用 HttpURLConnection（和 SpiderCms 同一套做法），不引 OkHttp，
+ * 避免和 catvod 的 okhttp 3.12 版本纠缠；Jsoup 用 catvod 已带进来的
+ * org.jsoup:jsoup:1.15.3（api 依赖，app 模块可直接用）。
+ */
+public class ReadEngine {
+    private static final String DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+    private static final int TIMEOUT_MS = 15000;
+    private static final int MAX_BODY = 8 * 1024 * 1024;
+
+    public static void checkSupported(String rule) throws Exception {
+        ReadRule.checkSupported(rule);
+    }
+
+    /** 登录检查：有 loginCheckJs 就跑一次，返回 false/空就先请求 loginUrl 再继续。 */
+    public static void loginIfNeeded(ReadSource src) throws Exception {
+        if (src == null || src.loginCheckJs == null || src.loginCheckJs.trim().length() == 0) return;
+        if (src.loginUi != null && src.loginUi.trim().length() > 0) {
+            throw new UnsupportedOperationException("该书源要 WebView 登录（loginUi），当前版暂不支持");
+        }
+        ReadJs.setContext(src, null, null);
+        try {
+            String ok = ReadJs.evalToString(src.loginCheckJs, "", src.url);
+            if (ok == null || ok.trim().length() == 0 || "false".equalsIgnoreCase(ok.trim())) {
+                if (src.loginUrl != null && src.loginUrl.trim().length() > 0) {
+                    fetch(src, src.loginUrl, "", 1);
+                }
+            }
+        } finally {
+            ReadJs.clearContext();
+        }
+    }
+
+    /** 发请求。urlTemplate 里可含 searchKey / {{searchPage}} / {{page}} 占位，<js>...</js> 先跑 JS。 */
+    public static String fetch(ReadSource src, String urlTemplate, String keyword, int page) throws Exception {
+        String spec = urlTemplate == null ? "" : urlTemplate.trim();
+        if (spec.contains("<js>")) {
+            spec = ReadJs.evalUrlJs(spec, src == null ? "" : src.url);
+        }
+        spec = spec.replace("searchKey", keyword == null ? "" : URLEncoder.encode(keyword, "UTF-8"));
+        spec = spec.replace("{{searchPage}}", String.valueOf(page));
+        spec = spec.replace("{{page}}", String.valueOf(page));
+        spec = spec.replace("searchPage", String.valueOf(page));
+        String url = spec;
+        String method = "GET";
+        String body = null;
+        String contentType = "application/json";
+        // Legado 写法：url,{"method":"POST","body":{...}}
+        int comma = spec.indexOf(",{");
+        if (comma > 0) {
+            url = spec.substring(0, comma).trim();
+            try {
+                JSONObject opt = new JSONObject(spec.substring(comma + 1));
+                method = opt.optString("method", "GET");
+                if (opt.has("body")) {
+                    Object b = opt.get("body");
+                    body = b instanceof JSONObject || b instanceof JSONArray ? b.toString() : String.valueOf(b);
+                    body = body.replace("searchKey", keyword == null ? "" : keyword);
+                    body = body.replace("{{searchPage}}", String.valueOf(page));
+                }
+                if (opt.has("contentType")) contentType = opt.optString("contentType");
+            } catch (Throwable ignored) {
+            }
+        }
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(TIMEOUT_MS);
+            conn.setRequestMethod(method);
+            conn.setRequestProperty("User-Agent", DEFAULT_UA);
+            conn.setRequestProperty("Accept", "application/json, text/html, */*; q=0.01");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            applyHeader(src, conn);
+            if ("POST".equalsIgnoreCase(method) && body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", contentType);
+                byte[] data = body.getBytes("UTF-8");
+                conn.setRequestProperty("Content-Length", String.valueOf(data.length));
+                OutputStream os = conn.getOutputStream();
+                os.write(data);
+                os.flush();
+                os.close();
+            }
+            int code = conn.getResponseCode();
+            in = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+            byte[] data = readAll(in, MAX_BODY);
+            String charset = "UTF-8";
+            String ct = conn.getContentType();
+            if (ct != null) {
+                Matcher m = Pattern.compile("charset=([^;]+)").matcher(ct);
+                if (m.find()) charset = m.group(1).trim();
+            }
+            String text = data == null ? "" : new String(data, charset);
+            if (text.startsWith("\uFEFF")) text = text.substring(1);
+            if (code < 200 || code >= 400) throw new Exception("HTTP " + code);
+            return text;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** 书源 header 字段：支持 JSON {"User-Agent":"..."}，也支持 "Key: Value" 多行。 */
+    private static void applyHeader(ReadSource src, HttpURLConnection conn) {
+        if (src == null || src.header == null) return;
+        String h = src.header.trim();
+        if (h.length() == 0) return;
+        try {
+            if (h.startsWith("{")) {
+                JSONObject o = new JSONObject(h);
+                JSONArray keys = o.names();
+                if (keys != null) {
+                    for (int i = 0; i < keys.length(); i++) {
+                        String k = keys.getString(i);
+                        conn.setRequestProperty(k, o.optString(k, ""));
+                    }
+                }
+                return;
+            }
+            for (String line : h.split("\n")) {
+                int idx = line.indexOf(':');
+                if (idx > 0) conn.setRequestProperty(line.substring(0, idx).trim(), line.substring(idx + 1).trim());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static byte[] readAll(InputStream in, int max) throws Exception {
+        if (in == null) return new byte[0];
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        int total = 0;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > max) throw new Exception("响应过大");
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    public static boolean isJson(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        return t.startsWith("{") || t.startsWith("[");
+    }
+
+    /** 简单 JsonPath：$.a.b、$.a[0]、$.a[*]、a.b。返回 JSONObject / JSONArray / String / null。 */
+    public static Object jsonPath(Object root, String rule) {
+        if (root == null || rule == null) return null;
+        String r = rule.trim();
+        if (r.length() == 0) return root;
+        if (r.startsWith("$")) r = r.substring(1);
+        if (r.startsWith(".")) r = r.substring(1);
+        if (r.length() == 0) return root;
+        Object cur = root;
+        for (String part : r.split("\\.")) {
+            if (cur == null) return null;
+            // a[0] / a[*]
+            Matcher m = Pattern.compile("^([^\\[\\]]+)(\\[(\\d+|\\*)\\])?$").matcher(part);
+            if (!m.find()) return null;
+            String key = m.group(1);
+            String idx = m.group(3);
+            if (cur instanceof JSONObject) {
+                cur = ((JSONObject) cur).opt(key);
+            } else {
+                return null;
+            }
+            if (idx != null && cur instanceof JSONArray) {
+                JSONArray a = (JSONArray) cur;
+                if ("*".equals(idx)) {
+                    // [*] 后面还有字段时在外层处理不了，这里直接返回数组本身
+                    return a;
+                }
+                int i = Integer.parseInt(idx);
+                cur = (i >= 0 && i < a.length()) ? a.opt(i) : null;
+            }
+        }
+        return cur;
+    }
+
+    public static String jsonString(Object root, String rule) {
+        Object v = jsonPath(root, rule);
+        if (v == null) return "";
+        if (v instanceof JSONArray) {
+            JSONArray a = (JSONArray) v;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < a.length(); i++) {
+                if (i > 0) sb.append("\n");
+                sb.append(String.valueOf(a.opt(i)));
+            }
+            return sb.toString();
+        }
+        return String.valueOf(v);
+    }
+
+    /** HTML 规则：CSS 选择器，可带 @text/@href/@src/@html；"##" 后面的丢弃。 */
+    public static String htmlString(String html, String baseUrl, String rule) {
+        if (html == null || rule == null) return "";
+        String r = rule.trim();
+        if (r.length() == 0) return Jsoup.parse(html).text();
+        int hash = r.indexOf("##");
+        if (hash >= 0) r = r.substring(0, hash).trim();
+        String attr = "text";
+        int at = r.lastIndexOf('@');
+        if (at > 0) {
+            attr = r.substring(at + 1).trim();
+            r = r.substring(0, at).trim();
+        }
+        try {
+            Document doc = Jsoup.parse(html, baseUrl == null ? "" : baseUrl);
+            Elements els = doc.select(r);
+            if (els.isEmpty()) return "";
+            Element el = els.first();
+            if ("href".equals(attr) || "src".equals(attr)) return el.absUrl(attr);
+            if ("html".equals(attr)) return el.html();
+            if ("text".equals(attr)) return el.text();
+            return el.attr(attr);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static List<Element> htmlList(String html, String baseUrl, String rule) {
+        List<Element> out = new ArrayList<Element>();
+        if (html == null || rule == null) return out;
+        String r = rule.trim();
+        int hash = r.indexOf("##");
+        if (hash >= 0) r = r.substring(0, hash).trim();
+        int at = r.lastIndexOf('@');
+        if (at > 0) r = r.substring(0, at).trim();
+        try {
+            Document doc = Jsoup.parse(html, baseUrl == null ? "" : baseUrl);
+            out.addAll(doc.select(r));
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** 取单个字段：走 ReadRule（@json/@css/@xpath/@regex、&&/||、{{...}} 内嵌）。 */
+    public static String field(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl) throws Exception {
+        ReadRule.checkSupported(rule);
+        if (rule == null || rule.trim().length() == 0) return "";
+        String r = ReadRule.firstSegment(rule);
+        if (isJson(body) && jsonRoot != null) {
+            return ReadRule.evalString(body, baseUrl, r, jsonRoot, htmlEl);
+        }
+        if (htmlEl != null) {
+            return ReadRule.evalString(body, baseUrl, r, jsonRoot, htmlEl);
+        }
+        return ReadRule.evalString(body, baseUrl, r, jsonRoot, null);
+    }
+
+    /** 字段规则取完后应用 replaceRegex（字段级替换，格式同 ReadRule.applyReplace）。 */
+    public static String fieldWithReplace(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl, String replaceRegex) throws Exception {
+        return ReadRule.applyReplace(field(body, baseUrl, rule, jsonRoot, htmlEl), replaceRegex);
+    }
+
+    public static Object parseJson(String body) throws Exception {
+        String t = body.trim();
+        if (t.startsWith("[")) return new JSONArray(t);
+        return new JSONObject(t);
+    }
+
+    public static String resolveUrl(String base, String url) {
+        if (url == null || url.length() == 0) return "";
+        url = url.trim();
+        if (url.startsWith("http://") || url.startsWith("https://")) return url;
+        if (url.startsWith("//")) return "https:" + url;
+        try {
+            return new URL(new URL(base), url).toString();
+        } catch (Throwable ignored) {
+            return url;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 四步解析：搜索 / 详情 / 目录 / 正文
+    // ---------------------------------------------------------------------------------------------
+
+    public static List<ReadBook> search(ReadSource src, String keyword, int page) throws Exception {
+        if (src.searchUrl == null || src.searchUrl.trim().length() == 0) {
+            throw new Exception("该书源没有 searchUrl");
+        }
+        ReadJs.setContext(src, null, null);
+        loginIfNeeded(src);
+        ReadJs.setContext(src, null, null);
+        String body = fetch(src, src.searchUrl, keyword, page);
+        String listRule = ReadSource.ruleString(src.ruleSearch, "bookList");
+        checkSupported(listRule);
+        List<ReadBook> out = new ArrayList<ReadBook>();
+        Object jsonRoot = null;
+        if (isJson(body)) jsonRoot = parseJson(body);
+        for (Object itemObj : ReadRule.evalList(body, src.url, listRule, jsonRoot)) {
+            ReadBook b = new ReadBook();
+            ReadJs.setContext(src, b, null);
+            if (itemObj instanceof JSONObject) {
+                JSONObject item = (JSONObject) itemObj;
+                b.name = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), item, null);
+                b.author = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "author"), item, null);
+                b.intro = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "intro"), item, null);
+                b.coverUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "coverUrl"), item, null));
+                b.bookUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), item, null));
+            } else if (itemObj instanceof Element) {
+                Element el = (Element) itemObj;
+                b.name = field(body, src.url, ReadSource.ruleString(src.ruleSearch, "name"), null, el);
+                b.author = field(body, src.url, ReadSource.ruleString(src.ruleSearch, "author"), null, el);
+                b.intro = field(body, src.url, ReadSource.ruleString(src.ruleSearch, "intro"), null, el);
+                b.coverUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleSearch, "coverUrl"), null, el));
+                b.bookUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleSearch, "bookUrl"), null, el));
+            } else if (itemObj != null) {
+                b.name = String.valueOf(itemObj);
+            }
+            b.sourceUrl = src.url;
+            b.sourceName = src.name;
+            if (b.name.length() > 0 && b.bookUrl.length() > 0) out.add(b);
+        }
+        SpiderLog.log("native reading search src=" + src.name + " key=" + keyword + " results=" + out.size());
+        return out;
+    }
+
+    /** 发现页：按 exploreUrl + ruleExplore 取书单，复用 search 的字段解析。 */
+    public static List<ReadBook> explore(ReadSource src, String exploreUrl) throws Exception {
+        if (src.ruleExplore == null) throw new Exception("该书源没有 ruleExplore");
+        String url = exploreUrl == null || exploreUrl.length() == 0 ? src.exploreUrl : exploreUrl;
+        if (url == null || url.trim().length() == 0) throw new Exception("该书源没有 exploreUrl");
+        ReadJs.setContext(src, null, null);
+        String body = fetch(src, url, "", 1);
+        String listRule = ReadSource.ruleString(src.ruleExplore, "bookList");
+        if (listRule.length() == 0) listRule = ReadSource.ruleString(src.ruleSearch, "bookList");
+        List<ReadBook> out = new ArrayList<ReadBook>();
+        Object jsonRoot = null;
+        if (isJson(body)) jsonRoot = parseJson(body);
+        for (Object itemObj : ReadRule.evalList(body, src.url, listRule, jsonRoot)) {
+            ReadBook b = new ReadBook();
+            ReadJs.setContext(src, b, null);
+            if (itemObj instanceof JSONObject) {
+                JSONObject item = (JSONObject) itemObj;
+                b.name = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "name"), item, null);
+                b.author = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "author"), item, null);
+                b.intro = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "intro"), item, null);
+                b.coverUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "coverUrl"), item, null));
+                b.bookUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "bookUrl"), item, null));
+            } else if (itemObj instanceof Element) {
+                Element el = (Element) itemObj;
+                b.name = field(body, src.url, ReadSource.ruleString(src.ruleExplore, "name"), null, el);
+                b.author = field(body, src.url, ReadSource.ruleString(src.ruleExplore, "author"), null, el);
+                b.intro = field(body, src.url, ReadSource.ruleString(src.ruleExplore, "intro"), null, el);
+                b.coverUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleExplore, "coverUrl"), null, el));
+                b.bookUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleExplore, "bookUrl"), null, el));
+            }
+            b.sourceUrl = src.url;
+            b.sourceName = src.name;
+            if (b.name.length() > 0 && b.bookUrl.length() > 0) out.add(b);
+        }
+        return out;
+    }
+
+    /** 详情页：补全简介/封面/目录地址；规则缺失时原值不动。 */
+    public static ReadBook detail(ReadSource src, ReadBook book) throws Exception {
+        if (book.bookUrl == null || book.bookUrl.length() == 0) return book;
+        if (src.ruleBookInfo == null) return book;
+        ReadJs.setContext(src, book, null);
+        String body = fetch(src, book.bookUrl, "", 1);
+        String tocRule = ReadSource.ruleString(src.ruleBookInfo, "tocUrl");
+        Object jsonRoot = null;
+        if (isJson(body)) jsonRoot = parseJson(body);
+        String v;
+        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "name"), jsonRoot, null);
+        if (v.length() > 0) book.name = v;
+        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "author"), jsonRoot, null);
+        if (v.length() > 0) book.author = v;
+        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "intro"), jsonRoot, null);
+        if (v.length() > 0) book.intro = v;
+        v = ReadRule.evalString(body, book.bookUrl, ReadSource.ruleString(src.ruleBookInfo, "coverUrl"), jsonRoot, null);
+        if (v.length() > 0) book.coverUrl = resolveUrl(book.bookUrl, v);
+        v = ReadRule.evalString(body, book.bookUrl, tocRule, jsonRoot, null);
+        if (v.length() > 0) book.tocUrl = resolveUrl(book.bookUrl, v);
+        if (book.tocUrl == null || book.tocUrl.length() == 0) book.tocUrl = book.bookUrl;
+        return book;
+    }
+
+    public static List<ReadBook.ReadChapter> toc(ReadSource src, ReadBook book) throws Exception {
+        String url = (book.tocUrl != null && book.tocUrl.length() > 0) ? book.tocUrl : book.bookUrl;
+        ReadJs.setContext(src, book, null);
+        List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
+        // nextTocUrl 下一页目录，最多跟 5 页，避免死循环
+        String nextUrl = url;
+        for (int p = 0; p < 5 && nextUrl != null && nextUrl.length() > 0; p++) {
+            String body = fetch(src, nextUrl, "", 1);
+            String listRule = ReadSource.ruleString(src.ruleToc, "chapterList");
+            checkSupported(listRule);
+            Object jsonRoot = null;
+            if (isJson(body)) jsonRoot = parseJson(body);
+            for (Object itemObj : ReadRule.evalList(body, nextUrl, listRule, jsonRoot)) {
+                ReadBook.ReadChapter c = new ReadBook.ReadChapter();
+                if (itemObj instanceof JSONObject) {
+                    JSONObject item = (JSONObject) itemObj;
+                    c.name = ReadRule.evalString(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), item, null);
+                    c.url = resolveUrl(nextUrl, ReadRule.evalString(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), item, null));
+                } else if (itemObj instanceof Element) {
+                    Element el = (Element) itemObj;
+                    c.name = field(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el);
+                    c.url = resolveUrl(nextUrl, field(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el));
+                }
+                if (c.name.length() > 0 && c.url.length() > 0) out.add(c);
+            }
+            String nextRule = ReadSource.ruleString(src.ruleToc, "nextTocUrl");
+            String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, jsonRoot, null) : "";
+            nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+            if (nextUrl.equals(url)) break;
+        }
+        return out;
+    }
+
+    /** 正文：返回纯文本段落，<br>/<p> 换行保留；规则为空时取全文。支持 replaceRegex 和 nextContentUrl 下一页。 */
+    public static String content(ReadSource src, ReadBook.ReadChapter chapter) throws Exception {
+        String rule = ReadSource.ruleString(src.ruleContent, "content");
+        checkSupported(rule);
+        ReadJs.setContext(src, null, chapter);
+        String replaceRegex = ReadSource.ruleString(src.ruleContent, "replaceRegex");
+        String nextRule = ReadSource.ruleString(src.ruleContent, "nextContentUrl");
+        StringBuilder all = new StringBuilder();
+        String nextUrl = chapter.url;
+        for (int p = 0; p < 5 && nextUrl != null && nextUrl.length() > 0; p++) {
+            String body = fetch(src, nextUrl, "", 1);
+            String part;
+            if (isJson(body)) {
+                Object root = parseJson(body);
+                String v = ReadRule.evalString(body, nextUrl, rule, root, null);
+                part = v.length() > 0 ? v : body;
+                if (all.length() > 0) all.append("\n");
+                all.append(part);
+                String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, root, null) : "";
+                nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+                continue;
+            }
+            if (rule.length() == 0) {
+                part = Jsoup.parse(body).text();
+            } else {
+                // CSS / XPath / Regex 统一走 ReadRule，取第一块 HTML 再转文本
+                String html = ReadRule.evalHtml(body, nextUrl, rule, null);
+                if (html.length() == 0) {
+                    Document doc = Jsoup.parse(body, nextUrl);
+                    Elements els = doc.select(ReadRule.firstSegment(rule));
+                    if (els.isEmpty()) return all.length() > 0 ? all.toString() : "";
+                    html = els.first().html();
+                }
+                html = html.replaceAll("(?i)<br[^>]*>", "\n");
+                html = html.replaceAll("(?i)</p>\\s*<p[^>]*>", "\n\n");
+                html = html.replaceAll("(?i)<p[^>]*>", "");
+                html = html.replaceAll("(?i)</p>", "\n\n");
+                part = Jsoup.parse(html).text();
+                String whole = Jsoup.parse(html).wholeText();
+                if (whole != null && whole.trim().length() > part.length()) part = whole.trim();
+            }
+            if (all.length() > 0) all.append("\n");
+            all.append(part.trim());
+            String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, null, null) : "";
+            nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+        }
+        return ReadRule.applyReplace(all.toString().trim(), replaceRegex);
+    }
+}

@@ -1,0 +1,108 @@
+# Phase 12：阅读模块（菜单「阅读」，在影视下面）— 完整解析引擎移植
+
+## 背景
+
+用户要把开源阅读整合进来，确认用 `refgd/legado`（阅读R，Legado 的 fork）。
+`gedoor/legado` 上游已删库，只剩公告，没法直接用；`refgd/legado` 代码是全的，
+但它是 Kotlin 2.3.10、AGP 8.13.2、compileSdk 36、全套 AndroidX、Room 等，
+和 WebMonkey（Java 8、无 AndroidX、无 Kotlin、AGP 9.1.1、compileSdk 37、
+老式 buildscript）硬拼等于把两个完整 App 合成一个，冲突大、包体大。
+用户后来明确：轻量版解析不全没意义，要把完整解析引擎整个搬过来。
+所以改为纯 Java 移植：不引 Kotlin/AndroidX/协程，把 Legado 解析核心
+（AnalyzeRule / AnalyzeByJSoup / AnalyzeByJSonPath / AnalyzeByXPath /
+AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
+重写进 `ReadRule` + `ReadEngine`，分两阶段做。
+
+## 改了什么
+
+### 入口（3 处）
+- `res/values/strings.xml`：加 `menu_reading` = “阅读”。
+- `res/menu/impl_menu.xml`：在 `menu_spider`（影视）下面加 `menu_reading`。
+- `BrowserActivity_Base.java`：`onOptionsItemSelected` 里 `menu_reading`
+  直接进 `ReadingHomeActivity`（不用选线路，和影视不同）。
+- `AndroidManifest.xml`：注册 5 个阅读 Activity。
+
+### 新代码（`.../webmonkey/reading/`，Java 8、无 lambda、无 AndroidX）
+- `ReadSource.java`：书源模型，兼容 Legado JSON 字段
+  bookSourceUrl/Name/Group/Type、searchUrl/exploreUrl/header/enabled、
+  loginUrl/loginUi/loginCheckJs、
+  ruleSearch/ruleBookInfo/ruleToc/ruleContent/ruleExplore（对象或 JSON 字符串都接受）。
+  `parseMany()` 接受单个对象或数组。
+- `ReadBook.java`：书 + 章节模型（Serializable，Activity 间 Intent 传）。
+- `ReadStore.java`：SharedPreferences "reading" 存书源 / 书架 / 阅读进度 /
+  字号，不建数据库、不引 Room。
+- `ReadRule.java`（新增，完整移植第一阶段）：Legado 规则语法。
+  @json:/@css:/@xpath:/@regex: 前缀（不写前缀按内容自动判断：$. 走 JSON、
+  // 走 XPath，其余走 CSS）；&&/||/%% 组合（括号/引号内不切）；
+  {{...}} 内嵌规则；Jayway JsonPath 全语法；JsoupXpath 全语法；
+  @text/@href/@src/@html/@attr 后缀；replaceRegex（每行“正则##替换”）；
+  字段规则里的 "规则1##规则2" 只取第一段。
+- `ReadEngine.java`：五步解析（搜索/详情/目录/正文/发现）。
+  网络用 HttpURLConnection（和 SpiderCms 同一套做法）；
+  搜索/详情/目录/正文都走 ReadRule，不再是轻量版的简单 JsonPath/CSS；
+  目录和正文支持 nextTocUrl / nextContentUrl 下一页（最多跟 5 页防死循环）；
+  正文支持 ruleContent.replaceRegex；发现页用 exploreUrl + ruleExplore。
+  searchUrl 支持 Legado 的 `url,{"method":"POST","body":...}` 写法，
+  body 里的 searchKey / searchPage 会替换；
+  相对链接按书源/当前页补全；正文 <br>/<p> 换行保留。
+  依赖：Jsoup 1.15.3（和 catvod 同版本）+ Jayway json-path 2.10.0
+  + JsoupXpath 2.5.3（都是纯 Java，和 Legado 用的版本一致），
+  显式加进 WebMonkey 的 build.gradle。
+- `ReadJs.java`（新增，第二阶段）：@js: 用 Rhino 1.7.14 跑，java.ajax/
+  connect/get/post、source/book/chapter 的 get/put、base64/hex/md5/
+  urlEncode/timeFormat、@put:/@get: 变量、<js> URL、loginUrl +
+  loginCheckJs 都接了；loginUi / webJs / webView 不支持。
+  依赖：org.mozilla:rhino:1.7.14（纯 Java，和 Legado 同款引擎）。
+- `ReadingHomeActivity.java`：书架首页。书架列表（点书继续读、长按继续读/
+  看目录/移除）、搜索框、书源、导入本地 TXT。
+- `ReadingSearchActivity.java`：多书源并行搜索，结果陆续追加，点一本进详情。
+- `ReadingDetailActivity.java`：书详情 + 目录。进页按 ruleBookInfo 补简介/
+  目录地址，再按 ruleToc 拉目录；本地书直接用自带章节。
+- `ReadBookActivity.java`：阅读页。ScrollView + TextView 滚动阅读，
+  上一章/下一章/目录/字号 +/-，换章自动存进度。
+- `ReadingSourceActivity.java`：书源管理。粘贴 Legado 格式 JSON 导入，
+  点一条启用/停用，长按删除；用了 JS 规则的书源导入时提示。
+- `ReadLocalTxt.java`：本地 TXT 按“第X章/回/节”分章，正文存
+  getFilesDir()/reading/ 下，章节只记起止偏移，读时现取。
+
+## 明确不支持（第二阶段后仍剩下的边界）
+- 书源规则里的 webJs / webView（要 WebView 跑页面 JS，本模块没有
+  WebView 登录流程）：遇到就报错 + Toast，不静默失败。导入时也会提示
+  有几个书源用了 webJs/webView。
+- @js: 已接（第二阶段，见 ReadJs）：用 Legado 原版同款 Rhino 1.7.14
+  跑，java.ajax/connect/get/post、source/book/chapter 的 get/put、
+  base64/hex/md5/urlEncode/timeFormat、@put:/@get: 变量、<js> URL、
+  loginUrl + loginCheckJs 都接了；loginUi（要弹 WebView 登录页）
+  不支持。JS 执行 15 秒超时中断，避免死循环卡住搜索线程。
+  注意：没用 QuickJS——项目里的 QuickJS wrapper 只被 catvod 的 jar
+  内部用，Java 侧没有公开桥接 API，而 Legado 的 JS 本来就是按 Rhino
+  的 Java 互调写的，用 Rhino 才能原样跑。
+- 不支持音频书、漫画、视频、RSS、订阅、AI、EPUB（只支持 TXT 本地导入）。
+- 阅读页是滚动阅读，不做仿真翻页；没有夜间模式以外的主题切换，
+  颜色走 SpiderTheme（和影视页一致）。
+- 不内置任何书源：第一次用书架是空的，用户自己导入书源 JSON，
+  或导入本地 TXT。
+
+## 验收清单
+1. 主菜单里影视下面有“阅读”，点进去是书架页。
+2. 书源页粘贴一个 Legado 格式 JSON（不含 JS 规则的）能导入，列表里出现，
+   点一下能启用/停用，长按能删除。
+3. 书架页搜书名，多书源能出结果，点一本进详情，目录能拉出来。
+4. 详情页点“开始阅读”能读正文，上一章/下一章能切，字号 +/- 生效，
+   退出再进能从上次章节继续。
+5. 导入一个本地 TXT，能分章，书架里显示“（本地）”，能读。
+6. 用了 webJs/webView 规则的书源：搜索/正文会明确提示不支持，不闪退、不卡死。
+   用了 @js: 规则的书源：能正常搜、读（java.ajax/connect、加密/解密等常用写法）。
+7. 其余照旧：影视、播放器、线路、蜘蛛都不受影响。
+8. （第一阶段新增）用了 @xpath:、@json:、&&/||、{{...}}、replaceRegex、
+   nextTocUrl/nextContentUrl、发现页的书源也能解析，不只纯 CSS/简单 JSON 的能跑。
+
+## 验证
+- 本机没有 Java/Android SDK，没法本地编。照例由 Actions 验编：
+  `./gradlew assembleWithAllLanguageTranslationsWithAdBlockDebug`。
+- 代码层面已自查：新文件花括号/圆括号平衡、无 lambda、无 AndroidX、
+  Intent extra 的 key（book/chapter/keyword）和调用方一致、
+  Manifest 注册的 5 个 Activity 和类名一致。
+- 已知风险：新增的 json-path 2.10.0 和 JsoupXpath 2.5.3 是新依赖，
+  如果 Actions 报重复类（比如 json-smart / jackson 冲突）或版本冲突，
+  以日志为准再调（优先 exclude 冲突的传递依赖，不降版本）。

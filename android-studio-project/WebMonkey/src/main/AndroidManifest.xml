@@ -114,6 +114,37 @@
       android:foregroundServiceType="mediaPlayback"
       android:exported="false" />
 
+    <!-- 轻量阅读模块（refgd/legado 的书源格式子集，见 APPLY_PHASE12_READING.md） -->
+    <activity
+      android:name=".reading.ReadingHomeActivity"
+      android:label="阅读"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
+      android:name=".reading.ReadingSearchActivity"
+      android:label="阅读"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
+      android:name=".reading.ReadingDetailActivity"
+      android:label="阅读"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
+      android:name=".reading.ReadBookActivity"
+      android:label="阅读"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
+    <activity
+      android:name=".reading.ReadingSourceActivity"
+      android:label="阅读"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
     <activity
       android:name=".TestPatternActivity"
       android:label="@string/testpatternactivity_title"
