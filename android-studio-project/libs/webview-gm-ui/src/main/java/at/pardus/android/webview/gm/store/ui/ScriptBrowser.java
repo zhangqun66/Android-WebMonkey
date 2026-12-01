@@ -144,6 +144,16 @@ public class ScriptBrowser {
             return false;
           }
         });
+    // 工具栏刷新按钮：点一下重载当前页。
+    View btnReload = browser.findViewById(R.id.btnReload);
+    if (btnReload != null) {
+      btnReload.setOnClickListener(new View.OnClickListener() {
+        @Override
+        public void onClick(View v) {
+          webView.reload();
+        }
+      });
+    }
     webView.setWebViewClient(
       new ScriptBrowserWebViewClientGm(
         scriptStore,

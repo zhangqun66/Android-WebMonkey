@@ -4,12 +4,60 @@
     android:layout_height="match_parent"
     android:orientation="vertical" >
 
-    <EditText
-        android:id="@+id/addressField"
+    <!-- 工具栏：白底 + 圆角地址栏（像 Chrome 的地址栏）+ 刷新按钮 -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:imeOptions="actionGo"
-        android:inputType="textUri|textNoSuggestions" />
+        android:orientation="horizontal"
+        android:background="#FFFFFF"
+        android:gravity="center_vertical"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp" >
+
+        <!-- 圆角地址栏 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:orientation="horizontal"
+            android:background="@drawable/address_pill"
+            android:gravity="center_vertical"
+            android:paddingLeft="16dp"
+            android:paddingRight="12dp" >
+
+            <EditText
+                android:id="@+id/addressField"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@android:color/transparent"
+                android:hint="搜索或输入网址"
+                android:textColor="#202124"
+                android:textColorHint="#80868B"
+                android:textSize="15sp"
+                android:padding="0dp"
+                android:singleLine="true"
+                android:imeOptions="actionGo"
+                android:inputType="textUri|textNoSuggestions" />
+        </LinearLayout>
+
+        <!-- 刷新 -->
+        <TextView
+            android:id="@+id/btnReload"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:text="↻"
+            android:textSize="22sp"
+            android:textColor="#5F6368" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#E0E0E0" />
 
     <at.pardus.android.webview.gm.run.WebViewGm
         android:id="@+id/webView"

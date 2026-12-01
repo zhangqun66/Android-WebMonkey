@@ -554,3 +554,37 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   单机 javac 编不过是缺 Gradle 才有的东西（com.github.catvod.crawler、
   com.google.gson、生成的 R 类），不是这轮改的代码错——报错里没有一
   行提到 MainTabs/setContentView/mainTabBar。最终以 GitHub Actions 为准。
+
+## 2026-12-02 fix29：菜单去掉影视/阅读 + 浏览器界面现代化
+- 用户：标签栏已经有了，菜单里就别再放影视和阅读了，菜单留给浏览器
+  自己用；浏览器界面太土，改现代一点。
+- 菜单：app 的 impl_menu.xml 删了 menu_spider、menu_reading 两项；
+  BrowserActivity_Base 的 onOptionsItemSelected 删了对应的两个分支
+  （选线路进影视、直接进阅读），以及用不上的 import
+  （SpiderHomeActivity、ReadingHomeActivity、SpiderLine、SpiderSheet、
+  java.util.List）。SpiderTheme 的 import 留着（setContentView 里包
+  浏览器视图用它取主题色）。menu_spider/menu_reading 两个字符串还留在
+  strings.xml 里，没删（没人引用也不报错，省得动多余文件）。影视的
+  入口现在只剩顶部标签栏；阅读同理。
+- 浏览器界面：原来 script_browser.xml 里就是一个光秃秃的 EditText
+  地址栏（系统默认样式）+ WebView，难怪显土。改成现代浏览器工具栏：
+  白底工具栏（上下 8dp、左右 12dp 内边距）+ 圆角地址栏（40dp 高、
+  左右圆角 20dp 的浅灰 #F1F3F4 pill，里面是透明底 EditText，提示
+  “搜索或输入网址”，字 15sp、深灰 #202124）+ 右边一个刷新按钮
+  （↻，22sp，点一下 webView.reload()，带无边框涟漪反馈）+ 工具栏
+  下面一条 1dp 浅灰分割线，再下面才是 WebView。地址栏的 id、输入
+  方式、Go 键行为都没变，ScriptBrowser 的代码只按 id 找 EditText，
+  所以只改布局 + 加一个刷新按钮接线（ScriptBrowser.init 里
+  findViewById(R.id.btnReload) 挂点击），没动别的逻辑。
+- 新文件：libs/webview-gm-ui 的 res/drawable/address_pill.xml
+  （圆角矩形，#F1F3F4，半径 20dp）。
+- 注意：这次改到了 libs/webview-gm-ui 这个库模块（布局、drawable、
+  ScriptBrowser.java），打包时要把这三个文件也带上，pack_reading.sh
+  已加。浏览器工具栏是静态浅色（白底+浅灰 pill，像 Chrome 浅色模式），
+  没跟 SpiderTheme 的深色走——上面标签栏是深色的，工具栏白的，对比
+  明显，像个正经浏览器；如果用户想要深色工具栏，再改成代码里按主题着色。
+- 校验：javalang 两个改动 Java 文件全过；三个改动 XML 都合规；
+  菜单里没 spider/reading 了；BrowserActivity_Base 里也没引用了；
+  btnReload 在 ScriptBrowser.java 和布局里各有 1 处。阅读包 + MainTabs
+  真 javac 仍全过。ScriptBrowser/BrowserActivity_Base 单机编不过是缺
+  Gradle 才有的东西（catvod、gson、生成的 R 类），不是这轮的代码错。
