@@ -281,3 +281,11 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   详情页顶部也显示封面。封面异步下载 + 8MB 内存缓存，不加 Glide/Picasso 依赖；
   没封面地址的书只显示文字。注意：书架刷新是清掉重填同一个 list（适配器拿的
   就是这个 list 对象，重赋值会不同步）。
+
+## 2026-12-02 修复（构建失败：explore 方法重复定义）
+- fix14 构建失败：ReadEngine 里本来就有一个 explore（phase12 就写好的，
+  按 exploreUrl + ruleExplore 取书单），fix14 又加了一个同签名的 explore，
+  Java 不允许两个同名同参的方法，编译直接报错。这轮把重复的删了，留原来那个，
+  只给它补上登录（loginIfNeeded）和规则检查（checkSupported，和 search 一致）。
+  另外：本机装了 JDK 17 + 真实依赖 jar（jsoup/Rhino/json-path/JsoupXpath），
+  17 个阅读文件已通过真 javac 编译检查，不再只靠语法解析。
