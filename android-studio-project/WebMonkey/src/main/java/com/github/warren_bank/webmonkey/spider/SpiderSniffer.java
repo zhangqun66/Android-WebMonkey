@@ -2,12 +2,13 @@ package com.github.warren_bank.webmonkey.spider;
 
 import android.app.Activity;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -30,13 +31,14 @@ import java.util.Map;
  * 遇到 parse==1，先启动内部 WebView 加载这个解析页，嗅探出里面真正的
  * 媒体地址，再交给 MPV 播。
  *
- * 做法：建一个 1x1 像素的 WebView，挂在播放页的根布局里
- * （必须挂在布局里 JS 才能正常跑，不要用 GONE）；fix31 起是 VISIBLE
- * （INVISIBLE 时页面可能被 Chrome 当作 hidden，定时器会被节流；
- * 1x1 VISIBLE 肉眼基本看不见，但页面按可见处理）。用解析页的 header
- * 当初始请求头加载解析页；WebViewClient 的 shouldInterceptRequest
- * （两个签名都重写）和 shouldOverrideUrlLoading 拦截其中的媒体地址，
- * 只取第一个；45 秒没嗅到就超时。所有回调都在主线程回。
+ * 做法：建一个脱离窗口的 WebView（fix34 起，用 Application context 创建，
+ * 不加进任何布局——对标原版 ParseJob.startWeb：原版 CustomWebView 用
+ * App.get() 创建、只放进 List、从不加进布局，原版就是这么播 4kvm 的；
+ * 之前 1x1 VISIBLE 挂布局的版本在这台机上页面 30 秒都解析不完，
+ * fix33 把设置和广告拦截都对齐原版了还是走不完，就剩挂法这一处差别）。
+ * 用解析页的 header 当初始请求头加载解析页；WebViewClient 的
+ * shouldInterceptRequest（两个签名都重写）和 shouldOverrideUrlLoading
+ * 拦截其中的媒体地址，只取第一个；45 秒没嗅到就超时。所有回调都在主线程回。
  *
  * 注意：有些解析页是 JS 发请求取 JSON 再拼出地址的，网络层嗅不到那种，
  * 超时后走失败选择框——这是已知限制，见 APPLY 文档。
@@ -50,6 +52,9 @@ import java.util.Map;
  * 不拖 load 事件），补齐原版漏掉的 WebSettings + 第三方 Cookie；
  * 超时 20 秒 → 45 秒、驱动 12 次 → 30 次、探针加 30 秒第三次、
  * logUrl 上限 40 条 → 60 条。指纹日志保持 "native sniffer start v32" 不变。
+ * fix34：WebView 改成脱离窗口（Application context 创建，不加进布局，
+ * 对标原版 ParseJob.startWeb）；指纹改成 "native sniffer start v34"；
+ * 补原版的 onReceivedSslError（证书有问题也继续）。
  * Java 8、无 lambda、无 androidx。
  */
 public class SpiderSniffer {
@@ -179,7 +184,18 @@ public class SpiderSniffer {
     public void start(final String url, final Map<String, String> headers) {
         if (destroyed || done) return;
         try {
-            webView = new WebView(activity);
+            // fix34：脱离窗口的 WebView——对标原版 ParseJob.startWeb：
+            // 原版 CustomWebView 用 App.get()（Application context）创建、
+            // 只放进 List、从不加进布局；之前 1x1 VISIBLE 挂布局的版本在这台机
+            // 上页面 30 秒都解析不完（readyState 一直是 "loading"），fix33 把
+            // 设置和广告拦截都对齐原版了还是走不完，就剩挂法这一处差别。
+            // getApplicationContext() 不会返回 null，仍做判空保护。
+            android.content.Context appContext = null;
+            try {
+                appContext = activity.getApplicationContext();
+            } catch (Throwable ignored) {
+            }
+            webView = new WebView(appContext != null ? appContext : activity);
             WebSettings settings = webView.getSettings();
             settings.setJavaScriptEnabled(true);
             settings.setDomStorageEnabled(true);
@@ -271,6 +287,17 @@ public class SpiderSniffer {
                 }
 
                 @Override
+                public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                        SslError error) {
+                    // fix34：对标原版 CustomWebView——证书有问题也继续，
+                    // 避免个别资源证书问题卡住加载。
+                    try {
+                        handler.proceed();
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                @Override
                 public void onPageFinished(WebView view, String url) {
                     super.onPageFinished(view, url);
                     // fix32：构建指纹——这一行没出现，说明 onPageFinished 在嗅探
@@ -309,14 +336,8 @@ public class SpiderSniffer {
                     return true;
                 }
             });
-            // fix31：1x1 像素、VISIBLE：必须挂在布局里 JS 才能正常跑，不要用 GONE。
-            // 之前是 INVISIBLE——页面可能被 Chrome 当作 hidden，定时器
-            //（驱动的 setInterval、Alpine 的 $nextTick）会被节流甚至不跑；
-            // 1x1 VISIBLE 肉眼基本看不见，但页面按可见处理。尺寸仍是 1x1 不动。
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
-            webView.setLayoutParams(lp);
-            webView.setVisibility(View.VISIBLE);
-            parent.addView(webView);
+            // fix34：不再加进布局（见上面创建处的注释）——原版就是脱离窗口的。
+            // parent 构造参数保留不动，避免改调用方。
             // 初始请求带上 playerContent 的 header（Referer 之类解析页可能要认）。
             Map<String, String> extra = headers == null
                     ? new HashMap<String, String>() : headers;
@@ -325,10 +346,10 @@ public class SpiderSniffer {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
             } catch (Throwable ignored) {
             }
-            // fix32：构建指纹——日志里有没有 "native sniffer start v32" 这一行，
-            // 就能证明装的包是不是最新构建，不再靠猜（fix31 的装机日志从构建完成
-            // 前就开始了，装的很可能是旧包）。
-            SpiderLog.log("native sniffer start v32");
+            // fix34：构建指纹改成 v34（结构性改动，必须能从日志一眼区分是不是新包）
+            //——日志里有没有 "native sniffer start v34" 这一行，就能证明装的包
+            // 是不是最新构建，不再靠猜。
+            SpiderLog.log("native sniffer start v34");
             webView.loadUrl(url, extra);
             timeoutTask = new Runnable() {
                 @Override
