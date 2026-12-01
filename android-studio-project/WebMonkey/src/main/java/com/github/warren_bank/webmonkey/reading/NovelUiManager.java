@@ -22,6 +22,7 @@ import android.text.TextWatcher;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
+import android.text.TextUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.AlignmentSpan;
 import android.text.style.BackgroundColorSpan;
@@ -39,6 +40,8 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+
+import com.github.warren_bank.webmonkey.spider.SpiderLog;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.HashMap;
@@ -87,6 +90,12 @@ public class NovelUiManager {
      *  手写的那套在可选词的 TextView 上不可靠——点按经常被当成选词/滚动，菜单出不来。
      *  识别器只观察不消费事件（监听返回 false），滚动、长按选词都不受影响。 */
     private GestureDetector tapDetector;
+
+    /** 目录上部：书名 / 作者·章数 / 简介（简介默认 4 行，点一下展开）。 */
+    private TextView bookTitleView;
+    private TextView bookMetaView;
+    private TextView bookIntroView;
+    private boolean introExpanded = false;
     private LinearLayout topBar;
     private FrameLayout sideMenu;
     private FrameLayout bottomMenu;
@@ -1066,18 +1075,42 @@ public class NovelUiManager {
         tts = new TextToSpeech(act, status -> {
             ttsInitializing = false;
             if (status == TextToSpeech.SUCCESS) {
-                int langResult = tts.setLanguage(Locale.CHINA);
-                if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    ttsInitialized = false;
-                    mHandler.post(() -> {
-                        Toast.makeText(act, "当前生效的语音引擎不支持中文朗读！", Toast.LENGTH_SHORT).show();
-                        if (panelPlayPauseIcon != null) panelPlayPauseIcon.setImageResource(android.R.drawable.ic_media_play);
-                    });
-                    return;
+                // 优先用系统默认语音（用户在系统设置里听到的那个声音），不要自己挑；
+                // 只有默认语音不是中文时，才按中文去要一个中文语音。
+                // setLanguage(Locale.CHINA) 会让引擎按它自己的默认挑一个中文语音，
+                // 未必是用户在系统里设的那个，所以语调听着不对。
+                boolean voiceOk = false;
+                try {
+                    android.speech.tts.Voice defVoice = tts.getDefaultVoice();
+                    if (defVoice != null && defVoice.getLocale() != null
+                            && "zh".equals(defVoice.getLocale().getLanguage())) {
+                        tts.setVoice(defVoice);
+                        voiceOk = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (!voiceOk) {
+                    int langResult = tts.setLanguage(Locale.CHINA);
+                    if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        ttsInitialized = false;
+                        mHandler.post(() -> {
+                            Toast.makeText(act, "当前生效的语音引擎不支持中文朗读！", Toast.LENGTH_SHORT).show();
+                            if (panelPlayPauseIcon != null) panelPlayPauseIcon.setImageResource(android.R.drawable.ic_media_play);
+                        });
+                        return;
+                    }
                 }
 
                 tts.setSpeechRate(ttsSpeed);
                 ttsInitialized = true;
+                // 诊断：把实际用的引擎和语音记到日志里，下次发日志能看到底是哪个引擎在读
+                try {
+                    android.speech.tts.Voice cur = tts.getVoice();
+                    SpiderLog.log("native reading tts engine=" + tts.getDefaultEngine()
+                            + " voice=" + (cur == null ? "null" : cur.getName())
+                            + " lang=" + (cur == null || cur.getLocale() == null ? "null" : cur.getLocale().toString()));
+                } catch (Throwable ignored) {
+                }
             } else {
                 ttsInitialized = false;
                 mHandler.post(() -> Toast.makeText(act, "TTS 初始化失败", Toast.LENGTH_SHORT).show());
@@ -1312,12 +1345,64 @@ public class NovelUiManager {
         content.setOnClickListener(v -> hideInputMethod(act));
         content.setPadding(0, dpToPx(act, 35), 0, 0);
 
+        LinearLayout headRow = new LinearLayout(act);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.setPadding(dpToPx(act, 20), dpToPx(act, 10), dpToPx(act, 20), dpToPx(act, 10));
+
         TextView head = new TextView(act);
         head.setText("章节目录");
         head.setTextColor(Color.BLACK);
         head.setTextSize(20);
         head.getPaint().setFakeBoldText(true);
-        head.setPadding(dpToPx(act, 20), dpToPx(act, 10), 0, dpToPx(act, 10));
+        LinearLayout.LayoutParams headLp = new LinearLayout.LayoutParams(0, -2);
+        headLp.weight = 1;
+        head.setLayoutParams(headLp);
+
+        TextView refreshBtn = new TextView(act);
+        refreshBtn.setText("刷新");
+        refreshBtn.setTextColor(0xFF1E88E5);
+        refreshBtn.setTextSize(15);
+        refreshBtn.setPadding(dpToPx(act, 12), dpToPx(act, 6), dpToPx(act, 12), dpToPx(act, 6));
+        refreshBtn.setOnClickListener(v -> refreshChapterList());
+
+        headRow.addView(head);
+        headRow.addView(refreshBtn);
+
+        // 目录上部：书名 / 作者·章数 / 简介。简介默认只显示 4 行，点一下展开全文，
+        // 再点收起来；没有简介的书（本地 TXT、没简介规则的源）整个不显示，不留空位。
+        bookTitleView = new TextView(act);
+        bookTitleView.setText(currentBookTitle == null ? "" : currentBookTitle);
+        bookTitleView.setTextColor(Color.BLACK);
+        bookTitleView.setTextSize(17);
+        bookTitleView.getPaint().setFakeBoldText(true);
+        bookTitleView.setPadding(dpToPx(act, 20), 0, dpToPx(act, 20), dpToPx(act, 4));
+        bookTitleView.setVisibility(currentBookTitle != null && currentBookTitle.length() > 0 ? View.VISIBLE : View.GONE);
+
+        bookMetaView = new TextView(act);
+        bookMetaView.setTextColor(Color.GRAY);
+        bookMetaView.setTextSize(13);
+        bookMetaView.setPadding(dpToPx(act, 20), 0, dpToPx(act, 20), dpToPx(act, 6));
+        bookMetaView.setVisibility(View.GONE);
+
+        bookIntroView = new TextView(act);
+        String intro = "";
+        try {
+            if (mSource != null) intro = mSource.getBookIntro();
+        } catch (Throwable ignored) {
+        }
+        bookIntroView.setText(intro == null ? "" : intro);
+        bookIntroView.setTextColor(0xFF555555);
+        bookIntroView.setTextSize(14);
+        bookIntroView.setMaxLines(4);
+        bookIntroView.setEllipsize(TextUtils.TruncateAt.END);
+        bookIntroView.setPadding(dpToPx(act, 20), 0, dpToPx(act, 20), dpToPx(act, 10));
+        bookIntroView.setVisibility(intro != null && intro.length() > 0 ? View.VISIBLE : View.GONE);
+        bookIntroView.setOnClickListener(v -> {
+            introExpanded = !introExpanded;
+            bookIntroView.setMaxLines(introExpanded ? Integer.MAX_VALUE : 4);
+            bookIntroView.setEllipsize(introExpanded ? null : TextUtils.TruncateAt.END);
+        });
 
         searchBox = new EditText(act);
         searchBox.setHint("搜索章节...");
@@ -1352,7 +1437,10 @@ public class NovelUiManager {
                 }
             }
         });
-        content.addView(head);
+        content.addView(headRow);
+        content.addView(bookTitleView);
+        content.addView(bookMetaView);
+        content.addView(bookIntroView);
         content.addView(searchBox);
         content.addView(chapterListView);
         sideMenu.addView(content);
@@ -1385,6 +1473,84 @@ public class NovelUiManager {
             };
             chapterListView.setAdapter(chapterAdapter);
         }
+        updateBookMeta();
+    }
+
+    /** 目录上部的“作者 · 共 N 章”：章节数在目录拉到之后才有，每次目录刷新都重算。 */
+    private void updateBookMeta() {
+        if (bookMetaView == null) return;
+        String author = "";
+        try {
+            if (mSource != null) author = mSource.getBookAuthor();
+        } catch (Throwable ignored) {
+        }
+        String meta = "";
+        if (author != null && author.length() > 0) meta = "作者：" + author;
+        if (chapterList != null && !chapterList.isEmpty()) {
+            if (meta.length() > 0) meta += "  ·  ";
+            meta += "共 " + chapterList.size() + " 章";
+        }
+        bookMetaView.setText(meta);
+        bookMetaView.setVisibility(meta.length() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    /** 目录上部的“刷新”：不走缓存重抓目录（本地书重新分章，网络书清缓存重抓），
+     *  和详情页的“刷新目录”一个意思。抓回来尽量留在当前章，当前章找不到了回第 1 章。 */
+    private void refreshChapterList() {
+        if (mSource == null || currentBookId == null) return;
+        showLoading(true);
+        mSource.refreshChapterList(currentBookId, new INovelSource.Callback<List<INovelSource.Chapter>>() {
+            @Override
+            public void onSuccess(List<INovelSource.Chapter> data) {
+                mHandler.post(() -> {
+                    showLoading(false);
+                    if (data == null || data.isEmpty()) {
+                        Toast.makeText(mContext, "刷新目录失败：没有拿到章节", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String curId = null;
+                    String curTitle = null;
+                    if (currentChapterIndex >= 0 && currentChapterIndex < chapterList.size()) {
+                        curId = chapterList.get(currentChapterIndex).id;
+                        curTitle = chapterList.get(currentChapterIndex).title;
+                    }
+                    chapterList.clear();
+                    chapterList.addAll(data);
+                    displayedChapterList.clear();
+                    displayedChapterList.addAll(data);
+                    if (searchBox != null) searchBox.setText("");
+                    updateSideMenu();
+                    if (chapterSeekBar != null) chapterSeekBar.setMax(chapterList.size() - 1);
+                    int target = 0;
+                    if (curId != null && curId.length() > 0) {
+                        for (int i = 0; i < chapterList.size(); i++) {
+                            if (curId.equals(chapterList.get(i).id)) { target = i; break; }
+                        }
+                    }
+                    if (target == 0 && curTitle != null && curTitle.length() > 0) {
+                        for (int i = 0; i < chapterList.size(); i++) {
+                            if (curTitle.equals(chapterList.get(i).title)) { target = i; break; }
+                        }
+                    }
+                    if (target != currentChapterIndex) {
+                        pendingScrollY = 0;
+                        loadChapter(target);
+                    } else {
+                        updateProgressInfoText(currentChapterIndex);
+                        if (chapterSeekBar != null) chapterSeekBar.setProgress(currentChapterIndex);
+                    }
+                    Toast.makeText(mContext, "目录已刷新，共 " + chapterList.size() + " 章", Toast.LENGTH_SHORT).show();
+                });
+            }
+
+            @Override
+            public void onError(String msg) {
+                mHandler.post(() -> {
+                    showLoading(false);
+                    Toast.makeText(mContext, "刷新目录失败：" + msg, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
     }
 
     private void createBottomMenu(Activity act) {

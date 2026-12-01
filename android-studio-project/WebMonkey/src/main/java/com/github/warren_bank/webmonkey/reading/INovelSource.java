@@ -35,4 +35,12 @@ public interface INovelSource {
     void getChapterList(String bookId, Callback<List<Chapter>> cb);
 
     void getChapterContent(String bookId, String chapterId, Callback<String> cb);
+
+    /** 目录上部展示用：作者、简介（没有时返回空串）。 */
+    String getBookAuthor();
+
+    String getBookIntro();
+
+    /** 强制重新拉目录（不走缓存）：本地书重新分章，网络书清掉目录缓存再重抓。 */
+    void refreshChapterList(String bookId, Callback<List<Chapter>> cb);
 }

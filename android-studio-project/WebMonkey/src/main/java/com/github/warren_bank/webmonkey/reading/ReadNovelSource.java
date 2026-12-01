@@ -81,6 +81,51 @@ public class ReadNovelSource implements INovelSource {
         }).start();
     }
 
+    @Override
+    public String getBookAuthor() {
+        return book != null && book.author != null ? book.author : "";
+    }
+
+    @Override
+    public String getBookIntro() {
+        return book != null && book.intro != null ? book.intro : "";
+    }
+
+    @Override
+    public void refreshChapterList(String bookId, final Callback<List<Chapter>> cb) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    List<ReadBook.ReadChapter> list = loadChaptersFresh();
+                    chapters = list;
+                    book.chapters = list;
+                    List<Chapter> out = new ArrayList<Chapter>();
+                    for (int i = 0; i < list.size(); i++) {
+                        ReadBook.ReadChapter c = list.get(i);
+                        out.add(new Chapter(c.url, c.name));
+                    }
+                    cb.onSuccess(out);
+                } catch (Throwable t) {
+                    SpiderLog.log("native reading novel toc refresh fail book=" + book.name + " err=" + t);
+                    cb.onError("刷新目录失败：" + t.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    /** 不走缓存重抓目录：本地书重新分章，网络书清掉目录缓存再重抓并保存。 */
+    private List<ReadBook.ReadChapter> loadChaptersFresh() throws Exception {
+        if (book.local) {
+            return ReadLocalTxt.resplit(context, book);
+        }
+        if (src == null) throw new Exception("找不到书源");
+        ReadStore.deleteChapters(context, book.bookUrl);
+        List<ReadBook.ReadChapter> list = ReadEngine.toc(src, book);
+        ReadStore.saveChapters(context, book, list);
+        return list;
+    }
+
     private List<ReadBook.ReadChapter> loadChapters() throws Exception {
         if (book.local) {
             if (book.chapters != null && !book.chapters.isEmpty()) return book.chapters;
