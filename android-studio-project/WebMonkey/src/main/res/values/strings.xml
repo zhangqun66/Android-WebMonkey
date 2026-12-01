@@ -11,6 +11,7 @@
   <string name="menu_database_backup">Backup Database</string>
   <string name="menu_database_restore">Restore Database</string>
   <string name="menu_test_pattern">Test Pattern</string>
+  <string name="menu_pip">小窗播放</string>
   <string name="menu_exit">Exit</string>
 
   <!-- Preferences -->

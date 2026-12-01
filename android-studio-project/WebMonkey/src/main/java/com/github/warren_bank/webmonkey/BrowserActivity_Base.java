@@ -13,15 +13,23 @@ import at.pardus.android.webview.gm.demo.WebViewGmImpl;
 import at.pardus.android.webview.gm.run.WebViewClientGm;
 import at.pardus.android.webview.gm.run.WebViewGm;
 
+import android.app.PictureInPictureParams;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Rational;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
+
+  // 顶部标签栏（setContentView 里建的），进小窗时要藏起来只留网页。
+  private LinearLayout tabBarView;
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
@@ -60,16 +68,53 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
       SpiderTheme theme = SpiderTheme.load(this);
       LinearLayout wrapper = new LinearLayout(this);
       wrapper.setOrientation(LinearLayout.VERTICAL);
-      wrapper.addView(MainTabs.buildTabBar(this, MainTabs.TAB_BROWSE,
-              theme.topBg, theme.text, theme.textSub, theme.accent, theme.border));
+      tabBarView = MainTabs.buildTabBar(this, MainTabs.TAB_BROWSE,
+              theme.topBg, theme.text, theme.textSub, theme.accent, theme.border);
+      wrapper.addView(tabBarView);
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
               LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
       view.setLayoutParams(lp);
       wrapper.addView(view);
+      // 工具栏按当前主题着色，跟标签栏一个色系，不突兀。
+      applyBrowserToolbarTheme(view, theme);
       super.setContentView(wrapper);
     } else {
       super.setContentView(view);
     }
+  }
+
+  // 浏览器工具栏（地址栏那一行）按 SpiderTheme 着色：工具栏底=顶栏底、
+  // 地址 pill=输入框底、字=主字、提示=次字、分割线=边框色、刷新=次字。
+  // 着色失败（id 对不上之类）也不能把浏览器弄崩，包一层 try。
+  private void applyBrowserToolbarTheme(View browserView, SpiderTheme theme) {
+    try {
+      View toolbar = browserView.findViewById(R.id.browserToolbar);
+      if (toolbar != null) toolbar.setBackgroundColor(theme.topBg);
+      View pill = browserView.findViewById(R.id.addressPill);
+      if (pill != null) pill.setBackground(SpiderTheme.rounded(this, theme.inputBg, 20));
+      EditText addressField = (EditText) browserView.findViewById(R.id.addressField);
+      if (addressField != null) {
+        addressField.setTextColor(theme.text);
+        addressField.setHintTextColor(theme.textSub);
+      }
+      View divider = browserView.findViewById(R.id.toolbarDivider);
+      if (divider != null) divider.setBackgroundColor(theme.border);
+      TextView btnReload = (TextView) browserView.findViewById(R.id.btnReload);
+      if (btnReload != null) btnReload.setTextColor(theme.textSub);
+    } catch (Throwable ignored) {}
+  }
+
+  @Override
+  public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode,
+          Configuration newConfig) {
+    super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+    // 进小窗只留网页（视频）：标签栏和工具栏都藏，网页铺满小窗；出小窗恢复。
+    int vis = isInPictureInPictureMode ? View.GONE : View.VISIBLE;
+    if (tabBarView != null) tabBarView.setVisibility(vis);
+    View toolbar = findViewById(R.id.browserToolbar);
+    if (toolbar != null) toolbar.setVisibility(vis);
+    View divider = findViewById(R.id.toolbarDivider);
+    if (divider != null) divider.setVisibility(vis);
   }
 
   @Override
@@ -109,6 +154,17 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
     } else if (item.getItemId() == R.id.menu_test_pattern) {
       Intent in = new Intent(BrowserActivity_Base.this, TestPatternActivity.class);
       startActivity(in);
+      return true;
+    } else if (item.getItemId() == R.id.menu_pip) {
+      // 小窗播放：把浏览器缩成小窗，视频继续播（像 Chrome 的画中画）。
+      // 16:9 是常见视频比例；进小窗后标签栏和工具栏会藏起来只留网页。
+      try {
+        PictureInPictureParams params = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(16, 9)).build();
+        enterPictureInPictureMode(params);
+      } catch (Throwable e) {
+        try { enterPictureInPictureMode(); } catch (Throwable ignored) {}
+      }
       return true;
     } else if (item.getItemId() == R.id.menu_exit) {
       exit();

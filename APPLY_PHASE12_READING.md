@@ -588,3 +588,62 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   btnReload 在 ScriptBrowser.java 和布局里各有 1 处。阅读包 + MainTabs
   真 javac 仍全过。ScriptBrowser/BrowserActivity_Base 单机编不过是缺
   Gradle 才有的东西（catvod、gson、生成的 R 类），不是这轮的代码错。
+
+## 2026-12-02 fix30：地址栏融入深色主题 + 浏览器画中画
+- 用户：fix29 的白底地址栏太突兀，没有融入的感觉；问浏览器有没有
+  Chrome 那样的小窗播放。
+- 地址栏融入：fix29 的白底工具栏 + 浅灰 pill 是错的，上面深色标签栏
+  下面白工具栏，对比太强。改成深色：工具栏底、地址 pill、字、提示、
+  分割线、刷新按钮全部按 SpiderTheme 着色（工具栏底=顶栏底 topBg、
+  地址 pill=输入框底 inputBg、字=主字 text、提示=次字 textSub、
+  分割线=边框色 border、刷新=次字），跟标签栏一个色系。
+  做法分两层：布局 XML 里先给静态深色默认值（工具栏 #1A1A1A、pill
+  #2C2C2C、字 #E0E0E0、提示 #8A8A8A、分割线 #333333、刷新 #B0B0B0），
+  再在 BrowserActivity_Base.setContentView 里按当前主题精确着色一次
+  （新方法 applyBrowserToolbarTheme，pill 的圆角底用 SpiderTheme.rounded
+  现做，20dp 半径；包 try/catch，着色失败也不能把浏览器弄崩）。
+  为此布局里给工具栏、pill、分割线加了 id（browserToolbar、addressPill、
+  toolbarDivider），地址栏和刷新按钮本来就有 id。
+- 画中画：浏览器之前确实没有，影视播放器（SpiderPlayerActivity、
+  SpiderMpvPlayerActivity）早就有。按播放器同一个做法给浏览器加的：
+  (1) AndroidManifest 给 .BrowserActivity 加
+  android:supportsPictureInPicture="true"（configChanges 本来就有了，
+  跟播放器一样）；(2) 菜单加一项“小窗播放”（menu_pip，strings.xml
+  加了“小窗播放”），点一下 enterPictureInPictureMode，16:9 比例
+  （常见视频比例），失败时退回无参版本；(3) BrowserActivity_Base 重写
+  onPictureInPictureModeChanged：进小窗时标签栏和工具栏都藏（GONE），
+  只留网页（视频）铺满小窗，出小窗恢复。为此把标签栏存成字段 tabBarView。
+  注意：这不是 Chrome 那种按 Home 键自动进小窗——那个要检测网页里
+  有没有视频在播，检测不准会乱进小窗，所以这轮只做手动进（菜单点一下）。
+  网站自带的画中画按钮（比如 YouTube 播放器上的）有了 Manifest 声明
+  也能用了。如果用户想要按 Home 自动进，下轮再加视频检测。
+- 校验：javalang BrowserActivity_Base 全过；五个改动 XML 都合规；
+  supportsPictureInPicture=3（浏览器+两个播放器）、menu_pip 在菜单/
+  字符串/代码里各有 2/1/1 处、PiP 相关 8 处、工具栏三个新 id 各 1 处；
+  阅读包 + MainTabs 真 javac 仍全过。BrowserActivity_Base 单机编不过
+  是缺 Gradle 才有的东西（catvod、gson、生成的 R 类），不是这轮的代码错。
+
+## 2026-12-02 fix31：阅读改深色（跟影视一个色系）+ 去掉第一行大标题
+- 用户：界面还要改，整体按影视界面样子，最上面是浏览/影视/阅读，
+  浏览器和阅读界面都如此，不要再写一个名字放第一行了，一起改。
+- 深色：阅读外围页原来是浅色暖纸（fix26 定下的），现在整个改成深色，
+  跟影视（SpiderTheme 的 oled 曜黑）一个色系。做法只改 ReadTheme.java
+  一个文件（颜色全集中在那）：页面底 #080808 近黑、卡片 #141416 深灰、
+  主字白、次字中灰、分割线深灰、主色亮绿 #00E676（oled 的 accent，
+  主色上的字改黑）、输入框底和封面占位 #1E1E1E 深灰。圆角、间距、字号
+  没动。书架/搜索/详情/书源/发现五个页和 ReadUi、ReadBookAdapter 都是
+  走 ReadTheme 的颜色，所以改这一个文件全站就变深色了。小说阅读器
+  （NovelUiManager）有自己的背景/夜间设置，不走这套，没动；旧版
+  阅读器也没动。
+  注意：这里是写死的深色，不会跟着 SpiderTheme 的换肤走——换肤只
+  影响影视那边。如果用户在影视里换了别的主题（比如琥珀），阅读这边
+  还是曜黑那套深色，不会跟着变；要跟换肤走得把 ReadTheme 改成动态
+  读 SpiderTheme，那是大改，下轮再说。
+- 去标题：书架页删了第一行“书架 + 共 N 本”的标题行，书源页删了
+  “书源管理 + 共 N 个 · M 个已启用”的标题行，连 tvCount 字段和
+  刷新时改数量的代码一起删了（数量不显示了，列表里能看到）。现在
+  第一行下面直接是搜索框（书架）/说明文字（书源）。搜索页本来就没
+  大标题（只有搜索框）；详情页的书名是内容不是页名，留着；发现页
+  的标题是当前分类/来源（导航用），留着。浏览器本来就没标题。
+- 校验：javalang 三个改动文件全过；真 javac 阅读包 21 文件 + MainTabs
+  全过；书架/书源里没 tvCount、“书架”、“书源管理”了。

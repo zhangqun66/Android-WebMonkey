@@ -37,7 +37,6 @@ public class ReadingSourceActivity extends Activity {
     private SourceAdapter adapter;
     private ListView listView;
     private LinearLayout emptyView;
-    private TextView tvCount;
 
     private static int dp(Activity a, int v) {
         return ReadUi.dp(a, v);
@@ -130,25 +129,6 @@ public class ReadingSourceActivity extends Activity {
         root.setBackgroundColor(ReadTheme.BG);
         int pad = dp(this, ReadTheme.PAD_PAGE);
         root.setPadding(pad, pad, pad, pad);
-
-        // 顶栏：标题 + 数量
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("书源管理");
-        title.setTextSize(ReadTheme.SIZE_TITLE);
-        title.setTextColor(ReadTheme.TEXT);
-        title.getPaint().setFakeBoldText(true);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        title.setLayoutParams(titleLp);
-        titleRow.addView(title);
-        tvCount = new TextView(this);
-        tvCount.setText("共 0 个");
-        tvCount.setTextSize(ReadTheme.SIZE_SUB);
-        tvCount.setTextColor(ReadTheme.TEXT_SUB);
-        titleRow.addView(tvCount);
-        root.addView(titleRow);
 
         TextView hint = new TextView(this);
         hint.setText("粘贴 Legado 格式的书源 JSON 导入；用了 webJs/webView 的书源暂不支持，导入时会直接提示。");
@@ -307,9 +287,6 @@ public class ReadingSourceActivity extends Activity {
         sources.clear();
         sources.addAll(fresh);
         adapter.notifyDataSetChanged();
-        int enabled = 0;
-        for (int i = 0; i < sources.size(); i++) if (sources.get(i).enabled) enabled++;
-        if (tvCount != null) tvCount.setText("共 " + sources.size() + " 个 · " + enabled + " 个已启用");
         boolean empty = sources.isEmpty();
         if (emptyView != null) emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
         if (listView != null) listView.setVisibility(empty ? View.GONE : View.VISIBLE);

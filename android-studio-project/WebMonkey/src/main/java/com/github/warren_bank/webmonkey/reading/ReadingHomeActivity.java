@@ -41,7 +41,6 @@ public class ReadingHomeActivity extends Activity {
     private ReadBookAdapter adapter;
     private List<ReadBook> shelf = new ArrayList<ReadBook>();
     private EditText etSearch;
-    private TextView tvCount;
     private LinearLayout emptyView;
 
     private static int dp(Activity a, int v) {
@@ -61,26 +60,7 @@ public class ReadingHomeActivity extends Activity {
         root.addView(MainTabs.buildTabBar(this, MainTabs.TAB_READING,
                 ReadTheme.CARD, ReadTheme.TEXT, ReadTheme.TEXT_SUB, ReadTheme.ACCENT, ReadTheme.BORDER));
 
-        // 顶栏：标题 + 书架数量
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("书架");
-        title.setTextSize(ReadTheme.SIZE_TITLE);
-        title.setTextColor(ReadTheme.TEXT);
-        title.getPaint().setFakeBoldText(true);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        title.setLayoutParams(titleLp);
-        titleRow.addView(title);
-        tvCount = new TextView(this);
-        tvCount.setText("共 0 本");
-        tvCount.setTextSize(ReadTheme.SIZE_SUB);
-        tvCount.setTextColor(ReadTheme.TEXT_SUB);
-        titleRow.addView(tvCount);
-        root.addView(titleRow);
-
-        // 搜索框：白底圆角 + 清除按钮
+        // 搜索框：深色圆角 + 清除按钮
         LinearLayout searchBox = new LinearLayout(this);
         searchBox.setOrientation(LinearLayout.HORIZONTAL);
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
@@ -304,7 +284,6 @@ public class ReadingHomeActivity extends Activity {
         shelf.clear();
         shelf.addAll(fresh);
         adapter.notifyDataSetChanged();
-        if (tvCount != null) tvCount.setText("共 " + shelf.size() + " 本");
         boolean empty = shelf.isEmpty();
         if (emptyView != null) emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
         if (listView != null) listView.setVisibility(empty ? View.GONE : View.VISIBLE);

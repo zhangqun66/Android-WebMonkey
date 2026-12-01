@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 浏览器地址栏的圆角底（浅灰 pill，配 40dp 高的地址栏） -->
+<!-- 浏览器地址栏的圆角底（深灰 pill，配 40dp 高的地址栏，跟深色标签栏一个色系。
+     运行时 BrowserActivity_Base 会按 SpiderTheme 再精确着色一次。） -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#F1F3F4" />
+    <solid android:color="#2C2C2C" />
     <corners android:radius="20dp" />
 </shape>
