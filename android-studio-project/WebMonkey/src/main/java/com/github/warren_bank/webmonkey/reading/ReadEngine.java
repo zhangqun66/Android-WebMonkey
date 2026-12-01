@@ -526,12 +526,14 @@ public class ReadEngine {
             checkSupported(listRule);
             Object jsonRoot = null;
             if (isJson(body)) jsonRoot = parseJson(body);
-            for (Object itemObj : ReadRule.evalList(body, nextUrl, listRule, jsonRoot)) {
+            List<Object> items = ReadRule.evalList(body, nextUrl, listRule, jsonRoot);
+            SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " listItems=" + items.size() + " listRule=" + listRule);
+            for (Object itemObj : items) {
                 ReadBook.ReadChapter c = new ReadBook.ReadChapter();
                 if (itemObj instanceof JSONObject) {
                     JSONObject item = (JSONObject) itemObj;
-                    c.name = ReadRule.evalString(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), item, null);
-                    c.url = resolveUrl(nextUrl, ReadRule.evalString(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), item, null));
+                    c.name = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), item, null, "toc.chapterName");
+                    c.url = resolveUrl(nextUrl, safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), item, null, "toc.chapterUrl"));
                 } else if (itemObj instanceof Element) {
                     Element el = (Element) itemObj;
                     c.name = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.chapterName");
@@ -539,8 +541,19 @@ public class ReadEngine {
                 }
                 if (c.name.length() > 0 && c.url.length() > 0) out.add(c);
             }
+            if (out.isEmpty() && !items.isEmpty() && items.get(0) instanceof Element) {
+                Element el = (Element) items.get(0);
+                String n = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.diag.chapterName");
+                String u = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.diag.chapterUrl");
+                SpiderLog.log("native reading toc empty src=" + src.name + " book=" + book.name + " firstName=" + n + " firstUrl=" + u + " chapterNameRule=" + ReadSource.ruleString(src.ruleToc, "chapterName") + " chapterUrlRule=" + ReadSource.ruleString(src.ruleToc, "chapterUrl"));
+            }
             String nextRule = ReadSource.ruleString(src.ruleToc, "nextTocUrl");
-            String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, jsonRoot, null) : "";
+            String next = "";
+            try {
+                next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, jsonRoot, null) : "";
+            } catch (Throwable t) {
+                SpiderLog.log("native reading toc next fail src=" + src.name + " err=" + t);
+            }
             nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
             if (nextUrl.equals(url)) break;
         }

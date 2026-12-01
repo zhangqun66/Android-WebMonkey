@@ -175,6 +175,19 @@ public class ReadRule {
         if (segs.size() > 0 && segs.get(0).trim().length() == 0) {
             cur = htmlEl != null ? htmlEl : doc.body();
             i = 1;
+        } else if (segs.size() > 0 && isAttrWord(segs.get(0).trim()) && !"title".equals(segs.get(0).trim())) {
+            // 整条规则就是 text / href / src：取当前元素自己的文本或属性，
+            // title 除外：它既是属性名也是 <title> 标签，仍按选择器走。
+            // 不是去选 class 名叫 text 的元素（Jsoup 选不到，整批章节会变空）。
+            cur = htmlEl != null ? htmlEl : doc.body();
+            String a0 = segs.get(0).trim();
+            if ("text".equals(a0)) curText = cur.text();
+            else if ("html".equals(a0)) curText = cur.html();
+            else if ("allText".equals(a0)) curText = cur.wholeText();
+            else if ("ownText".equals(a0)) curText = cur.ownText();
+            else if ("href".equals(a0) || "src".equals(a0)) curText = cur.absUrl(a0);
+            else curText = cur.attr(a0);
+            i = 1;
         } else if (segs.size() > 0) {
             Elements els = selectScope(htmlEl, doc, segs.get(0));
             if (els.isEmpty()) return "";
