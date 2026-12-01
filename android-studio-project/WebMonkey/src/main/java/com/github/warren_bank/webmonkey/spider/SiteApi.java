@@ -106,6 +106,15 @@ public class SiteApi {
                     String rawExtForLog = ext.length() > 200 ? ext.substring(0, 200) : ext;
                     SpiderLog.log("native line: py ext kept site=" + site.getKey() + " ext=" + rawExtForLog);
                     ext = buildPyExtJson(resolved, ext);
+                } else if (lower.endsWith(".js")) {
+                    // 第 11 期 fix23-js：新版 JS（FongMi 新运行时：ES import +
+                    // 全局 net/js）在 jar 的 JsExternalSpider 里跑不起来——
+                    // import 行被 jar 的 prepareScript 直接丢掉，net/js/crypto/
+                    // TextEncoder 也不存在。先预处理成自包含的 classic 兼容
+                    // 文件（ES import 内联 + spider-js-net-shim.js），再把
+                    // 展开后的路径交给 jar；classic JS 或预处理失败时
+                    // preprocess 返回原路径，不比原来更差。
+                    ext = SpiderJsPreprocess.preprocess(appContext, resolved);
                 } else {
                     ext = resolved;
                 }
