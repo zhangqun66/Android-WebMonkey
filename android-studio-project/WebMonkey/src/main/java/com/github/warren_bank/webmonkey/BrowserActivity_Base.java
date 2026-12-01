@@ -23,6 +23,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.View;
+import android.widget.LinearLayout;
 
 public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
 
@@ -53,6 +55,26 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
   public void onNewIntent (Intent in) {
     super.onNewIntent(in);
     processIntent(in);
+  }
+
+  @Override
+  public void setContentView(View view) {
+    // 只有浏览器主视图才加顶部标签栏（浏览/影视/阅读）：脚本列表、脚本编辑器
+    // 那两个子页面不加。scriptBrowser 是父类 ScriptManagerActivity 的字段。
+    if (scriptBrowser != null && view == scriptBrowser.getBrowser()) {
+      SpiderTheme theme = SpiderTheme.load(this);
+      LinearLayout wrapper = new LinearLayout(this);
+      wrapper.setOrientation(LinearLayout.VERTICAL);
+      wrapper.addView(MainTabs.buildTabBar(this, MainTabs.TAB_BROWSE,
+              theme.topBg, theme.text, theme.textSub, theme.accent, theme.border));
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+      view.setLayoutParams(lp);
+      wrapper.addView(view);
+      super.setContentView(wrapper);
+    } else {
+      super.setContentView(view);
+    }
   }
 
   @Override

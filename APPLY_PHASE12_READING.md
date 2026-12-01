@@ -514,3 +514,43 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   换分类，不用退回上一级）；书行复用卡片式 ReadBookAdapter。
 - 防御：三个页换适配器时 ListView 复用池可能混进别种行，buildCardRow
   和 LabelAdapter 的 getView 先校验 tag 类型再复用，校验不过就重建。
+
+fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，死在很早期，
+不是 Java 编译）。真 javac 验过 21 个阅读文件全过，推上去的文件和本地
+逐字节相同，ReadTheme 也在仓库里；GitHub 日志要登录才能看（403）。
+用户重跑后 run 46712919913 变成 success，apk 已生成（34.7MB）。
+结论：是偶发的早期失败（依赖下载/配置阶段），不是代码错。教训：构建
+失败先看跑了多久，31 秒就死说明没到编译阶段，别先怀疑代码。
+
+## 2026-12-02 fix28：顶部标签栏（浏览/影视/阅读）+ TXT 多选导入
+- 用户要求把影视和阅读放到浏览器标签页。做法：三页共用一排标签栏
+  （浏览/影视/阅读），点一下切换，当前页主色加粗高亮。不是 Fragment
+  重构（影视那侧太复杂，风险大），是每个页面顶上都放一排，外观像
+  标签页，切换是换 Activity。
+- 新文件 MainTabs.java（主包 com.github.warren_bank.webmonkey）：
+  buildTabBar（建标签栏，竖向：上面一行三个标签，下面一条 1dp 分割线）、
+  styleTabBar（换主题时重新上色）、switchTab（CLEAR_TOP|SINGLE_TOP
+  切页面，目标已在栈里就提到前面，不重建；点当前页不做事）。
+  颜色由各页自己传：浏览器和影视用 SpiderTheme（深色），阅读用
+  ReadTheme（暖纸白卡片底）。
+- 浏览器：BrowserActivity_Base 重写 setContentView，只有浏览器主视图
+  （scriptBrowser.getBrowser()，父类 ScriptManagerActivity 的 protected
+  字段）才包一层 LinearLayout（上面标签栏，下面网页）；脚本列表、
+  脚本编辑器那两个子页面不加标签栏。
+- 影视：SpiderHomeActivity 在 onCreate 里把标签栏插到顶栏上面
+  （headerBar 的父布局第 0 位），标签栏自己留状态栏高度
+  （setPadding(0, statusBarHeight(), 0, 0)）；applyTheme 里顶栏的上
+  padding 从“状态栏高+6dp”改成只留 6dp，并调 styleTabBar 让标签栏
+  跟着主题换色。
+- 阅读：ReadingHomeActivity 在根布局最前面加标签栏（暖纸白卡片底，
+  当前页“阅读”陶土红加粗）。搜索/详情/书源/发现这些子页不加，只在
+  三个主页面有标签栏，回书架再切。
+- TXT 多选：导入 TXT 的选择器加了 EXTRA_ALLOW_MULTIPLE；onActivityResult
+  里 ClipData 多个文件都收进 list，单选走 getData()；一个后台线程里
+  顺序导完，最后统一刷新书架并报“已导入 N 本（名字）”或“已导入 N 本，
+  M 本失败”。单选流程不变。
+- 校验：javalang 4 个改动文件全过；真 javac（--release 8）阅读包
+  21 文件 + MainTabs 全过。BrowserActivity_Base / SpiderHomeActivity
+  单机 javac 编不过是缺 Gradle 才有的东西（com.github.catvod.crawler、
+  com.google.gson、生成的 R 类），不是这轮改的代码错——报错里没有一
+  行提到 MainTabs/setContentView/mainTabBar。最终以 GitHub Actions 为准。

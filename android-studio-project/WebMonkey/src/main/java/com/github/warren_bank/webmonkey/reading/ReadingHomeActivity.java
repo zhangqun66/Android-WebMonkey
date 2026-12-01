@@ -17,6 +17,7 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.github.warren_bank.webmonkey.MainTabs;
 import com.github.warren_bank.webmonkey.spider.SpiderLog;
 
 import java.io.ByteArrayOutputStream;
@@ -55,6 +56,10 @@ public class ReadingHomeActivity extends Activity {
         root.setBackgroundColor(ReadTheme.BG);
         int pad = dp(this, ReadTheme.PAD_PAGE);
         root.setPadding(pad, pad, pad, pad);
+
+        // 顶部标签栏（浏览/影视/阅读），当前页是“阅读”
+        root.addView(MainTabs.buildTabBar(this, MainTabs.TAB_READING,
+                ReadTheme.CARD, ReadTheme.TEXT, ReadTheme.TEXT_SUB, ReadTheme.ACCENT, ReadTheme.BORDER));
 
         // 顶栏：标题 + 书架数量
         LinearLayout titleRow = new LinearLayout(this);
@@ -161,8 +166,9 @@ public class ReadingHomeActivity extends Activity {
                 Intent in = new Intent(Intent.ACTION_GET_CONTENT);
                 in.setType("text/*");
                 in.addCategory(Intent.CATEGORY_OPENABLE);
+                in.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try {
-                    startActivityForResult(Intent.createChooser(in, "选择 TXT 小说"), REQ_TXT);
+                    startActivityForResult(Intent.createChooser(in, "选择 TXT 小说（可多选）"), REQ_TXT);
                 } catch (Throwable t) {
                     Toast.makeText(ReadingHomeActivity.this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show();
                 }
@@ -307,64 +313,83 @@ public class ReadingHomeActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_TXT || resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        final android.net.Uri uri = data.getData();
-        SpiderLog.log("native reading import txt start uri=" + uri);
-        Toast.makeText(this, "正在导入 TXT，请稍等…", Toast.LENGTH_SHORT).show();
-        // 大 TXT 不能在主线程读 + 分章，会 ANR 闪退重启；放后台线程做。
+        if (requestCode != REQ_TXT || resultCode != RESULT_OK || data == null) return;
+        // 多选：ClipData 里是多个文件；单选：getData() 只有一个。都收进一个 list 逐个导。
+        final java.util.List<android.net.Uri> uris = new ArrayList<android.net.Uri>();
+        if (data.getClipData() != null) {
+            android.content.ClipData clip = data.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                android.net.Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+        SpiderLog.log("native reading import txt start count=" + uris.size());
+        Toast.makeText(this, "正在导入 " + uris.size() + " 个 TXT，请稍等…", Toast.LENGTH_SHORT).show();
+        // 大 TXT 不能在主线程读 + 分章，会 ANR 闪退重启；放后台线程做。多个文件放一个线程里顺序导。
         new Thread(new Runnable() {
             @Override
             public void run() {
-                try {
-                    InputStream in = getContentResolver().openInputStream(uri);
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int n;
-                    long total = 0;
-                    while ((n = in.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                        total += n;
-                    }
-                    in.close();
-                    SpiderLog.log("native reading import txt read bytes=" + total);
-                    String text = new String(out.toByteArray(), "UTF-8");
-                    String name = "本地小说";
-                    String path = uri.getLastPathSegment();
-                    if (path != null && path.length() > 0) {
-                        int slash = path.lastIndexOf('/');
-                        name = slash >= 0 ? path.substring(slash + 1) : path;
-                        if (name.endsWith(".txt")) name = name.substring(0, name.length() - 4);
-                        try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (Throwable ignored) {}
-                    }
-                    final ReadBook book = ReadLocalTxt.importText(ReadingHomeActivity.this, name, text);
-                    if (book == null) {
-                        SpiderLog.log("native reading import txt fail empty text");
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                Toast.makeText(ReadingHomeActivity.this, "导入失败：文件是空的", Toast.LENGTH_SHORT).show();
-                            }
-                        });
-                        return;
-                    }
-                    ReadStore.addToShelf(ReadingHomeActivity.this, book);
-                    SpiderLog.log("native reading import txt ok name=" + book.name + " chapters=" + book.chapters.size());
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            refreshShelf();
-                            Toast.makeText(ReadingHomeActivity.this, "已导入：" + book.name + "（" + book.chapters.size() + " 章）", Toast.LENGTH_SHORT).show();
+                int ok = 0;
+                int fail = 0;
+                StringBuilder names = new StringBuilder();
+                for (int i = 0; i < uris.size(); i++) {
+                    android.net.Uri uri = uris.get(i);
+                    try {
+                        InputStream in = getContentResolver().openInputStream(uri);
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        long total = 0;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                            total += n;
                         }
-                    });
-                } catch (final Throwable t) {
-                    SpiderLog.log("native reading import txt fail err=" + t);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            Toast.makeText(ReadingHomeActivity.this, "导入失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        in.close();
+                        SpiderLog.log("native reading import txt read bytes=" + total);
+                        String text = new String(out.toByteArray(), "UTF-8");
+                        String name = "本地小说";
+                        String path = uri.getLastPathSegment();
+                        if (path != null && path.length() > 0) {
+                            int slash = path.lastIndexOf('/');
+                            name = slash >= 0 ? path.substring(slash + 1) : path;
+                            if (name.endsWith(".txt")) name = name.substring(0, name.length() - 4);
+                            try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (Throwable ignored) {}
                         }
-                    });
+                        ReadBook book = ReadLocalTxt.importText(ReadingHomeActivity.this, name, text);
+                        if (book == null) {
+                            SpiderLog.log("native reading import txt fail empty text uri=" + uri);
+                            fail++;
+                            continue;
+                        }
+                        ReadStore.addToShelf(ReadingHomeActivity.this, book);
+                        SpiderLog.log("native reading import txt ok name=" + book.name + " chapters=" + book.chapters.size());
+                        ok++;
+                        if (names.length() > 0) names.append("、");
+                        names.append(book.name);
+                    } catch (Throwable t) {
+                        SpiderLog.log("native reading import txt fail uri=" + uri + " err=" + t);
+                        fail++;
+                    }
                 }
+                final int okCount = ok;
+                final int failCount = fail;
+                final String okNames = names.toString();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        refreshShelf();
+                        if (okCount > 0 && failCount == 0) {
+                            Toast.makeText(ReadingHomeActivity.this, "已导入 " + okCount + " 本：" + okNames, Toast.LENGTH_SHORT).show();
+                        } else if (okCount > 0) {
+                            Toast.makeText(ReadingHomeActivity.this, "已导入 " + okCount + " 本，" + failCount + " 本失败", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(ReadingHomeActivity.this, "导入失败", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
             }
         }).start();
     }

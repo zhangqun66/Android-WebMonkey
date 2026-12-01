@@ -1,5 +1,6 @@
 package com.github.warren_bank.webmonkey.spider;
 
+import com.github.warren_bank.webmonkey.MainTabs;
 import com.github.warren_bank.webmonkey.R;
 
 import android.app.Activity;
@@ -121,6 +122,7 @@ public class SpiderHomeActivity extends Activity {
 
     private GlowBackgroundView glowBg;
     private LinearLayout headerBar;
+    private LinearLayout mainTabBar;
     private View headerDivider;
     private LinearLayout sitePill;
     private TextView pillBadge;
@@ -206,6 +208,14 @@ public class SpiderHomeActivity extends Activity {
         moreBar = (LinearLayout) findViewById(R.id.more_bar);
         tvMoreStatus = (TextView) findViewById(R.id.tv_more_status);
         btnRetry = (Button) findViewById(R.id.btn_retry);
+
+        // 顶部标签栏（浏览/影视/阅读）：插到顶栏上面，状态栏的高度由标签栏自己留，
+        // 顶栏的上 padding 就不用再加状态栏高了（见 applyTheme）。
+        mainTabBar = MainTabs.buildTabBar(this, MainTabs.TAB_SPIDER,
+                theme.topBg, theme.text, theme.textSub, theme.accent, theme.border);
+        mainTabBar.setPadding(0, statusBarHeight(), 0, 0);
+        ViewGroup tabParent = (ViewGroup) headerBar.getParent();
+        if (tabParent != null) tabParent.addView(mainTabBar, 0);
 
         applyTheme();
         applyLayoutMode();
@@ -416,9 +426,11 @@ public class SpiderHomeActivity extends Activity {
     private void applyTheme() {
         glowBg.setTheme(theme);
         headerBar.setBackgroundColor(theme.topBg);
-        // 顶栏上 padding = 状态栏高 + 6dp（根布局不 fitsSystemWindows，自己留安全区）
-        int statusH = statusBarHeight();
-        headerBar.setPadding(dp(10), statusH + dp(6), dp(10), dp(8));
+        // 顶栏上面是标签栏，状态栏的高度由标签栏留（onCreate 里设），这里只留 6dp。
+        headerBar.setPadding(dp(10), dp(6), dp(10), dp(8));
+        // 标签栏跟着主题换色
+        MainTabs.styleTabBar(mainTabBar, MainTabs.TAB_SPIDER,
+                theme.topBg, theme.text, theme.textSub, theme.accent, theme.border);
         if (headerDivider != null) headerDivider.setBackgroundColor(theme.border);
         sitePill.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, theme.border, 18));
         etSearch.setBackground(SpiderTheme.roundedStroke(this, theme.inputBg, theme.border, 16));
