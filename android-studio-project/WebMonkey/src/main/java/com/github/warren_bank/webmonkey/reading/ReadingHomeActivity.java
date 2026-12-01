@@ -1,14 +1,15 @@
 package com.github.warren_bank.webmonkey.reading;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -17,7 +18,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.github.warren_bank.webmonkey.spider.SpiderLog;
-import com.github.warren_bank.webmonkey.spider.SpiderTheme;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -31,56 +31,70 @@ import java.util.List;
  * 书源管理、导入本地 TXT（按“第X章”分章，存到书架）。
  * 本地 TXT 不走 SAF，用 ACTION_GET_CONTENT 选文件，读完就存在
  * getFilesDir()/reading/ 下，书架里记文件名。
+ *
+ * 外观走 ReadTheme 浅色暖纸主题：暖纸底、卡片书行、主次按钮、空状态。
  */
 public class ReadingHomeActivity extends Activity {
     private static final int REQ_TXT = 1001;
-    private SpiderTheme theme;
     private ListView listView;
     private ReadBookAdapter adapter;
     private List<ReadBook> shelf = new ArrayList<ReadBook>();
     private EditText etSearch;
+    private TextView tvCount;
+    private LinearLayout emptyView;
 
     private static int dp(Activity a, int v) {
-        return Math.round(v * a.getResources().getDisplayMetrics().density);
-    }
-
-    private Button makeBtn(String text) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextSize(14);
-        b.setTextColor(theme.text);
-        b.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        p.setMargins(dp(this, 4), 0, dp(this, 4), 0);
-        b.setLayoutParams(p);
-        return b;
+        return ReadUi.dp(a, v);
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        theme = SpiderTheme.load(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(theme.bg);
-        int pad = dp(this, 12);
+        root.setBackgroundColor(ReadTheme.BG);
+        int pad = dp(this, ReadTheme.PAD_PAGE);
         root.setPadding(pad, pad, pad, pad);
 
+        // 顶栏：标题 + 书架数量
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
-        title.setText("阅读 · 书架");
-        title.setTextSize(20);
-        title.setTextColor(theme.text);
-        root.addView(title);
+        title.setText("书架");
+        title.setTextSize(ReadTheme.SIZE_TITLE);
+        title.setTextColor(ReadTheme.TEXT);
+        title.getPaint().setFakeBoldText(true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        title.setLayoutParams(titleLp);
+        titleRow.addView(title);
+        tvCount = new TextView(this);
+        tvCount.setText("共 0 本");
+        tvCount.setTextSize(ReadTheme.SIZE_SUB);
+        tvCount.setTextColor(ReadTheme.TEXT_SUB);
+        titleRow.addView(tvCount);
+        root.addView(titleRow);
 
+        // 搜索框：白底圆角 + 清除按钮
+        LinearLayout searchBox = new LinearLayout(this);
+        searchBox.setOrientation(LinearLayout.HORIZONTAL);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setBackgroundDrawable(ReadUi.inputBackground(this));
+        searchBox.setPadding(dp(this, 12), 0, dp(this, 4), 0);
+        searchBox.setMinimumHeight(dp(this, 48));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbLp.setMargins(0, dp(this, ReadTheme.GAP_LARGE), 0, dp(this, ReadTheme.GAP_LARGE));
+        searchBox.setLayoutParams(sbLp);
         etSearch = new EditText(this);
-        etSearch.setHint("点这里输入书名，再点“搜索”");
-        etSearch.setTextColor(theme.text);
-        etSearch.setHintTextColor(theme.textSub);
+        etSearch.setHint("搜书名、作者…");
+        etSearch.setTextColor(ReadTheme.TEXT);
+        etSearch.setHintTextColor(ReadTheme.TEXT_SUB);
+        etSearch.setTextSize(ReadTheme.SIZE_BOOK);
+        etSearch.setBackground(null);
         etSearch.setFocusable(true);
         etSearch.setFocusableInTouchMode(true);
         etSearch.setInputType(InputType.TYPE_CLASS_TEXT);
         etSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        etSearch.setMinHeight(dp(this, 48));
         etSearch.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
             public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
@@ -91,36 +105,56 @@ public class ReadingHomeActivity extends Activity {
                 return false;
             }
         });
-        etSearch.setBackgroundDrawable(SpiderTheme.roundedStroke(this, theme.inputBg, theme.border, 8));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sp.setMargins(0, dp(this, 10), 0, dp(this, 10));
-        etSearch.setLayoutParams(sp);
-        root.addView(etSearch);
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        etSearch.setLayoutParams(etLp);
+        searchBox.addView(etSearch);
+        final TextView tvClear = new TextView(this);
+        tvClear.setText("×");
+        tvClear.setTextSize(20);
+        tvClear.setTextColor(ReadTheme.TEXT_SUB);
+        tvClear.setPadding(dp(this, 8), dp(this, 4), dp(this, 8), dp(this, 4));
+        tvClear.setVisibility(View.GONE);
+        tvClear.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                etSearch.setText("");
+            }
+        });
+        searchBox.addView(tvClear);
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                tvClear.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
+            }
+        });
+        root.addView(searchBox);
 
+        // 功能入口：搜索是主按钮，其余是次按钮
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnSearch = makeBtn("搜索");
+        Button btnSearch = ReadUi.primaryButton(this, "搜索");
         btnSearch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 doSearch();
             }
         });
-        Button btnSource = makeBtn("书源");
+        Button btnSource = ReadUi.secondaryButton(this, "书源");
         btnSource.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(ReadingHomeActivity.this, ReadingSourceActivity.class));
             }
         });
-        Button btnExplore = makeBtn("发现");
+        Button btnExplore = ReadUi.secondaryButton(this, "发现");
         btnExplore.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(ReadingHomeActivity.this, ReadingExploreActivity.class));
             }
         });
-        Button btnTxt = makeBtn("导入 TXT");
+        Button btnTxt = ReadUi.secondaryButton(this, "导入 TXT");
         btnTxt.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -134,24 +168,38 @@ public class ReadingHomeActivity extends Activity {
                 }
             }
         });
+        LinearLayout.LayoutParams bpSearch = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bpSearch.setMargins(dp(this, 4), 0, dp(this, 4), 0);
+        btnSearch.setLayoutParams(bpSearch);
+        LinearLayout.LayoutParams bpSource = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bpSource.setMargins(dp(this, 4), 0, dp(this, 4), 0);
+        btnSource.setLayoutParams(bpSource);
+        LinearLayout.LayoutParams bpExplore = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bpExplore.setMargins(dp(this, 4), 0, dp(this, 4), 0);
+        btnExplore.setLayoutParams(bpExplore);
+        LinearLayout.LayoutParams bpTxt = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bpTxt.setMargins(dp(this, 4), 0, dp(this, 4), 0);
+        btnTxt.setLayoutParams(bpTxt);
         row.addView(btnSearch);
         row.addView(btnSource);
         row.addView(btnExplore);
         row.addView(btnTxt);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP_LARGE));
+        row.setLayoutParams(rowLp);
         root.addView(row);
 
-        TextView hint = new TextView(this);
-        hint.setText("书源为空时先点“书源”导入（Legado 格式 JSON，单个或数组都行）；\n本地 TXT 不用书源，直接导入就能读。");
-        hint.setTextSize(13);
-        hint.setTextColor(theme.textSub);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hp.setMargins(0, dp(this, 10), 0, dp(this, 10));
-        hint.setLayoutParams(hp);
-        root.addView(hint);
+        // 空状态：书架空时显示，代替原来常驻的那行提示
+        emptyView = ReadUi.emptyView(this, "书架还是空的",
+                "先点“书源”导入书源（Legado 格式 JSON），\n或点“导入 TXT”加本地小说");
+        emptyView.setVisibility(View.GONE);
+        root.addView(emptyView);
 
         listView = new ListView(this);
-        adapter = new ReadBookAdapter(this, theme, shelf);
+        adapter = new ReadBookAdapter(this, shelf);
+        adapter.setShowProgress(true);
         listView.setAdapter(adapter);
+        ReadUi.styleCardList(listView, this);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
@@ -168,25 +216,23 @@ public class ReadingHomeActivity extends Activity {
                 final String[] items = book.local
                         ? new String[]{"继续阅读", "查看目录", "重新分章", "从书架移除"}
                         : new String[]{"继续阅读", "查看目录", "从书架移除"};
-                new AlertDialog.Builder(ReadingHomeActivity.this)
-                        .setTitle(book.name)
-                        .setItems(items, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                if (which == 0) {
-                                    ReadNovelSource.openReader(ReadingHomeActivity.this, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
-                                } else if (which == 1) {
-                                    Intent in = new Intent(ReadingHomeActivity.this, ReadingDetailActivity.class);
-                                    ReadBookHolder.putIntent(in, book, 0);
-                                    startActivity(in);
-                                } else if (book.local && which == 2) {
-                                    resplitBook(book);
-                                } else {
-                                    ReadStore.removeFromShelf(ReadingHomeActivity.this, book.bookUrl);
-                                    refreshShelf();
-                                }
-                            }
-                        }).show();
+                ReadUi.showItemDialog(ReadingHomeActivity.this, book.name, items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            ReadNovelSource.openReader(ReadingHomeActivity.this, book, ReadStore.loadProgressChapter(ReadingHomeActivity.this, book.bookUrl));
+                        } else if (which == 1) {
+                            Intent in = new Intent(ReadingHomeActivity.this, ReadingDetailActivity.class);
+                            ReadBookHolder.putIntent(in, book, 0);
+                            startActivity(in);
+                        } else if (book.local && which == 2) {
+                            resplitBook(book);
+                        } else {
+                            ReadStore.removeFromShelf(ReadingHomeActivity.this, book.bookUrl);
+                            refreshShelf();
+                        }
+                    }
+                });
                 return true;
             }
         });
@@ -252,6 +298,10 @@ public class ReadingHomeActivity extends Activity {
         shelf.clear();
         shelf.addAll(fresh);
         adapter.notifyDataSetChanged();
+        if (tvCount != null) tvCount.setText("共 " + shelf.size() + " 本");
+        boolean empty = shelf.isEmpty();
+        if (emptyView != null) emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
+        if (listView != null) listView.setVisibility(empty ? View.GONE : View.VISIBLE);
     }
 
     @Override
