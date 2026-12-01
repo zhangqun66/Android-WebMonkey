@@ -358,12 +358,18 @@ public class ReadEngine {
         return ReadRule.applyReplace(field(body, baseUrl, rule, jsonRoot, htmlEl), replaceRegex);
     }
 
-    /** 单个字段取值：失败只记日志、返回空串，不让一个坏字段拖垮整次搜索/目录/详情。 */
+    private static final java.util.Set<String> loggedFieldFails = new java.util.HashSet<String>();
+
+    /** 单个字段取值：失败只记日志、返回空串，不让一个坏字段拖垮整次搜索/目录/详情。
+     *  同一个字段同一种错只记一次，否则几百章的目录会把日志刷爆。 */
     public static String safeEval(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl, String where) {
         try {
             return ReadRule.evalString(body, baseUrl, rule, jsonRoot, htmlEl);
         } catch (Throwable t) {
-            SpiderLog.log("native reading field fail where=" + where + " rule=" + rule + " err=" + t);
+            String key = where + "|" + rule + "|" + t.getClass().getName();
+            if (loggedFieldFails.size() < 200 && loggedFieldFails.add(key)) {
+                SpiderLog.log("native reading field fail where=" + where + " rule=" + rule + " err=" + t);
+            }
             return "";
         }
     }

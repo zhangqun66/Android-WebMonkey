@@ -340,6 +340,49 @@ public class ReadRule {
     }
 
     /** 单条规则取字符串，支持 && / || 组合。 */
+    /** 按顶层 ## 切分规则：前面是取值规则，后面每段都是要删掉的正则（Legado 的 replace 写法）。
+     *  括号/引号/大括号/{{...}} 里的 ## 不切，避免正则里的括号被误拆。 */
+    private static List<String> splitHash(String rule) {
+        List<String> out = new ArrayList<String>();
+        if (rule == null) { out.add(""); return out; }
+        int start = 0, depthP = 0, depthB = 0, depthC = 0, depthCurl = 0;
+        boolean inS = false, inD = false;
+        for (int i = 0; i + 1 < rule.length(); i++) {
+            char c = rule.charAt(i);
+            if (c == '\\') { i++; continue; }
+            if (inS) { if (c == '\'') inS = false; continue; }
+            if (inD) { if (c == '"') inD = false; continue; }
+            if (c == '\'') { inS = true; continue; }
+            if (c == '"') { inD = true; continue; }
+            if (c == '(') depthP++;
+            else if (c == ')') depthP--;
+            else if (c == '[') depthB++;
+            else if (c == ']') depthB--;
+            else if (c == '{') depthCurl++;
+            else if (c == '}') depthCurl--;
+            else if (c == '#' && rule.charAt(i + 1) == '#'
+                    && depthP == 0 && depthB == 0 && depthCurl == 0 && depthC == 0) {
+                out.add(rule.substring(start, i));
+                i++;
+                start = i + 1;
+            }
+        }
+        out.add(rule.substring(start));
+        return out;
+    }
+
+    /** 把 ## 后面的每段正则从结果里删掉（替换成空串）；正则写坏了就跳过那段，不报错。 */
+    private static String applyHashReplace(String v, List<String> hashParts) {
+        if (v == null) return "";
+        String out = v;
+        for (int i = 1; i < hashParts.size(); i++) {
+            String re = hashParts.get(i);
+            if (re == null || re.length() == 0) continue;
+            try { out = out.replaceAll(re, ""); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
     public static String evalString(String body, String baseUrl, String rule, Object jsonRoot, Element htmlEl) throws Exception {
         checkSupported(rule);
         if (rule == null || rule.trim().length() == 0) return "";
@@ -353,10 +396,11 @@ public class ReadRule {
         }
         String[] found = new String[1];
         List<String> parts = splitRule(expanded, new String[]{"&&", "||"}, found);
-        if (parts.size() == 1) return evalSingleString(body, baseUrl, parts.get(0), jsonRoot, htmlEl);
+        if (parts.size() == 1) return applyHashReplace(evalSingleString(body, baseUrl, splitHash(parts.get(0)).get(0), jsonRoot, htmlEl), splitHash(parts.get(0)));
         List<String> got = new ArrayList<String>();
         for (int i = 0; i < parts.size(); i++) {
-            String v = evalSingleString(body, baseUrl, parts.get(i), jsonRoot, htmlEl);
+            List<String> hp = splitHash(parts.get(i));
+            String v = applyHashReplace(evalSingleString(body, baseUrl, hp.get(0), jsonRoot, htmlEl), hp);
             if (v != null && v.length() > 0) {
                 got.add(v);
                 if ("||".equals(found[0])) break;
@@ -442,7 +486,10 @@ public class ReadRule {
             return els.get(0).html();
         }
         // CSS：走 @ 链式解析；规则尾部是 @html 或没写属性时返回 inner HTML。
+        List<String> hp = splitHash(rule);
+        if (hp.size() > 1) rule = hp.get(0);
         String v = evalChainString(body, baseUrl, rule, null);
+        v = applyHashReplace(v, hp);
         if (v.length() > 0 && !rule.contains("@html") && !rule.contains("@text") && !rule.contains("@js:")) {
             // 链式返回的是文本；正文默认要 HTML 时重新按链取元素
             List<Object> els = evalChainList(body, baseUrl, rule);
