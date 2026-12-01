@@ -859,7 +859,7 @@ public final class SpiderDialogBridge implements AutoCloseable {
             if (edit != null) edit.setError(msg);
         }
 
-        boolean validate() {
+        boolean validate() throws Exception {
             String err = null;
             if (multiple) {
                 int n = 0;
