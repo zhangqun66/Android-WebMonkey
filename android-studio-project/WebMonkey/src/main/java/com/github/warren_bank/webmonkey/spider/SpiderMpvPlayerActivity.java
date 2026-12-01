@@ -37,6 +37,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -233,6 +234,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private LinearLayout root;
     // parse==1 时启动的内置 WebView 嗅探器。
     private SpiderSniffer sniffer;
+    // fix29：处理中转圈（解析/嗅探/等 MPV 起播时显示，播起来或失败时藏）。
+    // 注意 activity_spider_player.xml 里也有个 ProgressBar，但本页 UI 全是
+    // 代码建的，那个 XML 从没被 inflate，圈是死的，所以这里代码里再建一个。
+    private ProgressBar spinner;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -318,6 +323,13 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         videoBox.addView(ivCover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        // fix29：处理中转圈——大号 indeterminate，居中盖在 surface 上面；
+        // 默认藏起来，解析/嗅探/等起播时显示，播起来或失败时藏。
+        spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleLarge);
+        spinner.setVisibility(View.GONE);
+        videoBox.addView(spinner, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         root.addView(videoBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, defaultVideoHeight()));
         setContentView(root);
@@ -544,8 +556,19 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // ---------------------------------------------------------------------------------------------
 
     /** 解析某一集的地址。第一集进页时调一次；点“下一集”切集时再调一次。 */
+    // fix29：处理中转圈。显示/隐藏都在主线程调（resolveEpisode 的后台线程
+    // 不直接碰 View，show 由主线程的调用点负责）。
+    private void showSpinner() {
+        if (spinner != null) spinner.setVisibility(View.VISIBLE);
+    }
+
+    private void hideSpinner() {
+        if (spinner != null) spinner.setVisibility(View.GONE);
+    }
+
     private void resolveEpisode(final String targetEpUrl, final int targetIndex) {
         resolving = true;
+        showSpinner();
         setButtonsEnabled(false);
         SpiderLog.log("native mpvplayer resolve start flag=" + flag + " ep=" + epName
                 + " idx=" + targetIndex);
@@ -666,6 +689,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private void startSniff(String url) {
         destroySniffer();
         resolving = true;
+        showSpinner();
         setButtonsEnabled(false);
         sniffer = new SpiderSniffer(this, videoBox, new SpiderSniffer.Listener() {
             @Override
@@ -796,6 +820,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
+                                hideSpinner();
                                 updatePlayBtn();
                                 applyVideoAspect();
                                 // 第 11 期 fix9：纯音频（没有视频轨）显示封面图，
@@ -1758,6 +1783,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     /** 失败时弹一次：内置播放 / 网页播放 / 外部播放器 / 知道了。选完关本页。 */
     private void showFailDialog(final String reason) {
+        hideSpinner();
         showPlayerChoiceDialog("MPV 播不了", reason + "\n换个播放器试试？", true);
     }
 
