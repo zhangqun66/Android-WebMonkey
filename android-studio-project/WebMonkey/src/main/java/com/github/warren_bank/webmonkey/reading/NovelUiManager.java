@@ -1071,10 +1071,18 @@ public class NovelUiManager {
         if (act == null) return;
         ttsInitializing = true;
 
-        // 不再指定引擎名字：原来读系统默认引擎名硬传进去，手机上那个引擎不可用时
-        // 系统会换一个能用的，同时弹一个“被降级”的提示吓人。
-        // 让系统自己挑默认引擎就行，语言不支持时下面有单独的提示。
-        tts = new TextToSpeech(act, status -> {
+        // 引擎必须传系统默认的名字：读系统设置里的默认引擎名（tts_default_synth），
+        // 直接传给构造器。只靠“不传引擎名让系统挑”不行——Android 11 之后包可见性
+        // 限制会让框架看不到非谷歌的引擎（比如搜狗），直接退回谷歌引擎。
+        // Manifest 里也要加 <queries> 声明 TTS_SERVICE，否则连这个名字都绑不上。
+        // （原来 fix21 去掉引擎名，是因为硬传名字时系统换了引擎还弹提示——那时
+        // 缺的就是 Manifest 里这个声明，现在补上了。）
+        String engineName = null;
+        try {
+            engineName = android.provider.Settings.Secure.getString(act.getContentResolver(), "tts_default_synth");
+        } catch (Throwable ignored) {
+        }
+        android.speech.tts.TextToSpeech.OnInitListener ttsListener = status -> {
             ttsInitializing = false;
             if (status == TextToSpeech.SUCCESS) {
                 // 语音选择顺序：① 用户在朗读面板里手动选过的语音；② 系统默认语音（中文时）；
@@ -1142,7 +1150,17 @@ public class NovelUiManager {
                 ttsInitialized = false;
                 mHandler.post(() -> Toast.makeText(act, "TTS 初始化失败", Toast.LENGTH_SHORT).show());
             }
-        });
+        };
+        try {
+            if (engineName != null && engineName.length() > 0) {
+                tts = new TextToSpeech(act, ttsListener, engineName);
+            } else {
+                tts = new TextToSpeech(act, ttsListener);
+            }
+        } catch (Throwable e) {
+            ttsInitializing = false;
+            e.printStackTrace();
+        }
     }
     private void startTTS() {
         if (!ttsInitialized) { initTTS(getActivity()); return; }

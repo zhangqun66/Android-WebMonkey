@@ -459,3 +459,18 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   优先用手动选过的语音，再用系统默认语音，最后才按中文去要。日志也加了系统默认
   引擎（defSynth）、全部中文语音清单（zhVoices）和语速，下次发日志能看到底有
   哪些语音可选。
+
+## 2026-12-02 fix25：TTS 终于用系统默认引擎（搜狗）
+- 用户 04:40 日志（fix24 已装）证实了问题：tts engine=com.google.android.tts，
+  但 defSynth=org.nobody.sgtts——系统默认引擎是搜狗，App 实际用的却是谷歌。
+  fix21 以来“不传引擎名让系统挑”这个假设是错的：Android 11 之后包可见性限制，
+  App 不声明查询就看不到非谷歌的语音引擎，框架直接退回谷歌引擎；原来硬传名字
+  也一样绑不上，还弹“架构冲突”提示，缺的就是 Manifest 里这个声明。
+- 已改两处：(1) AndroidManifest 的 <queries> 里加 TTS_SERVICE 查询声明；
+  (2) initTTS 读系统设置里的默认引擎名（tts_default_synth）直接传给构造器，
+  读不到才不传名字。装上后日志里 engine= 应该变成 org.nobody.sgtts，朗读面板
+  的语音列表也会变成搜狗的语音。
+- 顺带说明：日志里那 16 个中文语音（cmn-cn-x-...、zh-CN-language 等）全是
+  谷歌引擎的，不是 16 个引擎；系统里只有谷歌和搜狗两个引擎。
+- 发现仍有源没内容：fix24 的诊断日志（explore list rule=... listItems=N，
+  0 结果附首条名字/地址）已经在了，需要用户说具体是哪个源、发那几行日志才能定位。

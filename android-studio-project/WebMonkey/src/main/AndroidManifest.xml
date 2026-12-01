@@ -20,6 +20,11 @@
     <intent>
       <action android:name="android.media.action.IMAGE_CAPTURE" />
     </intent>
+    <!-- 朗读要用系统默认的 TTS 引擎（比如搜狗）：Android 11+ 包可见性限制下，
+         不声明这个查询，框架就看不到非谷歌的语音引擎，直接退回谷歌引擎 -->
+    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
   </queries>
 
   <application
