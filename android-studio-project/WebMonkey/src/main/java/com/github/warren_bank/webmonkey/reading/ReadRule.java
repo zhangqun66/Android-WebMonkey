@@ -138,6 +138,31 @@ public class ReadRule {
         return "." + t;
     }
 
+    /** 带序号的选择器：a.0 取第 1 个 a、a.1 取第 2 个 a、div.list.2 取第 3 个 div.list。
+     * Legado 的写法，Jsoup 的 a.0 会被当成 class 名叫 0 的 a，永远选不到。 */
+    private static int indexOf(String seg) {
+        int dot = seg.lastIndexOf('.');
+        if (dot <= 0 || dot == seg.length() - 1) return -1;
+        String tail = seg.substring(dot + 1);
+        for (int i = 0; i < tail.length(); i++) {
+            if (tail.charAt(i) < '0' || tail.charAt(i) > '9') return -1;
+        }
+        try { return Integer.parseInt(tail); } catch (Throwable ignored) { return -1; }
+    }
+
+    /** 在某个元素（或整页）里按一段链选择器取值：带 .N 时只取第 N 个。 */
+    private static Elements selectScope(Element scopeEl, Document doc, String seg) {
+        int idx = indexOf(seg.trim());
+        String base = idx >= 0 ? seg.trim().substring(0, seg.trim().lastIndexOf('.')) : seg;
+        String sel = chainSelector(base);
+        if (sel.length() == 0) return new Elements();
+        Elements all = scopeEl != null ? scopeEl.select(sel) : doc.select(sel);
+        if (idx < 0) return all;
+        Elements one = new Elements();
+        if (idx < all.size()) one.add(all.get(idx));
+        return one;
+    }
+
     /** 链式 CSS 取值：h3@a（h3 里找 a 取文本）、class.bookbox@class.p10、@onclick@js:...、
      * hidden-xs@img@src 这类写法。以前只剥最后一层 @，h3@a@text、@onclick@js:... 直接
      * 扔给 Jsoup 报 SelectorParseException，整源搜不到。 */
@@ -151,9 +176,7 @@ public class ReadRule {
             cur = htmlEl != null ? htmlEl : doc.body();
             i = 1;
         } else if (segs.size() > 0) {
-            String sel0 = chainSelector(segs.get(0));
-            if (sel0.length() == 0) return "";
-            Elements els = htmlEl != null ? htmlEl.select(sel0) : doc.select(sel0);
+            Elements els = selectScope(htmlEl, doc, segs.get(0));
             if (els.isEmpty()) return "";
             cur = els.first();
             curText = cur.text();
@@ -181,9 +204,7 @@ public class ReadRule {
                 continue;
             }
             if (cur == null) return curText == null ? "" : curText;
-            String sel = chainSelector(seg);
-            if (sel.length() == 0) return curText == null ? "" : curText;
-            Elements els = cur.select(sel);
+            Elements els = selectScope(cur, null, seg);
             if (els.isEmpty()) return "";
             cur = els.first();
             curText = cur.text();
@@ -202,9 +223,13 @@ public class ReadRule {
             if (seg.length() == 0) continue;
             if (seg.startsWith("js:")) break;
             if (isAttrWord(seg)) break;
-            String sel = chainSelector(seg);
-            if (sel.length() == 0) continue;
-            els = els == null ? doc.select(sel) : els.select(sel);
+            if (els == null) {
+                els = selectScope(null, doc, seg);
+            } else {
+                Elements next = new Elements();
+                for (int j = 0; j < els.size(); j++) next.addAll(selectScope(els.get(j), null, seg));
+                els = next;
+            }
             if (els.isEmpty()) return out;
         }
         if (els != null) out.addAll(els);
