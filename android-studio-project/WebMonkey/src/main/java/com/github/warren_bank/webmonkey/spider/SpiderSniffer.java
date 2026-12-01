@@ -161,14 +161,38 @@ public class SpiderSniffer {
                 @Override
                 public void onPageFinished(WebView view, String url) {
                     super.onPageFinished(view, url);
-                    // fix28：原版 TVBox onPageFinished 会执行一条自动点击脚本
-                    //（CustomWebView.evaluate(getScript)）。我们没有按站配的脚本，
-                    // 用一条通用兜底：让页面里所有 <video> 都 play()，触发加载。
-                    // 配合上面 setMediaPlaybackRequiresUserGesture(false)，
-                    // 播不了的站就多一次机会；没有 video 元素时这行什么也不做。
+                    // fix30：真机浏览器对照证实——4kvm 播放页加载完并不自动播，
+                    // 中央是个大播放按钮，要点一下才加载视频（地址是 WASM 现算的，
+                    // 点之前根本没有媒体请求）。fix28 的一次性 video.play() 没用，
+                    // 因为 onPageFinished 时播放器还没建好、连 <video> 都没有。
+                    // 所以这里注入一个驱动，每 1.5 秒试一次、最多 12 次（18 秒，
+                    // 在 20 秒超时内）：触发剧集加载（调 episodeManager 的
+                    // autoLoadCurrentEpisode，走 WASM 算地址 + 取数）、播所有
+                    // video、调 ArtPlayer 实例 play()、没播起来时点一下播放器
+                    // 区域。播起来就不再点，避免反复点把视频暂停了。
+                    // 嗅探到地址或超时销毁 WebView 时，这个定时器跟着页面一起没了。
                     try {
                         view.evaluateJavascript(
-                                "document.querySelectorAll('video').forEach(function(v){v.play();});",
+                                "(function(){"
+                                + "if(window.__zakaSniffDriver)return;"
+                                + "window.__zakaSniffDriver=true;var n=0;"
+                                + "function drive(){n++;"
+                                + "if(n>12){clearInterval(window.__zakaSniffTimer);return;}"
+                                + "try{"
+                                + "var em=window.episodeManagerInstance;"
+                                + "if(em&&em.autoLoadCurrentEpisode){em.autoLoadCurrentEpisode();}"
+                                + "var vs=document.querySelectorAll('video');"
+                                + "var anyPlaying=false;"
+                                + "for(var i=0;i<vs.length;i++){var v=vs[i];"
+                                + "if(!v.paused){anyPlaying=true;}"
+                                + "try{v.play();}catch(e){}}"
+                                + "var ap=window.artPlayerInstance;"
+                                + "if(ap&&ap.player&&ap.player.play){try{ap.player.play();}catch(e){}}"
+                                + "if(!anyPlaying){var box=document.querySelector('.video-player');"
+                                + "if(box){box.click();}}"
+                                + "}catch(e){}}"
+                                + "drive();window.__zakaSniffTimer=setInterval(drive,1500);"
+                                + "})();",
                                 null);
                     } catch (Throwable ignored) {
                     }
