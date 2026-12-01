@@ -638,10 +638,12 @@ public class NovelUiManager {
                 }
 
                 if (!result.isEmpty()) {
-                    // 转义字符，防止内容里的换行和引号导致 JS 报错
-                    final String safeOriginal = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\"", "\\\"");
-                    final String safeResult = result.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\"", "\\\"");
-                    mHandler.post(() -> showTranslatePopup(text, result));
+                    // result 在上面被重新赋值过，不是 effectively final，lambda 里不能直接用，
+                    // 得先拷一份 final 的出来（原来这里是给 JS 做转义的 safeOriginal/safeResult，
+                    // 原生气泡不需要转义，直接删了）。
+                    final String finalOrig = text;
+                    final String finalTrans = result;
+                    mHandler.post(() -> showTranslatePopup(finalOrig, finalTrans));
                 }
             } catch (Exception e) {
                 mHandler.post(() -> Toast.makeText(mContext, "划词翻译失败，请检查网络", Toast.LENGTH_SHORT).show());

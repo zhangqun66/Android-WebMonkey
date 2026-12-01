@@ -363,3 +363,13 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   阅读页一样的做法。
 - 校验：20 个 reading 文件 javalang 全过；grep：createReaderView=2、renderText=6、
   shutdownTTS=2、avoidStatusBar=1、webView（小写字段）=0，剩下 5 处 WebView 都是注释。
+
+## 2026-12-02 fix20：原生阅读器构建失败修复
+- fix19 推上去构建失败（run 46690532380，提交 bfb7b9c）。原因：translateSingleWord 里
+  划词翻译结果 result 在上面被重新赋值过（result = resBuilder.toString()），不是
+  effectively final，lambda 里不能直接引用——mHandler.post(() -> showTranslatePopup(text, result))
+  编译不过。原来那段代码用的是 final 的 safeOriginal/safeResult（给 JS 做转义用的），
+  改原生时顺手换成了 text/result，没注意 result 被改过。已改成先拷两份 final 的
+  finalOrig/finalTrans 再进 lambda；原来给 JS 转义的两行也删了（原生气泡不需要转义）。
+- 教训：改掉 JS 调用点时，凡是进 lambda 的变量都要确认是 final / effectively final；
+  javalang 只查语法，查不出这类错误。
