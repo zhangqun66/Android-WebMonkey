@@ -13,7 +13,12 @@ import at.pardus.android.webview.gm.demo.WebViewGmImpl;
 import at.pardus.android.webview.gm.run.WebViewClientGm;
 import at.pardus.android.webview.gm.run.WebViewGm;
 
+import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Build;
@@ -23,9 +28,12 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.Window;
+import android.webkit.CookieManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
 
@@ -39,6 +47,9 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
     // 必须在 super.onCreate（父类可能调 setContentView）之前调。
     requestWindowFeature(Window.FEATURE_NO_TITLE);
     super.onCreate(savedInstanceState);
+
+    // ⋮ 菜单按钮改成 PopupMenu（见 setupMenuButton 的注释）。
+    setupMenuButton();
 
     WebViewGm webViewGm = scriptBrowser.getWebView();
     customizeWebView(webViewGm);
@@ -147,7 +158,45 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
 
   @Override
   public boolean onOptionsItemSelected(MenuItem item) {
-    if (item.getItemId() == R.id.menu_update_scripts) {
+    if (item.getItemId() == R.id.menu_bookmark_add) {
+      // 收藏当前页：标题取网页标题，没有就用网址。
+      String url = currentUrl();
+      if (url == null || url.length() == 0) {
+        Toast.makeText(this, "当前页没有网址", Toast.LENGTH_SHORT).show();
+      } else if (BrowserBookmarks.add(this, currentTitle(), url)) {
+        Toast.makeText(this, "已收藏", Toast.LENGTH_SHORT).show();
+      } else {
+        Toast.makeText(this, "已经收藏过了", Toast.LENGTH_SHORT).show();
+      }
+      return true;
+    } else if (item.getItemId() == R.id.menu_bookmarks) {
+      Intent in = new Intent(BrowserActivity_Base.this, BrowserBookmarkActivity.class);
+      startActivity(in);
+      return true;
+    } else if (item.getItemId() == R.id.menu_extract_cookie) {
+      showCookieDialog();
+      return true;
+    } else if (item.getItemId() == R.id.menu_copy_url) {
+      String url = currentUrl();
+      if (url == null || url.length() == 0) {
+        Toast.makeText(this, "当前页没有网址", Toast.LENGTH_SHORT).show();
+      } else {
+        copyText(url);
+        Toast.makeText(this, "网址已复制", Toast.LENGTH_SHORT).show();
+      }
+      return true;
+    } else if (item.getItemId() == R.id.menu_share) {
+      String url = currentUrl();
+      if (url == null || url.length() == 0) {
+        Toast.makeText(this, "当前页没有网址", Toast.LENGTH_SHORT).show();
+      } else {
+        Intent in = new Intent(Intent.ACTION_SEND);
+        in.setType("text/plain");
+        in.putExtra(Intent.EXTRA_TEXT, url);
+        startActivity(Intent.createChooser(in, "分享网址"));
+      }
+      return true;
+    } else if (item.getItemId() == R.id.menu_update_scripts) {
       WmScriptUpdateMgr.run_check_now(BrowserActivity_Base.this, scriptStore);
       return true;
     } else if (item.getItemId() == R.id.menu_remove_cookies) {
@@ -184,6 +233,98 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
     } else {
       return super.onOptionsItemSelected(item);
     }
+  }
+
+  // ---- 浏览器基础功能（收藏 / Cookie / 复制 / 分享）----
+
+  private String currentUrl() {
+    try {
+      if (scriptBrowser != null && scriptBrowser.getWebView() != null) {
+        return scriptBrowser.getWebView().getUrl();
+      }
+    } catch (Throwable ignored) {}
+    return null;
+  }
+
+  private String currentTitle() {
+    try {
+      if (scriptBrowser != null && scriptBrowser.getWebView() != null) {
+        String t = scriptBrowser.getWebView().getTitle();
+        if (t != null && t.length() > 0) return t;
+      }
+    } catch (Throwable ignored) {}
+    return null;
+  }
+
+  private void copyText(String s) {
+    try {
+      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+      if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("text", s));
+    } catch (Throwable ignored) {}
+  }
+
+  /** 提取 Cookie：把当前站的 Cookie 显示出来，点“复制”拷走。 */
+  private void showCookieDialog() {
+    String url = currentUrl();
+    if (url == null || url.length() == 0) {
+      Toast.makeText(this, "当前页没有网址", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    String cookie = null;
+    try { cookie = CookieManager.getInstance().getCookie(url); } catch (Throwable ignored) {}
+    if (cookie == null || cookie.length() == 0) {
+      Toast.makeText(this, "当前站没有 Cookie", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    final String text = cookie;
+    TextView tv = new TextView(this);
+    tv.setText(text);
+    tv.setTextSize(14);
+    tv.setTextIsSelectable(true);
+    int p = (int) (16 * getResources().getDisplayMetrics().density + 0.5f);
+    tv.setPadding(p, p, p, p);
+    ScrollView sv = new ScrollView(this);
+    sv.addView(tv);
+    new AlertDialog.Builder(this)
+            .setTitle("当前站 Cookie")
+            .setView(sv)
+            .setPositiveButton("复制", new DialogInterface.OnClickListener() {
+              @Override
+              public void onClick(DialogInterface dialog, int which) {
+                copyText(text);
+                Toast.makeText(BrowserActivity_Base.this, "Cookie 已复制", Toast.LENGTH_SHORT).show();
+              }
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+  }
+
+  /**
+   * ⋮ 菜单按钮：不要用 openOptionsMenu()——藏了标题栏之后它第二次点
+   * 经常弹不出来（疑似被 WebView 盖住）。改成 PopupMenu 直接挂在 ⋮
+   * 按钮上，每次点都新建一个，稳。
+   * 在 onCreate 里 super.onCreate 之后调（那时 scriptBrowser 已有）。
+   */
+  private void setupMenuButton() {
+    try {
+      if (scriptBrowser == null) return;
+      View btnMenu = scriptBrowser.getMenuButton();
+      if (btnMenu == null) return;
+      btnMenu.setOnClickListener(new View.OnClickListener() {
+        @Override
+        public void onClick(View v) {
+          android.widget.PopupMenu popup = new android.widget.PopupMenu(BrowserActivity_Base.this, v);
+          popup.getMenuInflater().inflate(R.menu.impl_menu, popup.getMenu());
+          popup.setOnMenuItemClickListener(new android.widget.PopupMenu.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(MenuItem item) {
+              return onOptionsItemSelected(item);
+            }
+          });
+          popup.show();
+        }
+      });
+    } catch (Throwable ignored) {}
   }
 
   @Override

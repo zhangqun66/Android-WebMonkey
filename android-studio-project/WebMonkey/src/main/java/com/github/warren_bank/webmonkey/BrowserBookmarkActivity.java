@@ -1,0 +1,216 @@
+package com.github.warren_bank.webmonkey;
+
+import com.github.warren_bank.webmonkey.spider.SpiderTheme;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * 收藏管理：列出收藏的网页，点一下在浏览器里打开，长按可复制网址或删除。
+ * 入口：浏览器菜单“收藏管理”。标题栏藏掉（跟浏览器/阅读主页面一样）。
+ */
+public class BrowserBookmarkActivity extends Activity {
+
+    private List<BrowserBookmarks.Bookmark> bookmarks;
+    private BookmarkAdapter adapter;
+    private ListView listView;
+    private TextView tvEmpty;
+    private TextView tvCount;
+    private SpiderTheme theme;
+
+    private static int dp(Activity a, int v) {
+        return (int) (v * a.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        super.onCreate(savedInstanceState);
+        theme = SpiderTheme.load(this);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(theme.bg);
+        int pad = dp(this, 16);
+        root.setPadding(pad, pad, pad, pad);
+
+        // 顶栏：返回 + 标题 + 数量
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvBack = new TextView(this);
+        tvBack.setText("‹ 返回");
+        tvBack.setTextSize(16);
+        tvBack.setTextColor(theme.accent);
+        tvBack.setPadding(0, dp(this, 4), dp(this, 12), dp(this, 4));
+        tvBack.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        });
+        head.addView(tvBack);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("收藏管理");
+        tvTitle.setTextSize(20);
+        tvTitle.setTextColor(theme.text);
+        tvTitle.getPaint().setFakeBoldText(true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tvTitle.setLayoutParams(titleLp);
+        head.addView(tvTitle);
+        tvCount = new TextView(this);
+        tvCount.setTextSize(13);
+        tvCount.setTextColor(theme.textSub);
+        head.addView(tvCount);
+        root.addView(head);
+
+        tvEmpty = new TextView(this);
+        tvEmpty.setText("还没有收藏\n在浏览器里打开网页，点菜单“收藏当前页”就能加进来。");
+        tvEmpty.setTextSize(14);
+        tvEmpty.setTextColor(theme.textSub);
+        tvEmpty.setGravity(Gravity.CENTER);
+        tvEmpty.setPadding(0, dp(this, 48), 0, 0);
+        tvEmpty.setVisibility(View.GONE);
+        root.addView(tvEmpty);
+
+        listView = new ListView(this);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
+        listView.setSelector(android.R.color.transparent);
+        LinearLayout.LayoutParams lvLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT);
+        lvLp.setMargins(0, dp(this, 12), 0, 0);
+        listView.setLayoutParams(lvLp);
+        root.addView(listView);
+
+        bookmarks = BrowserBookmarks.load(this);
+        adapter = new BookmarkAdapter();
+        listView.setAdapter(adapter);
+        listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                if (position < 0 || position >= bookmarks.size()) return;
+                openBookmark(bookmarks.get(position).url);
+            }
+        });
+        listView.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, final int position, long id) {
+                if (position < 0 || position >= bookmarks.size()) return true;
+                final BrowserBookmarks.Bookmark b = bookmarks.get(position);
+                new AlertDialog.Builder(BrowserBookmarkActivity.this)
+                        .setTitle(b.title)
+                        .setItems(new String[]{"打开", "复制网址", "删除"}, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                if (which == 0) {
+                                    openBookmark(b.url);
+                                } else if (which == 1) {
+                                    copyText(b.url);
+                                    Toast.makeText(BrowserBookmarkActivity.this, "网址已复制", Toast.LENGTH_SHORT).show();
+                                } else {
+                                    BrowserBookmarks.remove(BrowserBookmarkActivity.this, b.url);
+                                    refresh();
+                                    Toast.makeText(BrowserBookmarkActivity.this, "已删除", Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        })
+                        .show();
+                return true;
+            }
+        });
+
+        refresh();
+        setContentView(root);
+    }
+
+    private void refresh() {
+        bookmarks = BrowserBookmarks.load(this);
+        adapter.notifyDataSetChanged();
+        tvCount.setText("共 " + bookmarks.size() + " 条");
+        boolean empty = bookmarks.isEmpty();
+        tvEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
+        listView.setVisibility(empty ? View.GONE : View.VISIBLE);
+    }
+
+    private void openBookmark(String url) {
+        try {
+            Intent in = new Intent(BrowserBookmarkActivity.this, BrowserActivity.class);
+            in.setAction(Intent.ACTION_VIEW);
+            in.setData(Uri.parse(url));
+            in.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(in);
+            finish();
+        } catch (Throwable e) {
+            Toast.makeText(this, "打不开这个网址", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void copyText(String s) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("url", s));
+        } catch (Throwable ignored) {}
+    }
+
+    private class BookmarkAdapter extends BaseAdapter {
+        @Override public int getCount() { return bookmarks.size(); }
+        @Override public Object getItem(int position) { return bookmarks.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LinearLayout row;
+            TextView tvTitle;
+            TextView tvUrl;
+            if (convertView instanceof LinearLayout) {
+                row = (LinearLayout) convertView;
+                tvTitle = (TextView) row.getChildAt(0);
+                tvUrl = (TextView) row.getChildAt(1);
+            } else {
+                row = new LinearLayout(BrowserBookmarkActivity.this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setBackgroundColor(theme.card);
+                int p = dp(BrowserBookmarkActivity.this, 12);
+                row.setPadding(p, p, p, p);
+                tvTitle = new TextView(BrowserBookmarkActivity.this);
+                tvTitle.setTextSize(16);
+                tvTitle.setTextColor(theme.text);
+                tvTitle.getPaint().setFakeBoldText(true);
+                tvTitle.setSingleLine(true);
+                tvTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.addView(tvTitle);
+                tvUrl = new TextView(BrowserBookmarkActivity.this);
+                tvUrl.setTextSize(13);
+                tvUrl.setTextColor(theme.textSub);
+                tvUrl.setSingleLine(true);
+                tvUrl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                urlLp.setMargins(0, dp(BrowserBookmarkActivity.this, 4), 0, 0);
+                tvUrl.setLayoutParams(urlLp);
+                row.addView(tvUrl);
+            }
+            BrowserBookmarks.Bookmark b = bookmarks.get(position);
+            tvTitle.setText(b.title);
+            tvUrl.setText(b.url);
+            return row;
+        }
+    }
+}

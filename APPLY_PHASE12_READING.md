@@ -727,3 +727,40 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   root 上（状态栏/导航栏留白不变）。
 - 校验：root 上只有标签栏和 content 两个子项，content 带 16dp
   边距，四个内容项都在 content 里；阅读包 + MainTabs 真 javac 全过。
+
+## 2026-12-02 fix36：浏览器基础功能——收藏管理 + 提取 Cookie + 复制/分享
+- 用户：浏览器基本功能都没有？收藏管理？提取 Cookie，等等加进去。
+  另：⋮ 菜单第二次点没东西了，估计是被盖住了。
+- 现状：菜单里只有浏览/脚本列表/更新脚本/删 Cookie/设置/备份/恢复/
+  测试/小窗/退出，没有收藏、没有提取 Cookie、没有复制/分享。
+- 收藏管理（新）：
+  - 新文件 BrowserBookmarks.java：存在 SharedPreferences
+    "browser_bookmarks"，一条 {title, url, time}（org.json，不用数据库）。
+    add/load/save/remove/exists；重复加返回 false。
+  - 新文件 BrowserBookmarkActivity.java：收藏列表页（SpiderTheme 深色，
+    藏标题栏，顶栏“‹ 返回 + 收藏管理 + 共 N 条”，空状态有提示）。
+    点一条在浏览器里打开（ACTION_VIEW + BrowserActivity.class，
+    CLEAR_TOP|SINGLE_TOP，processIntent 会 loadUrl）；长按“打开/复制
+    网址/删除”。
+  - 菜单“收藏当前页”：取当前 WebView 的标题+网址加进去，已收藏过提示
+    “已经收藏过了”；菜单“收藏管理”进列表页。
+- 提取 Cookie（新）：菜单“提取Cookie”，CookieManager.getInstance()
+  .getCookie(当前网址) 取出来，弹框显示（可选中、能滚动），点“复制”
+  拷到剪贴板；当前站没 Cookie 提示“当前站没有 Cookie”。
+- 顺带两个基础功能：菜单“复制网址”（当前网址拷到剪贴板）、
+  菜单“分享”（ACTION_SEND 分享当前网址）。
+- ⋮ 菜单第二次点弹不出：fix34 的 openOptionsMenu() 在藏了标题栏之后
+  第二次点经常弹不出来（疑似被 WebView 盖住）。修法：不用
+  openOptionsMenu()，改成 PopupMenu 直接挂在 ⋮ 按钮上，每次点都新建
+  一个。接线从库的 ScriptBrowser.init() 挪到 App 的
+  BrowserActivity_Base.setupMenuButton()（onCreate 里 super 之后调，
+  库里不能直接引 App 的 R.menu.impl_menu，非传递 R 的教训同 fix32）。
+  PopupMenu 的点击直接调 onOptionsItemSelected(item)，走同一套分支。
+  库里 openOptionsMenu 的接线已删，只留注释说明。
+- 清单：AndroidManifest 加 .BrowserBookmarkActivity；impl_menu.xml
+  加 5 项（menu_bookmark_add/bookmarks/extract_cookie/copy_url/share）；
+  strings.xml 加 5 条；pack_reading.sh 加 BrowserBookmarks.java、
+  BrowserBookmarkActivity.java（34 个文件）。
+- 校验：阅读包 + MainTabs + BrowserBookmarks + BrowserBookmarkActivity
+  真 javac 全过（BrowserActivity_Base/ScriptBrowser 单机编不过是缺
+  Gradle 才有的东西，以 GitHub Actions 为准）；三个 XML 合规。

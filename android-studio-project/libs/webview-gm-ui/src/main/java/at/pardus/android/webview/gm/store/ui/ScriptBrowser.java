@@ -154,17 +154,10 @@ public class ScriptBrowser {
         }
       });
     }
-    // 工具栏菜单按钮（⋮）：标题栏藏了之后，浏览器设置菜单就靠它了。
-    // 点一下弹出 overflow 菜单（设置、备份、退出那些）。
-    View btnMenu = browser.findViewById(R.id.btnMenu);
-    if (btnMenu != null) {
-      btnMenu.setOnClickListener(new View.OnClickListener() {
-        @Override
-        public void onClick(View v) {
-          if (activity != null) activity.openOptionsMenu();
-        }
-      });
-    }
+    // 工具栏菜单按钮（⋮）：这里不再接 openOptionsMenu()——藏了标题栏
+    // 之后它第二次点经常弹不出来（疑似被 WebView 盖住）。
+    // App 侧 BrowserActivity_Base.setupMenuButton() 给它接 PopupMenu，
+    // 直接挂在按钮上，每次点都新建一个，稳。
     webView.setWebViewClient(
       new ScriptBrowserWebViewClientGm(
         scriptStore,

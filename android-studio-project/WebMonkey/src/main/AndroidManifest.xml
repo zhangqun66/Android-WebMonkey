@@ -66,6 +66,13 @@
       </intent-filter>
     </activity>
 
+    <!-- 浏览器收藏管理 -->
+    <activity
+      android:name=".BrowserBookmarkActivity"
+      android:label="收藏管理"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:exported="false" />
+
     <activity
       android:name=".settings.SettingsActivity"
       android:theme="@android:style/Theme.NoTitleBar"
