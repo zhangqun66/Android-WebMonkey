@@ -412,7 +412,7 @@ public class ReadEngine {
         return ReadRule.applyReplace(field(body, baseUrl, rule, jsonRoot, htmlEl), replaceRegex);
     }
 
-    private static final java.util.Set<String> loggedFieldFails = new java.util.HashSet<String>();
+    private static final java.util.Set<String> loggedFieldFails = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
     /** 单个字段取值：失败只记日志、返回空串，不让一个坏字段拖垮整次搜索/目录/详情。
      *  同一个字段同一种错只记一次，否则几百章的目录会把日志刷爆。 */
@@ -571,32 +571,94 @@ public class ReadEngine {
     public static List<ReadBook.ReadChapter> toc(ReadSource src, ReadBook book) throws Exception {
         String url = (book.tocUrl != null && book.tocUrl.length() > 0) ? book.tocUrl : book.bookUrl;
         ReadJs.setContext(src, book, null);
-        List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
-        // 目录分页用队列跟：nextTocUrl 可能一次给好几个下一页地址，最多抓 10 页，去重防死循环
-        java.util.List<String> queue = new ArrayList<String>();
-        java.util.Set<String> visited = new java.util.HashSet<String>();
+        final List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
+        // 目录分页多线程抓：每页站点响应要 2~5 秒，一页一页等太慢（977 章的书要将近 1 分钟）。
+        // 4 个线程并行抓，抓完按页码拼回顺序——发现顺序不等于页码顺序（比如第 12 页
+        // 可能比第 4 页先被发现），最多抓 20 页。
+        final java.util.concurrent.ConcurrentLinkedQueue<String> queue = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        final java.util.Set<String> visited = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+        final java.util.Map<String, List<ReadBook.ReadChapter>> pageChapters = new java.util.concurrent.ConcurrentHashMap<String, List<ReadBook.ReadChapter>>();
+        final java.util.List<String> pageOrder = java.util.Collections.synchronizedList(new ArrayList<String>());
+        final java.util.concurrent.atomic.AtomicInteger fetched = new java.util.concurrent.atomic.AtomicInteger(0);
+        final ReadSource fsrc = src;
+        final ReadBook fbook = book;
         queue.add(url);
-        int fetched = 0;
-        while (!queue.isEmpty() && fetched < 10) {
-            String pageUrl = queue.remove(0);
-            if (pageUrl == null || pageUrl.length() == 0) continue;
-            if (!visited.add(pageUrl)) continue;
-            fetched++;
-            String body;
-            try {
-                body = fetch(src, pageUrl, "", 1);
-            } catch (Throwable t) {
-                // 某一页目录抓失败（比如下一页地址是错的、404）只记日志跳过，
-                // 别让已经抓到的章节全丢了。
-                SpiderLog.log("native reading toc page fail src=" + src.name + " url=" + pageUrl + " err=" + t);
-                continue;
+        visited.add(url);
+        pageOrder.add(url);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            while (!queue.isEmpty() && fetched.get() < 20) {
+                java.util.List<String> batch = new ArrayList<String>();
+                while (batch.size() < 4 && !queue.isEmpty() && fetched.get() + batch.size() < 20) {
+                    String u = queue.poll();
+                    if (u != null && u.length() > 0) batch.add(u);
+                }
+                if (batch.isEmpty()) break;
+                fetched.addAndGet(batch.size());
+                java.util.List<java.util.concurrent.Future<?>> futures = new ArrayList<java.util.concurrent.Future<?>>();
+                for (int bi = 0; bi < batch.size(); bi++) {
+                    final String pageUrl = batch.get(bi);
+                    futures.add(pool.submit(new Runnable() {
+                        @Override
+                        public void run() {
+                            fetchTocPage(fsrc, fbook, pageUrl, pageChapters, queue, visited, pageOrder);
+                        }
+                    }));
+                }
+                for (int fi = 0; fi < futures.size(); fi++) {
+                    try { futures.get(fi).get(); } catch (Throwable ignored) {}
+                }
             }
+        } finally {
+            pool.shutdown();
+        }
+        // 按页码拼回顺序：目录页地址 index_N.html 里的 N，没有序号的是第 1 页
+        java.util.List<String> ordered = new ArrayList<String>(pageOrder);
+        java.util.Collections.sort(ordered, new java.util.Comparator<String>() {
+            @Override
+            public int compare(String a, String b) {
+                int pa = tocPageNumber(a);
+                int pb = tocPageNumber(b);
+                if (pa != pb) return pa - pb;
+                return pageOrder.indexOf(a) - pageOrder.indexOf(b);
+            }
+        });
+        for (int i = 0; i < ordered.size(); i++) {
+            List<ReadBook.ReadChapter> cs = pageChapters.get(ordered.get(i));
+            if (cs != null) out.addAll(cs);
+        }
+        SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " chapters=" + out.size());
+        return out;
+    }
+
+    /** 目录页码：index_12.html -> 12，没有序号的（第 1 页）-> 1。 */
+    private static int tocPageNumber(String url) {
+        if (url == null) return 1;
+        int slash = url.lastIndexOf('/');
+        String tail = slash >= 0 ? url.substring(slash + 1) : url;
+        int us = tail.lastIndexOf('_');
+        int dot = tail.lastIndexOf('.');
+        if (us > 0 && dot > us) {
+            try { return Integer.parseInt(tail.substring(us + 1, dot)); } catch (Throwable ignored) {}
+        }
+        return 1;
+    }
+
+    /** 抓一页目录（在线程池里跑）：取章节、算下一页、把新发现的分页地址放进队列。
+     *  单页失败只记日志，不拖垮整个目录。 */
+    private static void fetchTocPage(ReadSource src, ReadBook book, String pageUrl,
+            java.util.Map<String, List<ReadBook.ReadChapter>> pageChapters,
+            java.util.Queue<String> queue, java.util.Set<String> visited, java.util.List<String> pageOrder) {
+        ReadJs.setContext(src, book, null);
+        try {
+            String body = fetch(src, pageUrl, "", 1);
             String listRule = ReadSource.ruleString(src.ruleToc, "chapterList");
             checkSupported(listRule);
             Object jsonRoot = null;
             if (isJson(body)) jsonRoot = parseJson(body);
             List<Object> items = ReadRule.evalList(body, pageUrl, listRule, jsonRoot);
             SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " listItems=" + items.size() + " listRule=" + listRule);
+            List<ReadBook.ReadChapter> chapters = new ArrayList<ReadBook.ReadChapter>();
             java.util.List<String> chapterUrls = new ArrayList<String>();
             for (Object itemObj : items) {
                 ReadBook.ReadChapter c = new ReadBook.ReadChapter();
@@ -610,26 +672,30 @@ public class ReadEngine {
                     c.url = resolveUrl(pageUrl, safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.chapterUrl"));
                 }
                 if (c.name.length() > 0 && c.url.length() > 0) {
-                    out.add(c);
+                    chapters.add(c);
                     chapterUrls.add(c.url);
                 }
             }
-            if (out.isEmpty() && !items.isEmpty() && items.get(0) instanceof Element) {
+            pageChapters.put(pageUrl, chapters);
+            if (chapters.isEmpty() && !items.isEmpty() && items.get(0) instanceof Element) {
                 Element el = (Element) items.get(0);
                 String n = safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.diag.chapterName");
                 String u = safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.diag.chapterUrl");
                 SpiderLog.log("native reading toc empty src=" + src.name + " book=" + book.name + " firstName=" + n + " firstUrl=" + u + " chapterNameRule=" + ReadSource.ruleString(src.ruleToc, "chapterName") + " chapterUrlRule=" + ReadSource.ruleString(src.ruleToc, "chapterUrl"));
             }
-            // 下一页：先按书源的 nextTocUrl 规则算，算不出再按页面里的分页链接兜底
             java.util.List<String> nexts = nextTocUrls(src, body, pageUrl, chapterUrls, jsonRoot);
             if (nexts.isEmpty()) nexts = paginationFallback(body, pageUrl, chapterUrls);
             for (int i = 0; i < nexts.size(); i++) {
                 String abs = resolveUrl(pageUrl, nexts.get(i));
-                if (abs.length() > 0 && !visited.contains(abs) && !queue.contains(abs)) queue.add(abs);
+                if (abs.length() > 0 && visited.add(abs)) {
+                    queue.add(abs);
+                    pageOrder.add(abs);
+                }
             }
+        } catch (Throwable t) {
+            SpiderLog.log("native reading toc page fail src=" + src.name + " url=" + pageUrl + " err=" + t);
+            pageChapters.put(pageUrl, new ArrayList<ReadBook.ReadChapter>());
         }
-        SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " chapters=" + out.size());
-        return out;
     }
 
     /** 目录下一页地址：JS 规则返回的可能是地址数组（result 是本页章节地址，src 是本页 HTML），

@@ -86,7 +86,7 @@ public class ReadRule {
     }
 
     private static final String[] KNOWN_TAGS = {"a","div","span","p","h1","h2","h3","h4","h5","h6","ul","ol","li","table","tr","td","th","thead","tbody","tfoot","img","input","button","form","body","html","head","title","meta","link","script","style","section","article","header","footer","nav","main","aside","figure","figcaption","blockquote","pre","code","em","strong","b","i","u","small","br","hr","label","select","option","textarea","dl","dt","dd","video","audio","source","iframe","svg","path","caption","fieldset","legend","address","cite","abbr","sub","sup","mark","time","data","wbr","details","summary","dialog","menu","picture","map","area","object","embed","param","track","canvas","noscript","template","slot","hgroup","search"};
-    private static final String[] KNOWN_ATTRS = {"text","html","href","src","allText","ownText","onclick","class","id","title","alt","value","content","style","name","rel","target","width","height","data","datetime","poster","placeholder","action","method","type","charset","lang","dir","role"};
+    private static final String[] KNOWN_ATTRS = {"text","html","href","src","allText","ownText","textNodes","onclick","class","id","title","alt","value","content","style","name","rel","target","width","height","data","datetime","poster","placeholder","action","method","type","charset","lang","dir","role"};
 
     private static boolean isKnownTag(String s) {
         for (int i = 0; i < KNOWN_TAGS.length; i++) if (KNOWN_TAGS[i].equals(s)) return true;
@@ -185,6 +185,7 @@ public class ReadRule {
             else if ("html".equals(a0)) curText = cur.html();
             else if ("allText".equals(a0)) curText = cur.wholeText();
             else if ("ownText".equals(a0)) curText = cur.ownText();
+            else if ("textNodes".equals(a0)) curText = textNodesOf(cur);
             else if ("href".equals(a0) || "src".equals(a0)) curText = cur.absUrl(a0);
             else curText = cur.attr(a0);
             i = 1;
@@ -212,6 +213,7 @@ public class ReadRule {
                 else if ("html".equals(seg)) curText = cur.html();
                 else if ("allText".equals(seg)) curText = cur.wholeText();
                 else if ("ownText".equals(seg)) curText = cur.ownText();
+                else if ("textNodes".equals(seg)) curText = textNodesOf(cur);
                 else if ("href".equals(seg) || "src".equals(seg)) curText = cur.absUrl(seg);
                 else curText = cur.attr(seg);
                 continue;
@@ -409,14 +411,19 @@ public class ReadRule {
         return out;
     }
 
-    /** 把 ## 后面的每段正则从结果里删掉（替换成空串）；正则写坏了就跳过那段，不报错。 */
+    /** ## 后面的部分按 Legado 成对出现：正则##替换文本；落单的一段就是只删不换。
+     *  替换文本里的 $1/$2 是正则分组引用，不能转义掉（永远的神小说的章节地址规则
+     *  a@href##.*?(\d+).*?(\d+).*##/go/$1/$2.html 就是靠它拼地址的）。
+     *  以前是把每段都当成要删的正则，带替换文本的规则会把结果整个删空。 */
     private static String applyHashReplace(String v, List<String> hashParts) {
         if (v == null) return "";
         String out = v;
-        for (int i = 1; i < hashParts.size(); i++) {
+        for (int i = 1; i < hashParts.size(); i += 2) {
             String re = hashParts.get(i);
             if (re == null || re.length() == 0) continue;
-            try { out = out.replaceAll(re, ""); } catch (Throwable ignored) {}
+            String rep = (i + 1 < hashParts.size()) ? hashParts.get(i + 1) : "";
+            if (rep == null) rep = "";
+            try { out = out.replaceAll(re, rep); } catch (Throwable ignored) {}
         }
         return out;
     }
@@ -541,7 +548,17 @@ public class ReadRule {
         if ("html".equals(attr)) return el.html();
         if ("text".equals(attr)) return el.text();
         if ("allText".equals(attr)) return el.wholeText();
+        if ("textNodes".equals(attr)) return textNodesOf(el);
         return el.attr(attr);
+    }
+
+    /** Legado 的 textNodes：取元素直接子文本节点的文本（不含子元素里的字），
+     *  没有直接文本时退回整段文本。梧桐中文的章节名规则就是 textNodes。 */
+    private static String textNodesOf(Element el) {
+        if (el == null) return "";
+        String own = el.ownText();
+        if (own != null && own.trim().length() > 0) return own;
+        return el.text();
     }
 
     /** JSON 取值：优先用 Jayway JsonPath，失败回退到轻量版的简单实现。 */

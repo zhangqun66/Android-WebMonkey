@@ -197,7 +197,8 @@ public class ReadingDetailActivity extends Activity {
                     if (src == null) throw new Exception("找不到该书的书源");
                     ReadBook detailed = ReadEngine.detail(src, book);
                     final List<ReadBook.ReadChapter> toc = ReadEngine.toc(src, detailed);
-                    ReadStore.saveChapters(ReadingDetailActivity.this, book, toc);
+                    // 拉到 0 章别存，存了空缓存下次还得重拉，还占一次文件写。
+                    if (toc != null && !toc.isEmpty()) ReadStore.saveChapters(ReadingDetailActivity.this, book, toc);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
