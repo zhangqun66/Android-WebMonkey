@@ -6,9 +6,11 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -17,7 +19,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.github.warren_bank.webmonkey.spider.SpiderLog;
-import com.github.warren_bank.webmonkey.spider.SpiderTheme;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,40 +27,166 @@ import java.util.List;
  * ReadingSourceActivity：书源管理。导入是粘贴 Legado 格式 JSON（单个
  * 对象或数组都行），不内置任何书源，用户自己导入自己的书源。
  * 点一条可启用/停用，长按可删除。
+ *
+ * 外观走 ReadTheme 浅色暖纸主题：导入入口是卡片里的三行（标题+副文+箭头），
+ * 书源列表是卡片行（名字+地址+启用圆点），弹框全部圆角。
  */
 public class ReadingSourceActivity extends Activity {
     private static final int REQ_PICK_FILE = 1001;
     private List<ReadSource> sources = new ArrayList<ReadSource>();
-    private List<String> labels = new ArrayList<String>();
-    private ArrayAdapter<String> adapter;
+    private SourceAdapter adapter;
+    private ListView listView;
+    private LinearLayout emptyView;
+    private TextView tvCount;
 
     private static int dp(Activity a, int v) {
-        return Math.round(v * a.getResources().getDisplayMetrics().density);
+        return ReadUi.dp(a, v);
+    }
+
+    /** 书源行：卡片式，名字 + 地址 + 右边启用圆点（陶土红=启用，浅灰=停用）。 */
+    private static class SourceAdapter extends BaseAdapter {
+        private final Activity act;
+        private final List<ReadSource> sources;
+
+        SourceAdapter(Activity act, List<ReadSource> sources) {
+            this.act = act;
+            this.sources = sources;
+        }
+
+        @Override public int getCount() { return sources == null ? 0 : sources.size(); }
+        @Override public Object getItem(int position) { return sources.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        private static class Holder {
+            TextView name;
+            TextView url;
+            TextView dot;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Holder h;
+            if (convertView == null) {
+                LinearLayout row = new LinearLayout(act);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackgroundDrawable(ReadUi.cardBackground(act));
+                int pad = ReadUi.dp(act, ReadTheme.PAD_CARD);
+                row.setPadding(pad, pad, pad, pad);
+                LinearLayout col = new LinearLayout(act);
+                col.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                col.setLayoutParams(cp);
+                TextView name = new TextView(act);
+                name.setTextSize(ReadTheme.SIZE_BOOK);
+                name.setMaxLines(1);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                col.addView(name);
+                TextView url = new TextView(act);
+                url.setTextSize(ReadTheme.SIZE_SUB);
+                url.setTextColor(ReadTheme.TEXT_SUB);
+                url.setMaxLines(1);
+                url.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                up.setMargins(0, ReadUi.dp(act, 4), 0, 0);
+                url.setLayoutParams(up);
+                col.addView(url);
+                row.addView(col);
+                TextView dot = new TextView(act);
+                dot.setText("●");
+                dot.setTextSize(14);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                dlp.setMargins(ReadUi.dp(act, 8), 0, 0, 0);
+                dot.setLayoutParams(dlp);
+                row.addView(dot);
+                h = new Holder();
+                h.name = name;
+                h.url = url;
+                h.dot = dot;
+                row.setTag(h);
+                convertView = row;
+            } else {
+                h = (Holder) convertView.getTag();
+            }
+            ReadSource s = sources.get(position);
+            h.name.setText(s.name == null ? "" : s.name);
+            h.name.setTextColor(s.enabled ? ReadTheme.TEXT : ReadTheme.TEXT_SUB);
+            StringBuilder sb = new StringBuilder();
+            if (s.group != null && s.group.length() > 0) sb.append(s.group).append(" · ");
+            sb.append(s.url == null ? "" : s.url);
+            h.url.setText(sb.toString());
+            h.dot.setTextColor(s.enabled ? ReadTheme.ACCENT : 0xFFD8D2C4);
+            return convertView;
+        }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        final SpiderTheme theme = SpiderTheme.load(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(theme.bg);
-        int pad = dp(this, 12);
+        root.setBackgroundColor(ReadTheme.BG);
+        int pad = dp(this, ReadTheme.PAD_PAGE);
         root.setPadding(pad, pad, pad, pad);
+
+        // 顶栏：标题 + 数量
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
         title.setText("书源管理");
-        title.setTextSize(20);
-        title.setTextColor(theme.text);
-        root.addView(title);
+        title.setTextSize(ReadTheme.SIZE_TITLE);
+        title.setTextColor(ReadTheme.TEXT);
+        title.getPaint().setFakeBoldText(true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        title.setLayoutParams(titleLp);
+        titleRow.addView(title);
+        tvCount = new TextView(this);
+        tvCount.setText("共 0 个");
+        tvCount.setTextSize(ReadTheme.SIZE_SUB);
+        tvCount.setTextColor(ReadTheme.TEXT_SUB);
+        titleRow.addView(tvCount);
+        root.addView(titleRow);
+
         TextView hint = new TextView(this);
-        hint.setText("粘贴 Legado 格式的书源 JSON 导入；用了 webJs/webView 的书源暂不支持，导入时会直接提示。\n导入完点下面“回书架搜索”，在书架顶上输入书名就能搜。");
-        hint.setTextColor(theme.textSub);
-        hint.setTextSize(13);
+        hint.setText("粘贴 Legado 格式的书源 JSON 导入；用了 webJs/webView 的书源暂不支持，导入时会直接提示。");
+        hint.setTextColor(ReadTheme.TEXT_SUB);
+        hint.setTextSize(ReadTheme.SIZE_HINT);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hintLp.setMargins(0, dp(this, 8), 0, dp(this, ReadTheme.GAP_LARGE));
+        hint.setLayoutParams(hintLp);
         root.addView(hint);
-        Button btnSearch = new Button(this);
-        btnSearch.setText("回书架搜索");
-        btnSearch.setTextColor(theme.text);
-        btnSearch.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
+
+        // 导入入口卡片：三行（标题+副文+箭头），点一行进一种导入方式
+        LinearLayout importCard = new LinearLayout(this);
+        importCard.setOrientation(LinearLayout.VERTICAL);
+        importCard.setBackgroundDrawable(ReadUi.cardBackground(this));
+        addImportRow(importCard, "粘贴 JSON", "粘贴 Legado 格式的书源 JSON，单个或数组都行", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showImportDialog();
+            }
+        });
+        addImportRow(importCard, "本地文件", "浏览目录，选一个 .json 文件导入", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickSourceFile();
+            }
+        });
+        addImportRow(importCard, "网络地址", "输入书源 JSON 的网址，下载下来导入", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showUrlImportDialog();
+            }
+        });
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP_LARGE));
+        importCard.setLayoutParams(cardLp);
+        root.addView(importCard);
+
+        Button btnSearch = ReadUi.primaryButton(this, "回书架搜索");
         btnSearch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -67,43 +194,25 @@ public class ReadingSourceActivity extends Activity {
                 finish();
             }
         });
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP_LARGE));
+        btnSearch.setLayoutParams(btnLp);
         root.addView(btnSearch);
-        Button btnImport = new Button(this);
-        btnImport.setText("导入书源（粘贴 JSON）");
-        btnImport.setTextColor(theme.text);
-        btnImport.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
-        btnImport.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showImportDialog();
-            }
-        });
-        root.addView(btnImport);
-        Button btnFile = new Button(this);
-        btnFile.setText("导入书源（本地文件）");
-        btnFile.setTextColor(theme.text);
-        btnFile.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
-        btnFile.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickSourceFile();
-            }
-        });
-        root.addView(btnFile);
-        Button btnUrl = new Button(this);
-        btnUrl.setText("导入书源（网络地址）");
-        btnUrl.setTextColor(theme.text);
-        btnUrl.setBackgroundDrawable(SpiderTheme.btnPrimary(this, theme));
-        btnUrl.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showUrlImportDialog();
-            }
-        });
-        root.addView(btnUrl);
-        ListView listView = new ListView(this);
-        adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
+
+        TextView section = ReadUi.sectionHeader(this, "已导入的书源");
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        secLp.setMargins(dp(this, 4), 0, 0, dp(this, 8));
+        section.setLayoutParams(secLp);
+        root.addView(section);
+
+        emptyView = ReadUi.emptyView(this, "还没有书源", "点上面导入一个，支持粘贴、本地文件、网络地址");
+        emptyView.setVisibility(View.GONE);
+        root.addView(emptyView);
+
+        listView = new ListView(this);
+        adapter = new SourceAdapter(this, sources);
         listView.setAdapter(adapter);
+        ReadUi.styleCardList(listView, this);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
@@ -119,26 +228,25 @@ public class ReadingSourceActivity extends Activity {
             public boolean onItemLongClick(AdapterView<?> parent, View view, final int position, long id) {
                 if (position < 0 || position >= sources.size()) return true;
                 final ReadSource s = sources.get(position);
-                new AlertDialog.Builder(ReadingSourceActivity.this)
-                        .setTitle(s.name)
-                        .setItems(new String[]{"复制书源 JSON", "删除"}, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                if (which == 0) {
-                                    try {
-                                        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("bookSource", s.toJson().toString()));
-                                        Toast.makeText(ReadingSourceActivity.this, "已复制书源 JSON，粘贴发给我就能定位", Toast.LENGTH_SHORT).show();
-                                    } catch (Throwable t) {
-                                        Toast.makeText(ReadingSourceActivity.this, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
-                                    }
-                                } else {
-                                    sources.remove(position);
-                                    ReadStore.saveSources(ReadingSourceActivity.this, sources);
-                                    refresh();
-                                }
+                ReadUi.showItemDialog(ReadingSourceActivity.this, s.name,
+                        new String[]{"复制书源 JSON", "删除"}, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            try {
+                                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("bookSource", s.toJson().toString()));
+                                Toast.makeText(ReadingSourceActivity.this, "已复制书源 JSON，粘贴发给我就能定位", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable t) {
+                                Toast.makeText(ReadingSourceActivity.this, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
                             }
-                        }).show();
+                        } else {
+                            sources.remove(position);
+                            ReadStore.saveSources(ReadingSourceActivity.this, sources);
+                            refresh();
+                        }
+                    }
+                });
                 return true;
             }
         });
@@ -148,26 +256,80 @@ public class ReadingSourceActivity extends Activity {
         refresh();
     }
 
-    private void refresh() {
-        sources = ReadStore.loadSources(this);
-        labels.clear();
-        for (int i = 0; i < sources.size(); i++) {
-            ReadSource s = sources.get(i);
-            String label = (s.enabled ? "✓ " : "✗ ") + s.name;
-            if (s.group != null && s.group.length() > 0) label += "（" + s.group + "）";
-            labels.add(label);
+    /** 导入卡片里的一行：标题 + 副文 + 右箭头，行与行之间一条浅色分割线。 */
+    private void addImportRow(LinearLayout card, String title, String sub, boolean divider, View.OnClickListener l) {
+        if (divider) {
+            View div = new View(this);
+            div.setBackgroundColor(ReadTheme.BORDER);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1);
+            dlp.setMargins(dp(this, ReadTheme.PAD_CARD), 0, 0, 0);
+            div.setLayoutParams(dlp);
+            card.addView(div);
         }
-        if (labels.isEmpty()) labels.add("还没有书源，点上面导入");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(this, ReadTheme.PAD_CARD), dp(this, ReadTheme.PAD_CARD), dp(this, ReadTheme.PAD_CARD), dp(this, ReadTheme.PAD_CARD));
+        android.util.TypedValue tv = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
+        row.setBackgroundResource(tv.resourceId);
+        row.setOnClickListener(l);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        col.setLayoutParams(cp);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(ReadTheme.SIZE_BOOK);
+        t.setTextColor(ReadTheme.TEXT);
+        col.addView(t);
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextSize(ReadTheme.SIZE_SUB);
+        s.setTextColor(ReadTheme.TEXT_SUB);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(0, dp(this, 4), 0, 0);
+        s.setLayoutParams(slp);
+        col.addView(s);
+        row.addView(col);
+        TextView chev = new TextView(this);
+        chev.setText("›");
+        chev.setTextSize(20);
+        chev.setTextColor(ReadTheme.TEXT_SUB);
+        row.addView(chev);
+        card.addView(row);
+    }
+
+    private void refresh() {
+        // 不能 sources = loadSources()：适配器拿的是原来那个 list 对象，只能清掉重填。
+        java.util.List<ReadSource> fresh = ReadStore.loadSources(this);
+        sources.clear();
+        sources.addAll(fresh);
         adapter.notifyDataSetChanged();
+        int enabled = 0;
+        for (int i = 0; i < sources.size(); i++) if (sources.get(i).enabled) enabled++;
+        if (tvCount != null) tvCount.setText("共 " + sources.size() + " 个 · " + enabled + " 个已启用");
+        boolean empty = sources.isEmpty();
+        if (emptyView != null) emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
+        if (listView != null) listView.setVisibility(empty ? View.GONE : View.VISIBLE);
     }
 
     private void showImportDialog() {
         final EditText et = new EditText(this);
         et.setHint("粘贴书源 JSON");
         et.setMinLines(6);
-        new AlertDialog.Builder(this)
+        et.setTextColor(ReadTheme.TEXT);
+        et.setHintTextColor(ReadTheme.TEXT_SUB);
+        et.setBackgroundDrawable(ReadUi.inputBackground(this));
+        et.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(this, 16), dp(this, 8), dp(this, 16), 0);
+        wrap.addView(et);
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("导入书源")
-                .setView(et)
+                .setView(wrap)
                 .setPositiveButton("导入", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -175,7 +337,9 @@ public class ReadingSourceActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.show();
+        ReadUi.roundDialogWindow(dlg, this);
     }
 
     /** 三种导入（粘贴 / 本地文件 / 网络地址）最后都走到这里解析。 */
@@ -252,9 +416,17 @@ public class ReadingSourceActivity extends Activity {
         final EditText et = new EditText(this);
         et.setHint("https://…/bookSources.json");
         et.setMinLines(2);
-        new AlertDialog.Builder(this)
+        et.setTextColor(ReadTheme.TEXT);
+        et.setHintTextColor(ReadTheme.TEXT_SUB);
+        et.setBackgroundDrawable(ReadUi.inputBackground(this));
+        et.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(this, 16), dp(this, 8), dp(this, 16), 0);
+        wrap.addView(et);
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("从网络地址导入书源")
-                .setView(et)
+                .setView(wrap)
                 .setPositiveButton("下载并导入", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -289,7 +461,9 @@ public class ReadingSourceActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.show();
+        ReadUi.roundDialogWindow(dlg, this);
     }
 
     private static String fetchUrlText(String urlSpec) throws Exception {

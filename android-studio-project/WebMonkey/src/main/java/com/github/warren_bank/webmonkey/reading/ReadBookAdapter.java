@@ -54,7 +54,7 @@ public class ReadBookAdapter extends BaseAdapter {
      *  搜索页的分组列表共用；convertView 复用和 Holder 都在这里处理。 */
     public static View buildCardRow(Context ctx, ReadBook b, View convertView, ViewGroup parent, boolean showProgress) {
         Holder h;
-        if (convertView == null) {
+        if (convertView == null || !(convertView.getTag() instanceof Holder)) {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);

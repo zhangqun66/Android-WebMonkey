@@ -3,18 +3,19 @@ package com.github.warren_bank.webmonkey.reading;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.github.warren_bank.webmonkey.spider.SpiderLog;
-import com.github.warren_bank.webmonkey.spider.SpiderTheme;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +24,9 @@ import java.util.List;
  * ReadingExploreActivity：发现（分类浏览）。三级：有发现功能的书源 → 该书源的
  * 分类（exploreUrl 里 “分类名::地址” 或 JSON 对象）→ 该分类的书列表（带封面）。
  * 点一本进详情页。没有 exploreUrl / ruleExplore 的书源不出现在这里。
+ *
+ * 外观走 ReadTheme 浅色暖纸主题：书源/分类是卡片行，书单页顶部是横向可滑的
+ * 分类 chip 栏（选中主色底），书行复用卡片式 ReadBookAdapter。
  */
 public class ReadingExploreActivity extends Activity {
     private static final int MODE_SOURCES = 0;
@@ -30,11 +34,13 @@ public class ReadingExploreActivity extends Activity {
     private static final int MODE_BOOKS = 2;
 
     private int mode = MODE_SOURCES;
-    private SpiderTheme theme;
     private TextView tvTitle;
     private TextView tvStatus;
+    private TextView tvBack;
+    private HorizontalScrollView chipBar;
+    private LinearLayout chipRow;
     private ListView listView;
-    private ArrayAdapter<String> textAdapter;
+    private LabelAdapter textAdapter;
     private ReadBookAdapter bookAdapter;
     private List<String> labels = new ArrayList<String>();
     private List<ReadBook> books = new ArrayList<ReadBook>();
@@ -48,40 +54,109 @@ public class ReadingExploreActivity extends Activity {
     private boolean hasMore = true;
 
     private static int dp(Activity a, int v) {
-        return Math.round(v * a.getResources().getDisplayMetrics().density);
+        return ReadUi.dp(a, v);
+    }
+
+    /** 书源/分类行：卡片式，名字 + 右箭头。 */
+    private static class LabelAdapter extends ArrayAdapter<String> {
+        private final Activity act;
+
+        LabelAdapter(Activity act, List<String> labels) {
+            super(act, 0, labels);
+            this.act = act;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LinearLayout row;
+            TextView tv;
+            if (convertView instanceof LinearLayout && ((LinearLayout) convertView).getTag() instanceof TextView) {
+                row = (LinearLayout) convertView;
+                tv = (TextView) row.getTag();
+            } else {
+                row = new LinearLayout(act);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackgroundDrawable(ReadUi.cardBackground(act));
+                int pad = ReadUi.dp(act, ReadTheme.PAD_CARD);
+                row.setPadding(pad, pad, pad, pad);
+                tv = new TextView(act);
+                tv.setTextSize(ReadTheme.SIZE_BOOK);
+                tv.setTextColor(ReadTheme.TEXT);
+                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                tv.setLayoutParams(tp);
+                row.addView(tv);
+                TextView chev = new TextView(act);
+                chev.setText("›");
+                chev.setTextSize(20);
+                chev.setTextColor(ReadTheme.TEXT_SUB);
+                row.addView(chev);
+                row.setTag(tv);
+            }
+            tv.setText(getItem(position));
+            return row;
+        }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        theme = SpiderTheme.load(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(theme.bg);
-        int pad = dp(this, 12);
+        root.setBackgroundColor(ReadTheme.BG);
+        int pad = dp(this, ReadTheme.PAD_PAGE);
         root.setPadding(pad, pad, pad, pad);
-        tvTitle = new TextView(this);
-        tvTitle.setTextSize(20);
-        tvTitle.setTextColor(theme.text);
-        root.addView(tvTitle);
-        tvStatus = new TextView(this);
-        tvStatus.setTextColor(theme.textSub);
-        tvStatus.setTextSize(13);
-        root.addView(tvStatus);
-        Button btnBack = new Button(this);
-        btnBack.setText("返回上一级");
-        btnBack.setTextColor(theme.text);
-        btnBack.setBackgroundDrawable(SpiderTheme.btnNormal(this, theme));
-        btnBack.setOnClickListener(new View.OnClickListener() {
+
+        // 顶栏：返回箭头 + 标题
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        tvBack = new TextView(this);
+        tvBack.setText("‹ 返回");
+        tvBack.setTextSize(ReadTheme.SIZE_BOOK);
+        tvBack.setTextColor(ReadTheme.ACCENT);
+        tvBack.setPadding(0, dp(this, 4), dp(this, 12), dp(this, 4));
+        tvBack.setVisibility(View.GONE);
+        tvBack.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 goBack();
             }
         });
-        root.addView(btnBack);
+        titleRow.addView(tvBack);
+        tvTitle = new TextView(this);
+        tvTitle.setTextSize(ReadTheme.SIZE_TITLE);
+        tvTitle.setTextColor(ReadTheme.TEXT);
+        tvTitle.getPaint().setFakeBoldText(true);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tvTitle.setLayoutParams(titleLp);
+        titleRow.addView(tvTitle);
+        root.addView(titleRow);
+
+        tvStatus = new TextView(this);
+        tvStatus.setTextColor(ReadTheme.TEXT_SUB);
+        tvStatus.setTextSize(ReadTheme.SIZE_SUB);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusLp.setMargins(0, dp(this, 8), 0, dp(this, ReadTheme.GAP));
+        tvStatus.setLayoutParams(statusLp);
+        root.addView(tvStatus);
+
+        // 分类 chip 栏：只在书单页显示，横向可滑，选中主色底
+        chipBar = new HorizontalScrollView(this);
+        chipBar.setHorizontalScrollBarEnabled(false);
+        chipBar.setVisibility(View.GONE);
+        chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipBar.addView(chipRow);
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        chipLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP));
+        chipBar.setLayoutParams(chipLp);
+        root.addView(chipBar);
+
         listView = new ListView(this);
-        textAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels);
+        textAdapter = new LabelAdapter(this, labels);
         listView.setAdapter(textAdapter);
+        ReadUi.styleCardList(listView, this);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
@@ -129,6 +204,8 @@ public class ReadingExploreActivity extends Activity {
     private void showSources() {
         mode = MODE_SOURCES;
         curSource = null;
+        tvBack.setVisibility(View.GONE);
+        chipBar.setVisibility(View.GONE);
         tvTitle.setText("发现 · 选书源");
         List<ReadSource> all = ReadStore.loadSources(this);
         exploreSources.clear();
@@ -152,6 +229,8 @@ public class ReadingExploreActivity extends Activity {
 
     private void showCats() {
         mode = MODE_CATS;
+        tvBack.setVisibility(View.VISIBLE);
+        chipBar.setVisibility(View.GONE);
         tvTitle.setText("发现 · " + curSource.name);
         curCats = ReadEngine.exploreCategories(curSource);
         labels.clear();
@@ -168,12 +247,46 @@ public class ReadingExploreActivity extends Activity {
         curPage = 0;
         hasMore = true;
         loading = false;
+        tvBack.setVisibility(View.VISIBLE);
         tvTitle.setText("发现 · " + catName);
+        buildChips();
+        chipBar.setVisibility(View.VISIBLE);
         books.clear();
-        bookAdapter = new ReadBookAdapter(this, theme, books);
+        bookAdapter = new ReadBookAdapter(this, books);
         listView.setAdapter(bookAdapter);
         bookAdapter.notifyDataSetChanged();
         loadMore();
+    }
+
+    /** 分类 chip 栏：当前分类主色底白字，其余白底描边；点一个切换分类。 */
+    private void buildChips() {
+        chipRow.removeAllViews();
+        for (int i = 0; i < curCats.size(); i++) {
+            final String[] cat = curCats.get(i);
+            TextView chip = new TextView(this);
+            chip.setText(cat[0]);
+            chip.setTextSize(ReadTheme.SIZE_BUTTON);
+            chip.setPadding(dp(this, 14), dp(this, 8), dp(this, 14), dp(this, 8));
+            boolean sel = cat[0].equals(curCatName);
+            if (sel) {
+                chip.setTextColor(ReadTheme.ACCENT_TEXT);
+                chip.setBackgroundDrawable(ReadUi.rounded(this, ReadTheme.ACCENT, ReadTheme.RADIUS_CHIP));
+                chip.getPaint().setFakeBoldText(true);
+            } else {
+                chip.setTextColor(ReadTheme.TEXT);
+                chip.setBackgroundDrawable(ReadUi.roundedStroke(this, ReadTheme.CARD, ReadTheme.BORDER, ReadTheme.RADIUS_CHIP));
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, dp(this, 8), 0);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showBooks(cat[0], cat[1]);
+                }
+            });
+            chipRow.addView(chip);
+        }
     }
 
     /** 无限滚动：拉下一页往下追加，不清空；一页拉空说明到底了，不再拉；
