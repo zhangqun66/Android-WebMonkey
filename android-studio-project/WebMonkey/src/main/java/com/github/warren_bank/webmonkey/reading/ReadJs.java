@@ -342,8 +342,14 @@ public class ReadJs {
         }
     }
 
-    /** 执行一段 JS，返回 Rhino 原始结果（String/Number/NativeArray/NativeObject 等）。 */
+    /** 执行一段 JS，返回 Rhino 原始结果（String/Number/NativeArray/NativeObject 等）。
+     *  src 是当前页面的 HTML（Legado 里 JS 的 src 变量就是正在解析的页面内容），
+     *  不传它的话书源里用 src.match(...) 的 JS 会直接报 src is not defined。 */
     public static Object eval(String js, Object result, String baseUrl) throws Exception {
+        return eval(js, result, baseUrl, "");
+    }
+
+    public static Object eval(String js, Object result, String baseUrl, String srcHtml) throws Exception {
         if (js == null) return "";
         String code = js.trim();
         if (code.startsWith("@js:")) code = code.substring(4).trim();
@@ -366,6 +372,7 @@ public class ReadJs {
             ScriptableObject.putProperty(scope, "chapter", Context.javaToJS(new JsChapter(ctx == null ? null : ctx.chapter), scope));
             ScriptableObject.putProperty(scope, "result", Context.javaToJS(result == null ? "" : result, scope));
             ScriptableObject.putProperty(scope, "baseUrl", Context.javaToJS(baseUrl == null ? "" : baseUrl, scope));
+            ScriptableObject.putProperty(scope, "src", Context.javaToJS(srcHtml == null ? "" : srcHtml, scope));
             ScriptableObject.putProperty(scope, "title", Context.javaToJS(ctx == null || ctx.chapter == null ? "" : ctx.chapter.name, scope));
             Object out = cx.evaluateString(scope, code, "bookSourceJs", 1, null);
             com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading js ok result=" + toJavaString(out).length() + " chars");
@@ -379,6 +386,10 @@ public class ReadJs {
     }
 
     public static String evalJsonString(String js, Object result, String baseUrl) throws Exception {
+        return evalJsonString(js, result, baseUrl, "");
+    }
+
+    public static String evalJsonString(String js, Object result, String baseUrl, String srcHtml) throws Exception {
         if (js == null) return "";
         String code = js.trim();
         if (code.startsWith("@js:")) code = code.substring(4).trim();
@@ -400,6 +411,7 @@ public class ReadJs {
             ScriptableObject.putProperty(scope, "chapter", Context.javaToJS(new JsChapter(ctx == null ? null : ctx.chapter), scope));
             ScriptableObject.putProperty(scope, "result", Context.javaToJS(result == null ? "" : result, scope));
             ScriptableObject.putProperty(scope, "baseUrl", Context.javaToJS(baseUrl == null ? "" : baseUrl, scope));
+            ScriptableObject.putProperty(scope, "src", Context.javaToJS(srcHtml == null ? "" : srcHtml, scope));
             Object out = cx.evaluateString(scope, code, "bookSourceJs", 1, null);
             ScriptableObject.putProperty(scope, "__r", out);
             Object json = cx.evaluateString(scope, "JSON.stringify(__r)", "bookSourceJs", 1, null);
@@ -411,12 +423,20 @@ public class ReadJs {
     }
 
     public static String evalToString(String js, Object result, String baseUrl) throws Exception {
-        Object out = eval(js, result, baseUrl);
+        return evalToString(js, result, baseUrl, "");
+    }
+
+    public static String evalToString(String js, Object result, String baseUrl, String srcHtml) throws Exception {
+        Object out = eval(js, result, baseUrl, srcHtml);
         return toJavaString(out);
     }
 
     public static List<String> evalToStringList(String js, Object result, String baseUrl) throws Exception {
-        Object out = eval(js, result, baseUrl);
+        return evalToStringList(js, result, baseUrl, "");
+    }
+
+    public static List<String> evalToStringList(String js, Object result, String baseUrl, String srcHtml) throws Exception {
+        Object out = eval(js, result, baseUrl, srcHtml);
         List<String> list = new ArrayList<String>();
         if (out instanceof NativeArray) {
             NativeArray a = (NativeArray) out;

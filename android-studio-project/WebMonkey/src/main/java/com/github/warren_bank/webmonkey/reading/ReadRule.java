@@ -200,7 +200,7 @@ public class ReadRule {
             if (seg.length() == 0) continue;
             if (seg.startsWith("js:")) {
                 String result = curText != null ? curText : (cur == null ? "" : cur.outerHtml());
-                curText = ReadJs.evalToString("@js:" + seg.substring(3), result, baseUrl);
+                curText = ReadJs.evalToString("@js:" + seg.substring(3), result, baseUrl, body);
                 cur = null;
                 continue;
             }
@@ -430,7 +430,7 @@ public class ReadRule {
         String trimmed = expanded.trim();
         if (trimmed.startsWith("@js:")) {
             Object cur = htmlEl != null ? htmlEl.outerHtml() : (jsonRoot != null ? jsonRoot : body);
-            return ReadJs.evalToString(trimmed, cur, baseUrl);
+            return ReadJs.evalToString(trimmed, cur, baseUrl, body);
         }
         String[] found = new String[1];
         List<String> parts = splitRule(expanded, new String[]{"&&", "||"}, found);
@@ -636,7 +636,7 @@ public class ReadRule {
         // 整条就是 @js:：跑 JS，返回值是数组就按数组拆，是 JSON 字符串就解析
         String trimmed = withVars.trim();
         if (trimmed.startsWith("@js:")) {
-            String json = ReadJs.evalJsonString(trimmed, body, baseUrl);
+            String json = ReadJs.evalJsonString(trimmed, body, baseUrl, body);
             if (json != null && json.length() > 0) {
                 try {
                     if (json.trim().startsWith("[")) {
@@ -650,7 +650,7 @@ public class ReadRule {
                     }
                 } catch (Throwable ignored) {
                 }
-                out.addAll(ReadJs.evalToStringList(trimmed, body, baseUrl));
+                out.addAll(ReadJs.evalToStringList(trimmed, body, baseUrl, body));
                 return out;
             }
             return out;
@@ -725,9 +725,19 @@ public class ReadRule {
             if (l.length() == 0) continue;
             String[] kv = l.split("##", 2);
             if (kv.length < 1) continue;
+            // 空正则会匹配每个字符间隙：本来是删东西的规则，一旦带上替换文本，
+            // 正文会被撑大几百倍（8K 的章节页能算出 40 万字），直接跳过这行。
+            if (kv[0].length() == 0) continue;
             String rep = kv.length > 1 ? kv[1] : "";
             try {
+                String before = out;
                 out = out.replaceAll(kv[0], Matcher.quoteReplacement(rep));
+                // 单行替换后正文暴涨（超过原来的 3 倍 + 1 万字）说明规则写错了，
+                // 撤销这行，别让一章正文变成几十万字的乱码。
+                if (out.length() > before.length() * 3 + 10000) {
+                    com.github.warren_bank.webmonkey.spider.SpiderLog.log("native reading replace skip growth rule=" + kv[0] + " before=" + before.length() + " after=" + out.length());
+                    out = before;
+                }
             } catch (Throwable ignored) {
             }
         }

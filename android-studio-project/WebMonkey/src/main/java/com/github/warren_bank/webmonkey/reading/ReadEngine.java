@@ -518,46 +518,111 @@ public class ReadEngine {
         String url = (book.tocUrl != null && book.tocUrl.length() > 0) ? book.tocUrl : book.bookUrl;
         ReadJs.setContext(src, book, null);
         List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
-        // nextTocUrl 下一页目录，最多跟 5 页，避免死循环
-        String nextUrl = url;
-        for (int p = 0; p < 5 && nextUrl != null && nextUrl.length() > 0; p++) {
-            String body = fetch(src, nextUrl, "", 1);
+        // 目录分页用队列跟：nextTocUrl 可能一次给好几个下一页地址，最多抓 10 页，去重防死循环
+        java.util.List<String> queue = new ArrayList<String>();
+        java.util.Set<String> visited = new java.util.HashSet<String>();
+        queue.add(url);
+        int fetched = 0;
+        while (!queue.isEmpty() && fetched < 10) {
+            String pageUrl = queue.remove(0);
+            if (pageUrl == null || pageUrl.length() == 0) continue;
+            if (!visited.add(pageUrl)) continue;
+            fetched++;
+            String body = fetch(src, pageUrl, "", 1);
             String listRule = ReadSource.ruleString(src.ruleToc, "chapterList");
             checkSupported(listRule);
             Object jsonRoot = null;
             if (isJson(body)) jsonRoot = parseJson(body);
-            List<Object> items = ReadRule.evalList(body, nextUrl, listRule, jsonRoot);
+            List<Object> items = ReadRule.evalList(body, pageUrl, listRule, jsonRoot);
             SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " listItems=" + items.size() + " listRule=" + listRule);
+            java.util.List<String> chapterUrls = new ArrayList<String>();
             for (Object itemObj : items) {
                 ReadBook.ReadChapter c = new ReadBook.ReadChapter();
                 if (itemObj instanceof JSONObject) {
                     JSONObject item = (JSONObject) itemObj;
-                    c.name = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), item, null, "toc.chapterName");
-                    c.url = resolveUrl(nextUrl, safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), item, null, "toc.chapterUrl"));
+                    c.name = safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), item, null, "toc.chapterName");
+                    c.url = resolveUrl(pageUrl, safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), item, null, "toc.chapterUrl"));
                 } else if (itemObj instanceof Element) {
                     Element el = (Element) itemObj;
-                    c.name = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.chapterName");
-                    c.url = resolveUrl(nextUrl, safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.chapterUrl"));
+                    c.name = safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.chapterName");
+                    c.url = resolveUrl(pageUrl, safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.chapterUrl"));
                 }
-                if (c.name.length() > 0 && c.url.length() > 0) out.add(c);
+                if (c.name.length() > 0 && c.url.length() > 0) {
+                    out.add(c);
+                    chapterUrls.add(c.url);
+                }
             }
             if (out.isEmpty() && !items.isEmpty() && items.get(0) instanceof Element) {
                 Element el = (Element) items.get(0);
-                String n = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.diag.chapterName");
-                String u = safeEval(body, nextUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.diag.chapterUrl");
+                String n = safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterName"), null, el, "toc.diag.chapterName");
+                String u = safeEval(body, pageUrl, ReadSource.ruleString(src.ruleToc, "chapterUrl"), null, el, "toc.diag.chapterUrl");
                 SpiderLog.log("native reading toc empty src=" + src.name + " book=" + book.name + " firstName=" + n + " firstUrl=" + u + " chapterNameRule=" + ReadSource.ruleString(src.ruleToc, "chapterName") + " chapterUrlRule=" + ReadSource.ruleString(src.ruleToc, "chapterUrl"));
             }
-            String nextRule = ReadSource.ruleString(src.ruleToc, "nextTocUrl");
-            String next = "";
-            try {
-                next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, jsonRoot, null) : "";
-            } catch (Throwable t) {
-                SpiderLog.log("native reading toc next fail src=" + src.name + " err=" + t);
+            // 下一页：先按书源的 nextTocUrl 规则算，算不出再按页面里的分页链接兜底
+            java.util.List<String> nexts = nextTocUrls(src, body, pageUrl, chapterUrls, jsonRoot);
+            if (nexts.isEmpty()) nexts = paginationFallback(body, pageUrl, chapterUrls);
+            for (int i = 0; i < nexts.size(); i++) {
+                String abs = resolveUrl(pageUrl, nexts.get(i));
+                if (abs.length() > 0 && !visited.contains(abs) && !queue.contains(abs)) queue.add(abs);
             }
-            nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
-            if (nextUrl.equals(url)) break;
         }
         SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " chapters=" + out.size());
+        return out;
+    }
+
+    /** 目录下一页地址：JS 规则返回的可能是地址数组（result 是本页章节地址，src 是本页 HTML），
+     *  普通规则返回单个地址；算不出就返回空列表，外面再用分页链接兜底。 */
+    private static java.util.List<String> nextTocUrls(ReadSource src, String body, String pageUrl, java.util.List<String> chapterUrls, Object jsonRoot) {
+        java.util.List<String> out = new ArrayList<String>();
+        String nextRule = ReadSource.ruleString(src.ruleToc, "nextTocUrl");
+        if (nextRule == null || nextRule.trim().length() == 0) return out;
+        try {
+            String t = nextRule.trim();
+            if (t.startsWith("@js:")) {
+                String[] arr = chapterUrls.toArray(new String[chapterUrls.size()]);
+                out.addAll(ReadJs.evalToStringList(nextRule, arr, pageUrl, body));
+            } else {
+                String next = safeEval(body, pageUrl, nextRule, jsonRoot, null, "toc.nextTocUrl");
+                if (next.length() > 0) {
+                    for (String part : next.split("\n")) {
+                        String p2 = part.trim();
+                        if (p2.length() > 0) out.add(p2);
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            SpiderLog.log("native reading toc next fail src=" + src.name + " err=" + e);
+        }
+        return out;
+    }
+
+    /** 目录分页兜底：书源规则没算出下一页时，跟页面里同目录的 index_2.html / xxx_2.html
+     *  这类分页链接。只认同目录 + 分页形态的链接，章节链接不会误跟。 */
+    private static java.util.List<String> paginationFallback(String body, String pageUrl, java.util.List<String> chapterUrls) {
+        java.util.List<String> out = new ArrayList<String>();
+        try {
+            Document doc = Jsoup.parse(body == null ? "" : body, pageUrl == null ? "" : pageUrl);
+            java.util.Set<String> chapterSet = new java.util.HashSet<String>(chapterUrls);
+            String dir = pageUrl;
+            int slash = dir.lastIndexOf('/');
+            if (slash >= 0) dir = dir.substring(0, slash + 1);
+            Elements links = doc.select("a[href]");
+            for (int i = 0; i < links.size(); i++) {
+                String href = links.get(i).attr("href");
+                if (href == null || href.length() == 0) continue;
+                String abs = resolveUrl(pageUrl, href);
+                if (abs.length() == 0 || abs.equals(pageUrl) || chapterSet.contains(abs)) continue;
+                if (!abs.startsWith(dir)) continue;
+                String tail = abs.substring(dir.length());
+                // 第 1 页的链接（index_1.html / xxx_1.html）就是当前页本身，跳过，不然同一批章节会重复加两遍
+                if (tail.matches("(?i)(index|page)[_-]?1\.html?") || tail.matches("(?i)[^/]*_1\.html?")) continue;
+                if (tail.matches("(?i)(index|page)[_-]?\d+\.html?") || tail.matches("(?i)[^/]*_\d+\.html?")) {
+                    if (!out.contains(abs)) out.add(abs);
+                }
+            }
+            if (!out.isEmpty()) SpiderLog.log("native reading toc pagination fallback pages=" + out.size());
+        } catch (Throwable ignored) {
+        }
         return out;
     }
 
@@ -568,6 +633,8 @@ public class ReadEngine {
         ReadJs.setContext(src, null, chapter);
         String replaceRegex = ReadSource.ruleString(src.ruleContent, "replaceRegex");
         String nextRule = ReadSource.ruleString(src.ruleContent, "nextContentUrl");
+        String rr = replaceRegex == null ? "" : replaceRegex;
+        SpiderLog.log("native reading content rule src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " replaceRegex=" + (rr.length() > 200 ? rr.substring(0, 200) + "..." : rr));
         StringBuilder all = new StringBuilder();
         String nextUrl = chapter.url;
         for (int p = 0; p < 5 && nextUrl != null && nextUrl.length() > 0; p++) {
@@ -579,8 +646,14 @@ public class ReadEngine {
                 part = v.length() > 0 ? v : body;
                 if (all.length() > 0) all.append("\n");
                 all.append(part);
-                String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, root, null) : "";
+                String next = "";
+                try {
+                    next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, root, null) : "";
+                } catch (Throwable t) {
+                    SpiderLog.log("native reading content next fail src=" + src.name + " err=" + t);
+                }
                 nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+                SpiderLog.log("native reading content page src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " partLen=" + part.length() + " nextUrl=" + nextUrl);
                 continue;
             }
             if (rule.length() == 0) {
@@ -606,8 +679,14 @@ public class ReadEngine {
             }
             if (all.length() > 0) all.append("\n");
             all.append(part.trim());
-            String next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, null, null) : "";
+            String next = "";
+            try {
+                next = nextRule.length() > 0 ? ReadRule.evalString(body, nextUrl, nextRule, null, null) : "";
+            } catch (Throwable t) {
+                SpiderLog.log("native reading content next fail src=" + src.name + " err=" + t);
+            }
             nextUrl = next.length() > 0 ? resolveUrl(nextUrl, next) : "";
+            SpiderLog.log("native reading content page src=" + src.name + " chapter=" + chapter.name + " rule=" + rule + " partLen=" + part.length() + " nextUrl=" + nextUrl);
         }
         String result = ReadRule.applyReplace(all.toString().trim(), replaceRegex);
         SpiderLog.log("native reading content src=" + src.name + " chapter=" + chapter.name + " chars=" + result.length());
