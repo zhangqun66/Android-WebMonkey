@@ -438,3 +438,24 @@ AnalyzeByRegex / RuleAnalyzer / AnalyzeUrl / WebBook）的逻辑按 Java 8
   当前章，当前章找不到了回第 1 章）。标题行下面加了书名、作者·共 N 章、
   简介：简介默认只显示 4 行，点一下展开全文，再点收起来；没有简介的书
   （本地 TXT、没简介规则的源）整个不显示，不留空位。
+
+## 2026-12-02 fix24：发现 0 结果、TTS 语音手动选择
+- 用户 04:30 日志（fix23 已装，navbar=132 说明底部留白生效了）：发现页两个问题——
+  38文学网 list4/list8 报 HTTP 521；滋滋读书 list4/1.html 200、21252 字节但 results=0。
+  另：TTS 还是原来的声音，系统已经设了默认，没去调用。
+- 发现 0 结果：滋滋读书的列表页明明有 20 个 div.col-12.col-md-6（和搜索页同一个
+  结构，搜索能出 20 条）。原因是发现只拿 ruleExplore 的字段规则，ruleExplore 里
+  没有 name/bookUrl 这类字段时（有些源只写了 bookList，字段全靠搜索规则），每条
+  的名字和地址都取空，全被“名字和地址都非空才收”那道过滤筛掉了。已改成：发现的
+  每个字段规则（name/author/intro/coverUrl/bookUrl）ruleExplore 里没有就用
+  ruleSearch 的；bookList 抓不到东西时也用搜索的 bookList 再试一次；并加了
+  诊断日志（explore list rule=... listItems=N，0 结果时附首条的名字/地址）。
+  38文学网的 521 是站那边拦了（Cloudflare 之类），代码修不了。
+- TTS 还是原来的声音：日志证实引擎是 com.google.android.tts（谷歌引擎）、语音是
+  zh-CN-language，语速 1.0——但这只是引擎给中文的通用语音，不一定是用户在系统里
+  设的那个。系统默认语音不一定是中文（手机系统语言是英文时默认语音就是英文），
+  getDefaultVoice() 拿不到用户在系统里设的中文语音。已在朗读面板加了“朗读语音”
+  一行，点一下列出引擎的全部中文语音，选中的记下来，下次打开还用它；初始化时
+  优先用手动选过的语音，再用系统默认语音，最后才按中文去要。日志也加了系统默认
+  引擎（defSynth）、全部中文语音清单（zhVoices）和语速，下次发日志能看到底有
+  哪些语音可选。

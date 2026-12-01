@@ -112,6 +112,7 @@ public class NovelUiManager {
     private ListView chapterListView;
     private ProgressBar loadingBar;
     private TextView tvSpeedValue;
+    private TextView tvVoiceValue;
     private EditText searchBox;
     private TextView progressInfoView;
 
@@ -134,6 +135,7 @@ public class NovelUiManager {
     private boolean isAutoLoadNextChapter = true;
     private int scrollSpeed = 5;
     private float ttsSpeed = 1.0f;
+    private String ttsVoice = "";
     private int fontSize = 24;
     private float lineSpacing = 1.5f;
     private int bgColor = 0xFFF4ECD8;
@@ -1075,17 +1077,27 @@ public class NovelUiManager {
         tts = new TextToSpeech(act, status -> {
             ttsInitializing = false;
             if (status == TextToSpeech.SUCCESS) {
-                // 优先用系统默认语音（用户在系统设置里听到的那个声音），不要自己挑；
-                // 只有默认语音不是中文时，才按中文去要一个中文语音。
-                // setLanguage(Locale.CHINA) 会让引擎按它自己的默认挑一个中文语音，
-                // 未必是用户在系统里设的那个，所以语调听着不对。
+                // 语音选择顺序：① 用户在朗读面板里手动选过的语音；② 系统默认语音（中文时）；
+                // ③ 按中文去要一个中文语音。系统默认语音不一定是中文（手机系统语言是英文时
+                // 默认语音就是英文），这时 getDefaultVoice() 拿不到用户在系统里设的中文语音，
+                // 只能在朗读面板里手动选一个。
                 boolean voiceOk = false;
                 try {
-                    android.speech.tts.Voice defVoice = tts.getDefaultVoice();
-                    if (defVoice != null && defVoice.getLocale() != null
-                            && "zh".equals(defVoice.getLocale().getLanguage())) {
-                        tts.setVoice(defVoice);
-                        voiceOk = true;
+                    if (ttsVoice != null && ttsVoice.length() > 0) {
+                        java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
+                        if (voices != null) {
+                            for (android.speech.tts.Voice v : voices) {
+                                if (ttsVoice.equals(v.getName())) { tts.setVoice(v); voiceOk = true; break; }
+                            }
+                        }
+                    }
+                    if (!voiceOk) {
+                        android.speech.tts.Voice defVoice = tts.getDefaultVoice();
+                        if (defVoice != null && defVoice.getLocale() != null
+                                && "zh".equals(defVoice.getLocale().getLanguage())) {
+                            tts.setVoice(defVoice);
+                            voiceOk = true;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -1103,12 +1115,27 @@ public class NovelUiManager {
 
                 tts.setSpeechRate(ttsSpeed);
                 ttsInitialized = true;
-                // 诊断：把实际用的引擎和语音记到日志里，下次发日志能看到底是哪个引擎在读
+                mHandler.post(() -> updateTTSVoiceText());
+                // 诊断：把实际用的引擎、系统默认引擎、中文语音清单、语速都记到日志里，
+                // 下次发日志能看到底是哪个引擎、哪个语音在读
                 try {
+                    StringBuilder vb = new StringBuilder();
+                    java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
+                    if (voices != null) {
+                        for (android.speech.tts.Voice v : voices) {
+                            if (v.getLocale() != null && "zh".equals(v.getLocale().getLanguage())) {
+                                if (vb.length() > 0) vb.append(",");
+                                vb.append(v.getName());
+                            }
+                        }
+                    }
                     android.speech.tts.Voice cur = tts.getVoice();
+                    String defSynth = android.provider.Settings.Secure.getString(act.getContentResolver(), "tts_default_synth");
                     SpiderLog.log("native reading tts engine=" + tts.getDefaultEngine()
+                            + " defSynth=" + defSynth
                             + " voice=" + (cur == null ? "null" : cur.getName())
-                            + " lang=" + (cur == null || cur.getLocale() == null ? "null" : cur.getLocale().toString()));
+                            + " lang=" + (cur == null || cur.getLocale() == null ? "null" : cur.getLocale().toString())
+                            + " speed=" + ttsSpeed + " zhVoices=" + vb.toString());
                 } catch (Throwable ignored) {
                 }
             } else {
@@ -1663,18 +1690,82 @@ public class NovelUiManager {
             Toast.makeText(act, "语速: " + String.format("%.2f", ttsSpeed), Toast.LENGTH_SHORT).show();
         });
 
+        tvVoiceValue = new TextView(act);
+        tvVoiceValue.setTextColor(Color.BLACK);
+        tvVoiceValue.setTextSize(16);
+        tvVoiceValue.setGravity(Gravity.CENTER);
+        tvVoiceValue.setPadding(0, 20, 0, 20);
+        updateTTSVoiceText();
+        tvVoiceValue.setOnClickListener(v -> showVoicePicker(act));
+
         Button btnStop = new Button(act);
         btnStop.setText("停止朗读");
         btnStop.setOnClickListener(v -> stopTTS());
 
         ttsPanel.addView(panelPlayPauseIcon);
         ttsPanel.addView(tvSpeedValue);
+        ttsPanel.addView(tvVoiceValue);
         ttsPanel.addView(btnStop);
     }
 
     private void updateTTSSpeedText() {
         if (tvSpeedValue != null) {
             tvSpeedValue.setText("当前语速: " + String.format(Locale.getDefault(), "%.1f", ttsSpeed) + "x (点击调节)");
+        }
+    }
+
+    private void updateTTSVoiceText() {
+        if (tvVoiceValue == null) return;
+        String name = "";
+        try {
+            if (tts != null && tts.getVoice() != null) name = tts.getVoice().getName();
+        } catch (Throwable ignored) {
+        }
+        if (name == null || name.length() == 0) name = (ttsVoice != null && ttsVoice.length() > 0) ? ttsVoice : "系统默认";
+        tvVoiceValue.setText("朗读语音: " + name + " (点击切换)");
+    }
+
+    /** 朗读语音选择：列出引擎的中文语音，选中的记下来，下次打开还用它。
+     *  系统默认语音不一定是中文（手机系统语言是英文时默认语音就是英文），
+     *  这时在这里手动选一个中文语音。 */
+    private void showVoicePicker(final Activity act) {
+        if (tts == null) {
+            initTTS(act);
+            Toast.makeText(act, "正在初始化语音引擎，稍后再试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            final java.util.List<android.speech.tts.Voice> zhVoices = new ArrayList<android.speech.tts.Voice>();
+            java.util.Set<android.speech.tts.Voice> voices = tts.getVoices();
+            if (voices != null) {
+                for (android.speech.tts.Voice v : voices) {
+                    if (v.getLocale() != null && "zh".equals(v.getLocale().getLanguage())) zhVoices.add(v);
+                }
+            }
+            if (zhVoices.isEmpty()) {
+                Toast.makeText(act, "这个语音引擎没有中文语音", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final String[] names = new String[zhVoices.size()];
+            int checked = -1;
+            for (int i = 0; i < zhVoices.size(); i++) {
+                names[i] = zhVoices.get(i).getName();
+                if (ttsVoice != null && ttsVoice.equals(names[i])) checked = i;
+            }
+            new AlertDialog.Builder(act)
+                    .setTitle("选择朗读语音")
+                    .setSingleChoiceItems(names, checked, (d, which) -> {
+                        ttsVoice = names[which];
+                        try { tts.setVoice(zhVoices.get(which)); } catch (Throwable ignored) {}
+                        saveSettings();
+                        updateTTSVoiceText();
+                        d.dismiss();
+                        Toast.makeText(act, "已切换语音: " + ttsVoice, Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable e) {
+            Toast.makeText(act, "列不出语音：" + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1959,7 +2050,7 @@ public class NovelUiManager {
         if(topBar!=null) topBar.setVisibility(View.GONE); if(ttsPanel!=null) ttsPanel.setVisibility(View.GONE); if(sideMenu!=null) sideMenu.setVisibility(View.GONE); }
     private void hideSideMenu() { sideMenu.setVisibility(View.GONE); }
     private void showSideMenu() { sideMenu.setVisibility(View.VISIBLE); }
-    private void showTTSPanel() { if(!ttsInitialized) initTTS(getActivity()); ttsPanel.setVisibility(View.VISIBLE);
+    private void showTTSPanel() { if(!ttsInitialized) initTTS(getActivity()); ttsPanel.setVisibility(View.VISIBLE); updateTTSVoiceText();
         if(!isAutoReading) startTTS(); }
 
     private GradientDrawable getTopRoundedBg(int color, int radiusDp) { GradientDrawable gd = new GradientDrawable();
@@ -1979,6 +2070,7 @@ public class NovelUiManager {
             json.put("bgColor", bgColor);
             json.put("bgImage", bgImagePath);
             json.put("ttsSpeed", (double)ttsSpeed);
+            json.put("ttsVoice", ttsVoice);
             json.put("autoResume", autoResume);
             json.put("scrollSpeed", scrollSpeed);
             FileWriter fw = new FileWriter(new File(mContext.getFilesDir(), settingsFileName));
@@ -1998,6 +2090,7 @@ public class NovelUiManager {
                 bgColor = json.optInt("bgColor", 0xFFF4ECD8);
                 bgImagePath = json.optString("bgImage", "");
                 ttsSpeed = (float)json.optDouble("ttsSpeed", 1.0);
+                ttsVoice = json.optString("ttsVoice", "");
                 autoResume = json.optBoolean("autoResume", true);
                 scrollSpeed = json.optInt("scrollSpeed", 5);
                 isPageAutoScroll = (scrollSpeed > 0);

@@ -560,6 +560,14 @@ public class ReadEngine {
         return out;
     }
 
+    /** 发现的字段规则：ruleExplore 里没有就用 ruleSearch 的（发现本来就是复用搜索的
+     *  字段解析；有些源的 ruleExplore 只写了 bookList，字段全靠搜索规则）。 */
+    private static String exploreRule(ReadSource src, String key) {
+        String r = ReadSource.ruleString(src.ruleExplore, key);
+        if (r.length() == 0) r = ReadSource.ruleString(src.ruleSearch, key);
+        return r;
+    }
+
     /** 发现页：按 exploreUrl + ruleExplore 取书单，复用 search 的字段解析。 */
     public static List<ReadBook> explore(ReadSource src, String exploreUrl) throws Exception {
         return explore(src, exploreUrl, 1);
@@ -582,29 +590,46 @@ public class ReadEngine {
         List<ReadBook> out = new ArrayList<ReadBook>();
         Object jsonRoot = null;
         if (isJson(body)) jsonRoot = parseJson(body);
-        for (Object itemObj : ReadRule.evalList(body, src.url, listRule, jsonRoot)) {
+        List<Object> items = ReadRule.evalList(body, src.url, listRule, jsonRoot);
+        if (items.isEmpty()) {
+            // 发现的 bookList 抓不到东西时，用搜索的 bookList 再试一次：
+            // 有些源的 ruleExplore.bookList 是写给别的页面的，或者根本不对。
+            String searchListRule = ReadSource.ruleString(src.ruleSearch, "bookList");
+            if (searchListRule.length() > 0 && !searchListRule.equals(listRule)) {
+                SpiderLog.log("native reading explore list fallback src=" + src.name + " rule=" + listRule);
+                listRule = searchListRule;
+                checkSupported(listRule);
+                items = ReadRule.evalList(body, src.url, listRule, jsonRoot);
+            }
+        }
+        SpiderLog.log("native reading explore list src=" + src.name + " rule=" + listRule + " listItems=" + items.size());
+        String firstName = "";
+        String firstUrl = "";
+        for (Object itemObj : items) {
             ReadBook b = new ReadBook();
             ReadJs.setContext(src, b, null);
             if (itemObj instanceof JSONObject) {
                 JSONObject item = (JSONObject) itemObj;
-                b.name = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "name"), item, null);
-                b.author = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "author"), item, null);
-                b.intro = ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "intro"), item, null);
-                b.coverUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "coverUrl"), item, null));
-                b.bookUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, ReadSource.ruleString(src.ruleExplore, "bookUrl"), item, null));
+                b.name = ReadRule.evalString(body, src.url, exploreRule(src, "name"), item, null);
+                b.author = ReadRule.evalString(body, src.url, exploreRule(src, "author"), item, null);
+                b.intro = ReadRule.evalString(body, src.url, exploreRule(src, "intro"), item, null);
+                b.coverUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, exploreRule(src, "coverUrl"), item, null));
+                b.bookUrl = resolveUrl(src.url, ReadRule.evalString(body, src.url, exploreRule(src, "bookUrl"), item, null));
             } else if (itemObj instanceof Element) {
                 Element el = (Element) itemObj;
-                b.name = field(body, src.url, ReadSource.ruleString(src.ruleExplore, "name"), null, el);
-                b.author = field(body, src.url, ReadSource.ruleString(src.ruleExplore, "author"), null, el);
-                b.intro = field(body, src.url, ReadSource.ruleString(src.ruleExplore, "intro"), null, el);
-                b.coverUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleExplore, "coverUrl"), null, el));
-                b.bookUrl = resolveUrl(src.url, field(body, src.url, ReadSource.ruleString(src.ruleExplore, "bookUrl"), null, el));
+                b.name = field(body, src.url, exploreRule(src, "name"), null, el);
+                b.author = field(body, src.url, exploreRule(src, "author"), null, el);
+                b.intro = field(body, src.url, exploreRule(src, "intro"), null, el);
+                b.coverUrl = resolveUrl(src.url, field(body, src.url, exploreRule(src, "coverUrl"), null, el));
+                b.bookUrl = resolveUrl(src.url, field(body, src.url, exploreRule(src, "bookUrl"), null, el));
             }
+            if (firstName.length() == 0) { firstName = b.name; firstUrl = b.bookUrl; }
             b.sourceUrl = src.url;
             b.sourceName = src.name;
             if (b.name.length() > 0 && b.bookUrl.length() > 0) out.add(b);
         }
-        SpiderLog.log("native reading explore src=" + src.name + " results=" + out.size());
+        SpiderLog.log("native reading explore src=" + src.name + " results=" + out.size()
+                + (out.isEmpty() ? " firstName=" + firstName + " firstUrl=" + firstUrl : ""));
         return out;
     }
 
