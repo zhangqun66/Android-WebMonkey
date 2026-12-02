@@ -1978,6 +1978,19 @@ public class ReadEngine {
         }
     }
 
+    /** 逐章跑 formatJs（fix50：runFormatJs 和流式 TocEmitter 都调它；index 是 0-based 全局序号）。 */
+    private static void formatOneChapter(ReadSource src, ReadBook book, ReadBook.ReadChapter c, int index, String code) {
+        if (code == null || code.length() == 0) return;
+        try {
+            ReadJs.setContext(src, book, c);
+            String v = ReadJs.evalToString("var index = " + (index + 1) + ";\n" + code,
+                    c.name, c.url == null ? "" : c.url);
+            if (v != null && v.trim().length() > 0) c.name = v.trim();
+        } catch (Throwable t) {
+            SpiderLog.log("native reading toc formatJs fail src=" + srcName(src) + " chapter=" + c.name + " err=" + t);
+        }
+    }
+
     /** 拉完目录后逐章跑 formatJs 改标题（§4 A28，Legado BookChapterList）：
      *  Legado 绑 index（1-based）/chapter/title，返回值转字符串后回写标题；
      *  ReadJs 没绑 index，这里在代码前补一句 var index；失败记日志继续，空结果不覆盖原标题。 */
@@ -1988,14 +2001,53 @@ public class ReadEngine {
         if (startsWithIgnoreCase(code, "@js:")) code = code.substring(4).trim();
         if (code.length() == 0) return;
         for (int i = 0; i < chapters.size(); i++) {
-            ReadBook.ReadChapter c = chapters.get(i);
-            try {
-                ReadJs.setContext(src, book, c);
-                String v = ReadJs.evalToString("var index = " + (i + 1) + ";\n" + code,
-                        c.name, c.url == null ? "" : c.url);
-                if (v != null && v.trim().length() > 0) c.name = v.trim();
-            } catch (Throwable t) {
-                SpiderLog.log("native reading toc formatJs fail src=" + srcName(src) + " chapter=" + c.name + " err=" + t);
+            formatOneChapter(src, book, chapters.get(i), i, code);
+        }
+    }
+
+    /**
+     * 流式目录的逐批发射器（fix50）：loadToc 建一个，全程共用。
+     * 职责：增量去重（先到先得，和旧的最终去重一致）、全局序号、逐章 formatJs、
+     * 累计最终列表、经 listener.onPage 回调。只在非倒序的流式模式下用。
+     * emit 是同步的（并行页的回调在调用方按页码顺序取结果后才调，单线程）。
+     */
+    private static class TocEmitter {
+        final TocListener listener;
+        final ReadSource src;
+        final ReadBook book;
+        final String formatJsCode;
+        final Set<String> seen = new HashSet<String>();
+        final List<ReadBook.ReadChapter> all = new ArrayList<ReadBook.ReadChapter>();
+        int parsedTotal = 0; // 已解析的原始章数（含被去重的），串行页的 indexBase 用它
+        int nextIndex = 0;   // 下一个发出的全局序号
+
+        TocEmitter(TocListener listener, ReadSource src, ReadBook book) {
+            this.listener = listener;
+            this.src = src;
+            this.book = book;
+            String js = ReadSource.ruleString(src.ruleToc, "formatJs");
+            String code = js == null ? "" : js.trim();
+            if (startsWithIgnoreCase(code, "@js:")) code = code.substring(4).trim();
+            this.formatJsCode = code;
+        }
+
+        /** 发一批：去重、编号、formatJs、累计、回调。 */
+        synchronized void emit(List<ReadBook.ReadChapter> batch, int pageNo) {
+            if (batch == null || batch.isEmpty()) return;
+            List<ReadBook.ReadChapter> out = new ArrayList<ReadBook.ReadChapter>();
+            for (int i = 0; i < batch.size(); i++) {
+                ReadBook.ReadChapter c = batch.get(i);
+                parsedTotal++;
+                String key = c.url != null && c.url.length() > 0 ? c.url : c.name;
+                if (!seen.add(key)) continue;
+                c.index = nextIndex++;
+                if (formatJsCode.length() > 0) formatOneChapter(src, book, c, c.index, formatJsCode);
+                out.add(c);
+            }
+            if (out.isEmpty()) return;
+            all.addAll(out);
+            if (listener != null) {
+                try { listener.onPage(out, pageNo); } catch (Throwable ignored) {}
             }
         }
     }
@@ -2014,7 +2066,7 @@ public class ReadEngine {
      * indexBase 是之前各页已解析的元素个数，保证跨页合成的卷 URL 不重名。
      */
     private static TocPageResult parseTocPage(ReadSource src, ReadBook book, String body, String pageUrl,
-            String listRule, int indexBase) {
+            String listRule, int indexBase, TocEmitter emitter, int pageNo) {
         TocPageResult r = new TocPageResult();
         Object jsonRoot = null;
         if (isJson(body)) {
@@ -2029,6 +2081,9 @@ public class ReadEngine {
         }
         SpiderLog.log("native reading toc src=" + srcName(src) + " book=" + book.name + " listItems=" + items.size() + " listRule=" + listRule);
         List<String> chapterUrls = new ArrayList<String>();
+        // fix50 流式：页内分批（TOC_STREAM_BATCH 章一批），边解析边经 emitter 发出去；
+        // emitter 为 null（非流式）时不分批，和原来一样整页返回。
+        List<ReadBook.ReadChapter> batch = new ArrayList<ReadBook.ReadChapter>();
         for (int i = 0; i < items.size(); i++) {
             Object itemObj = items.get(i);
             ReadBook.ReadChapter c = new ReadBook.ReadChapter();
@@ -2067,6 +2122,17 @@ public class ReadEngine {
             }
             r.chapters.add(c);
             chapterUrls.add(c.url);
+            if (emitter != null) {
+                batch.add(c);
+                if (batch.size() >= TOC_STREAM_BATCH) {
+                    emitter.emit(batch, pageNo);
+                    batch.clear();
+                }
+            }
+        }
+        if (emitter != null && !batch.isEmpty()) {
+            emitter.emit(batch, pageNo);
+            batch.clear();
         }
         if (r.chapters.isEmpty() && !items.isEmpty() && items.get(0) instanceof Element) {
             Element el = (Element) items.get(0);
@@ -2075,7 +2141,12 @@ public class ReadEngine {
             SpiderLog.log("native reading toc empty src=" + srcName(src) + " book=" + book.name + " firstName=" + n + " firstUrl=" + u + " chapterNameRule=" + ReadSource.ruleString(src.ruleToc, "chapterName") + " chapterUrlRule=" + ReadSource.ruleString(src.ruleToc, "chapterUrl"));
         }
         r.nextUrls = nextTocUrls(src, body, pageUrl, chapterUrls, jsonRoot);
-        if (r.nextUrls.isEmpty()) r.nextUrls = paginationFallback(body, pageUrl, chapterUrls);
+        if (r.nextUrls.isEmpty()) {
+            // fix50：只在需要兜底时才解析一次 Document，传给 paginationFallback，不让它再解析一遍。
+            Document doc = null;
+            try { doc = Jsoup.parse(body == null ? "" : body, pageUrl == null ? "" : pageUrl); } catch (Throwable ignored) {}
+            if (doc != null) r.nextUrls = paginationFallback(doc, pageUrl, chapterUrls);
+        }
         return r;
     }
 
@@ -2477,6 +2548,70 @@ public class ReadEngine {
         return book;
     }
 
+    /** 目录流式回调（fix50）：每解析完一批章节立刻回调，不用等全部页抓完。 */
+    public interface TocListener {
+        /** 一批章节就绪（同一页可能分多批，pageIndex 相同，按到达顺序追加）。pageIndex 从 1 开始。 */
+        void onPage(List<ReadBook.ReadChapter> pageChapters, int pageIndex);
+        /** 全部页抓完，最终完整目录（去重、formatJs、index 已处理好）。 */
+        void onDone(List<ReadBook.ReadChapter> allChapters);
+    }
+
+    /** 流式目录每批的章数（fix50）：2380 章的单页约 4.3ms/章，100 章一批首屏约 1.5 秒（含取页）。 */
+    private static final int TOC_STREAM_BATCH = 100;
+
+    /**
+     * 流式拉目录（fix50）：和 toc() 一样的结果，但每解析完一批（200 章）就经 listener.onPage
+     * 回调一次，全部抓完再 onDone。倒序源（chapterList 以 - 开头）不走流式（最终要整体反转，
+     * 只在 onDone 里给完整结果）。和 toc() 共用 TOC_JOBS 去重：并发的第二个调用方等第一个的
+     * 结果，只拿 onDone（onPage 赶不上）。
+     */
+    public static List<ReadBook.ReadChapter> tocStream(ReadSource src, ReadBook book, TocListener listener) throws Exception {
+        String url = (book.tocUrl != null && book.tocUrl.length() > 0) ? book.tocUrl : book.bookUrl;
+        final String jobKey = (src == null ? "" : src.url) + "\n" + (book.bookUrl == null ? "" : book.bookUrl) + "\n" + url;
+        final ReadSource fsrc = src;
+        final ReadBook fbook = book;
+        final String furl = url;
+        final TocListener flistener = listener;
+        FutureTask<List<ReadBook.ReadChapter>> task = new FutureTask<List<ReadBook.ReadChapter>>(
+                new Callable<List<ReadBook.ReadChapter>>() {
+                    @Override
+                    public List<ReadBook.ReadChapter> call() throws Exception {
+                        return loadToc(fsrc, fbook, furl, flistener);
+                    }
+                });
+        Future<List<ReadBook.ReadChapter>> existing = TOC_JOBS.putIfAbsent(jobKey, task);
+        if (existing == null) {
+            task.run();
+            try {
+                return task.get();
+            } catch (ExecutionException e) {
+                Throwable c = e.getCause();
+                if (c instanceof Exception) throw (Exception) c;
+                throw new Exception(c);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Exception(e);
+            } finally {
+                TOC_JOBS.remove(jobKey, task);
+            }
+        }
+        try {
+            List<ReadBook.ReadChapter> r = existing.get();
+            applyTocBookState(book, r, book.totalChapterNum);
+            if (listener != null) {
+                try { listener.onDone(r); } catch (Throwable ignored) {}
+            }
+            return r;
+        } catch (ExecutionException e) {
+            Throwable c = e.getCause();
+            if (c instanceof Exception) throw (Exception) c;
+            throw new Exception(c);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Exception(e);
+        }
+    }
+
     public static List<ReadBook.ReadChapter> toc(ReadSource src, ReadBook book) throws Exception {
         String url = (book.tocUrl != null && book.tocUrl.length() > 0) ? book.tocUrl : book.bookUrl;
         // A29：同 key（源 + bookUrl + tocUrl）的进行中任务合并，后到的调用方等第一个的结果。
@@ -2488,7 +2623,7 @@ public class ReadEngine {
                 new Callable<List<ReadBook.ReadChapter>>() {
                     @Override
                     public List<ReadBook.ReadChapter> call() throws Exception {
-                        return loadToc(fsrc, fbook, furl);
+                        return loadToc(fsrc, fbook, furl, null);
                     }
                 });
         Future<List<ReadBook.ReadChapter>> existing = TOC_JOBS.putIfAbsent(jobKey, task);
@@ -2566,31 +2701,37 @@ public class ReadEngine {
      *  - A23：合并后按 url（回退 name）去重，保持首次出现顺序；A13/A24：规则 - 前缀的倒序最后反转；
      *  - A25：全部页都空时抛错；部分页失败记日志（调用方提示由 UI 批处理）；
      *  - A28：拉完后 formatJs 逐章改标题；A30：回写书状态。
+     *  - fix50 流式：listener 非空且非倒序时，TocEmitter 逐批（200 章）去重/编号/formatJs 并回调
+     *    onPage，全部抓完再 onDone；倒序源不流式，只在 onDone 给完整结果；listener 为 null 时
+     *    和原来一样（toc() 的全量路径）。并行页不在解析线程回调，取结果后按页码顺序整页回调。
      */
-    private static List<ReadBook.ReadChapter> loadToc(ReadSource src, ReadBook book, String firstUrl) throws Exception {
+    private static List<ReadBook.ReadChapter> loadToc(ReadSource src, ReadBook book, String firstUrl, TocListener listener) throws Exception {
         ReadJs.setContext(src, book, null);
         int oldTotal = book.totalChapterNum;
         runPreUpdateJs(src, book);
         ListRulePrefix lp = stripListRulePrefix(ReadSource.ruleString(src.ruleToc, "chapterList"));
         String listRule = lp.rule;
         checkSupported(listRule);
+        // fix50 流式：listener 非空且非倒序时才流式（倒序源最终要整体反转，只在 onDone 给完整结果）。
+        boolean streaming = listener != null && !lp.reverse;
+        final TocEmitter emitter = streaming ? new TocEmitter(listener, src, book) : null;
         boolean useCache = book.bookUrl != null && book.bookUrl.length() > 0
                 && book.bookUrl.equals(book.tocUrl) && book.tocHtml != null && book.tocHtml.length() > 0;
         TocPageResult first;
         String firstFinalUrl;
         if (useCache) {
-            first = parseTocPage(src, book, book.tocHtml, firstUrl, listRule, 0);
+            first = parseTocPage(src, book, book.tocHtml, firstUrl, listRule, 0, emitter, 1);
             firstFinalUrl = firstUrl;
         } else {
             FetchResult fr = fetchWithLoginRetry(src, firstUrl, "", 1);
             if (fr.code < 200 || fr.code >= 400) {
                 throw new Exception("HTTP " + fr.code + "（源=" + srcName(src) + " URL=" + fr.finalUrl + "）");
             }
-            first = parseTocPage(src, book, fr.text, fr.finalUrl, listRule, 0);
+            first = parseTocPage(src, book, fr.text, fr.finalUrl, listRule, 0, emitter, 1);
             firstFinalUrl = fr.finalUrl == null || fr.finalUrl.length() == 0 ? firstUrl : fr.finalUrl;
         }
         Map<Integer, List<ReadBook.ReadChapter>> pages = new HashMap<Integer, List<ReadBook.ReadChapter>>();
-        pages.put(Integer.valueOf(1), first.chapters);
+        if (!streaming) pages.put(Integer.valueOf(1), first.chapters);
         int pageCount = 1;
         int failedPages = 0;
         List<String> nexts = filterTocNexts(first.nextUrls, firstUrl, firstFinalUrl);
@@ -2623,8 +2764,10 @@ public class ReadEngine {
                 String pf = fr.finalUrl == null || fr.finalUrl.length() == 0 ? abs : fr.finalUrl;
                 visited.add(pf);
                 pageCount++;
-                TocPageResult pr = parseTocPage(src, book, fr.text, pf, listRule, countChapters(pages));
-                pages.put(Integer.valueOf(pageCount), pr.chapters);
+                // 流式时串行页的 indexBase 用 emitter 已解析的原始章数（和旧的 countChapters(pages) 等价）。
+                int idxBase = streaming ? emitter.parsedTotal : countChapters(pages);
+                TocPageResult pr = parseTocPage(src, book, fr.text, pf, listRule, idxBase, emitter, pageCount);
+                if (!streaming) pages.put(Integer.valueOf(pageCount), pr.chapters);
                 List<String> n2 = filterTocNexts(pr.nextUrls, firstUrl, firstFinalUrl);
                 next = n2.isEmpty() ? null : n2.get(0);
                 curBase = pf;
@@ -2654,7 +2797,8 @@ public class ReadEngine {
                                     return null;
                                 }
                                 String pf = fr.finalUrl == null || fr.finalUrl.length() == 0 ? pageUrl : fr.finalUrl;
-                                return parseTocPage(fsrc, fbook, fr.text, pf, flistRule, idxBase);
+                                // 并行页不在解析线程里回调（多线程会乱序），只解析；回调在主线程按页码取结果后统一做。
+                                return parseTocPage(fsrc, fbook, fr.text, pf, flistRule, idxBase, null, pageNo);
                             } catch (Throwable t) {
                                 SpiderLog.log("native reading toc page fail src=" + srcName(fsrc) + " url=" + pageUrl + " err=" + t);
                                 return null;
@@ -2673,9 +2817,14 @@ public class ReadEngine {
                     pageCount++;
                     if (pr == null) {
                         failedPages++;
-                        pages.put(Integer.valueOf(k + 2), new ArrayList<ReadBook.ReadChapter>());
+                        if (!streaming) pages.put(Integer.valueOf(k + 2), new ArrayList<ReadBook.ReadChapter>());
                     } else {
-                        pages.put(Integer.valueOf(k + 2), pr.chapters);
+                        if (streaming) {
+                            // 并行页按页码顺序、整页回调（页内不再分批，单页通常不大）。
+                            emitter.emit(pr.chapters, k + 2);
+                        } else {
+                            pages.put(Integer.valueOf(k + 2), pr.chapters);
+                        }
                     }
                 }
             } finally {
@@ -2683,32 +2832,47 @@ public class ReadEngine {
             }
         }
         SpiderLog.log("native reading toc pages src=" + src.name + " book=" + book.name + " pages=" + pageCount + " failedPages=" + failedPages);
-        List<ReadBook.ReadChapter> all = new ArrayList<ReadBook.ReadChapter>();
-        for (int p = 1; p <= pageCount; p++) {
-            List<ReadBook.ReadChapter> cs = pages.get(Integer.valueOf(p));
-            if (cs != null) all.addAll(cs);
+        List<ReadBook.ReadChapter> all;
+        if (streaming) {
+            // 去重、序号、formatJs 已在 emitter 里逐批做完，这里只校验空和收尾。
+            all = emitter.all;
+            if (all.isEmpty()) {
+                throw new Exception("目录为空（源=" + srcName(src) + " 书=" + book.name + " 共抓 " + pageCount + " 页" + (failedPages > 0 ? "，失败 " + failedPages + " 页" : "") + "）");
+            }
+            if (failedPages > 0) {
+                SpiderLog.log("native reading toc incomplete src=" + src.name + " book=" + book.name + " chapters=" + all.size() + " failedPages=" + failedPages + "/" + pageCount);
+            }
+        } else {
+            all = new ArrayList<ReadBook.ReadChapter>();
+            for (int p = 1; p <= pageCount; p++) {
+                List<ReadBook.ReadChapter> cs = pages.get(Integer.valueOf(p));
+                if (cs != null) all.addAll(cs);
+            }
+            List<ReadBook.ReadChapter> deduped = new ArrayList<ReadBook.ReadChapter>();
+            Set<String> seen = new HashSet<String>();
+            for (int i = 0; i < all.size(); i++) {
+                ReadBook.ReadChapter c = all.get(i);
+                String key = c.url != null && c.url.length() > 0 ? c.url : c.name;
+                if (seen.add(key)) deduped.add(c);
+            }
+            all = deduped;
+            if (lp.reverse) {
+                java.util.Collections.reverse(all);
+            }
+            if (all.isEmpty()) {
+                throw new Exception("目录为空（源=" + srcName(src) + " 书=" + book.name + " 共抓 " + pageCount + " 页" + (failedPages > 0 ? "，失败 " + failedPages + " 页" : "") + "）");
+            }
+            if (failedPages > 0) {
+                SpiderLog.log("native reading toc incomplete src=" + src.name + " book=" + book.name + " chapters=" + all.size() + " failedPages=" + failedPages + "/" + pageCount);
+            }
+            for (int i = 0; i < all.size(); i++) all.get(i).index = i;
+            runFormatJs(src, book, all);
         }
-        List<ReadBook.ReadChapter> deduped = new ArrayList<ReadBook.ReadChapter>();
-        Set<String> seen = new HashSet<String>();
-        for (int i = 0; i < all.size(); i++) {
-            ReadBook.ReadChapter c = all.get(i);
-            String key = c.url != null && c.url.length() > 0 ? c.url : c.name;
-            if (seen.add(key)) deduped.add(c);
-        }
-        all = deduped;
-        if (lp.reverse) {
-            java.util.Collections.reverse(all);
-        }
-        if (all.isEmpty()) {
-            throw new Exception("目录为空（源=" + srcName(src) + " 书=" + book.name + " 共抓 " + pageCount + " 页" + (failedPages > 0 ? "，失败 " + failedPages + " 页" : "") + "）");
-        }
-        if (failedPages > 0) {
-            SpiderLog.log("native reading toc incomplete src=" + src.name + " book=" + book.name + " chapters=" + all.size() + " failedPages=" + failedPages + "/" + pageCount);
-        }
-        for (int i = 0; i < all.size(); i++) all.get(i).index = i;
-        runFormatJs(src, book, all);
         applyTocBookState(book, all, oldTotal);
         SpiderLog.log("native reading toc src=" + src.name + " book=" + book.name + " chapters=" + all.size());
+        if (streaming && listener != null) {
+            try { listener.onDone(all); } catch (Throwable ignored) {}
+        }
         return all;
     }
 
@@ -2755,10 +2919,11 @@ public class ReadEngine {
 
     /** 目录分页兜底：书源规则没算出下一页时，跟页面里同目录的 index_2.html / xxx_2.html
      *  这类分页链接。只认同目录 + 分页形态的链接，章节链接不会误跟。 */
-    private static java.util.List<String> paginationFallback(String body, String pageUrl, java.util.List<String> chapterUrls) {
+    /** 分页链接兜底（fix50）：入参改传 Document，调用方（parseTocPage）只在需要兜底时解析一次，
+     *  这里不再重新 Jsoup.parse。 */
+    private static java.util.List<String> paginationFallback(Document doc, String pageUrl, java.util.List<String> chapterUrls) {
         java.util.List<String> out = new ArrayList<String>();
         try {
-            Document doc = Jsoup.parse(body == null ? "" : body, pageUrl == null ? "" : pageUrl);
             java.util.Set<String> chapterSet = new java.util.HashSet<String>(chapterUrls);
             String dir = pageUrl;
             int slash = dir.lastIndexOf('/');

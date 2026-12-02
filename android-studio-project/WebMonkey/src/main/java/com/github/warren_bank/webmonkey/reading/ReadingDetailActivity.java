@@ -351,10 +351,7 @@ public class ReadingDetailActivity extends Activity {
                 try {
                     ReadSource src = findSource(book.sourceUrl);
                     if (src == null) throw new Exception("找不到该书的书源");
-                    ReadBook detailed = ReadEngine.detail(src, book);
-                    final List<ReadBook.ReadChapter> toc = ReadEngine.toc(src, detailed);
-                    // 拉到 0 章别存，存了空缓存下次还得重拉，还占一次文件写。
-                    if (toc != null && !toc.isEmpty()) ReadStore.saveChapters(ReadingDetailActivity.this, book, toc);
+                    final ReadBook detailed = ReadEngine.detail(src, book);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -362,9 +359,43 @@ public class ReadingDetailActivity extends Activity {
                             book.tocUrl = detailed.tocUrl;
                             if (detailed.coverUrl != null && detailed.coverUrl.length() > 0) book.coverUrl = detailed.coverUrl;
                             showInfo();
-                            chapters = toc;
-                            book.chapters = toc;
-                            showChapters();
+                        }
+                    });
+                    // fix50 流式拉目录：第一批到就显示，后面边抓边补；全部抓完存缓存。
+                    // 回调在后台线程，改界面必须 runOnUiThread。
+                    ReadEngine.tocStream(src, detailed, new ReadEngine.TocListener() {
+                        @Override
+                        public void onPage(final List<ReadBook.ReadChapter> batch, final int pageIndex) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    // 第一批到，清掉“正在拉目录…”占位。
+                                    if (labels.size() == 1 && "正在拉目录…".equals(labels.get(0))) labels.clear();
+                                    if (chapters == null) chapters = new ArrayList<ReadBook.ReadChapter>();
+                                    for (int i = 0; i < batch.size(); i++) {
+                                        chapters.add(batch.get(i));
+                                        labels.add(batch.get(i).name);
+                                    }
+                                    book.chapters = chapters;
+                                    if (tvTocHeader != null) tvTocHeader.setText("目录 · 共 " + chapters.size() + " 章");
+                                    if (tvCount != null) tvCount.setText("共 " + chapters.size() + " 章");
+                                    adapter.notifyDataSetChanged();
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onDone(final List<ReadBook.ReadChapter> all) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    // 拉到 0 章别存，存了空缓存下次还得重拉，还占一次文件写。
+                                    if (all != null && !all.isEmpty()) ReadStore.saveChapters(ReadingDetailActivity.this, book, all);
+                                    chapters = all;
+                                    book.chapters = all;
+                                    showChapters();
+                                }
+                            });
                         }
                     });
                 } catch (final Throwable t) {
