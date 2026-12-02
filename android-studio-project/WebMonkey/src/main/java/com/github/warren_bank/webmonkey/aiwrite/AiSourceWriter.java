@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -66,7 +67,8 @@ import java.util.Locale;
  * 由浏览器 Activity 创建。入口：浏览器 ⋮ 菜单“AI 写源”。
  *
  * 用法（用户在主浏览器里逛视频站）：
- *  1. 菜单点“AI 写源”，浏览器底部浮出一条写源面板（可收起/关闭）；
+ *  1. 菜单点“AI 写源”，浏览器里浮出一个可拖动的写源浮窗（默认在屏幕
+ *     中下部，按住标题栏可以拖到任意位置；可收起/关闭）；
  *  2. 逛到首页点 [0]首页、分类页点 [1]分类、详情页点 [2]详情、播放页点
  *     [3]播放，每步把当前页的 DOM 特征收进链子（AiWriteChain）；
  *  3. 点“生成”，链子组装成全量提示词，打开 AI 聊天对话框（DeepSeek /
@@ -123,12 +125,24 @@ public class AiSourceWriter {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final AiWriteChain chain = new AiWriteChain();
 
-    // 底部写源面板（addContentView 浮在浏览器底部，可收起/关闭）。
+    // 写源浮窗（fix44：不再贴底，改成可拖动的浮窗，addContentView 浮在
+    // 浏览器内容上面；按住标题栏拖动，收起后只剩标题栏一行，关闭后浮窗
+    // 消失，链子还在，下次从菜单再打开时恢复）。
     private View panelRoot;
     private LinearLayout panelBody;
     private TextView tvStatus;
     private boolean panelVisible = false;
     private boolean panelExpanded = true;
+    // 浮窗位置（相对内容区的 leftMargin/topMargin，px）。-1 = 未定，首次
+    // 显示时按屏幕中下部居中算出来；关闭后再打开回到上次停的位置。
+    private int floatX = -1;
+    private int floatY = -1;
+    // 拖动状态（只响应标题栏的拖动，按钮点按不受影响）。
+    private float dragStartX;
+    private float dragStartY;
+    private int dragStartLeft;
+    private int dragStartTop;
+    private boolean dragMoved;
 
     // AI 聊天对话框（只留 AI 聊天 WebView，不再内嵌分析浏览器）。
     private Dialog aiDialog;
@@ -163,9 +177,19 @@ public class AiSourceWriter {
             if (panelRoot == null) panelRoot = buildPanel();
             ViewGroup parent = (ViewGroup) panelRoot.getParent();
             if (parent != null) parent.removeView(panelRoot);
+            int sw = activity.getResources().getDisplayMetrics().widthPixels;
+            int sh = activity.getResources().getDisplayMetrics().heightPixels;
+            int w = (int) (sw * 0.9f);
+            if (floatX < 0) floatX = (sw - w) / 2;
+            if (floatY < 0) floatY = (int) (sh * 0.55f);
+            // 换了屏幕方向或尺寸后，旧位置可能越界，先夹回屏内。
+            floatX = Math.max(0, Math.min(floatX, sw - w));
+            floatY = Math.max(0, Math.min(floatY, sh - dp(120)));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+                    w, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.LEFT);
+            lp.leftMargin = floatX;
+            lp.topMargin = floatY;
             activity.addContentView(panelRoot, lp);
             panelVisible = true;
             updateStatus();
@@ -185,7 +209,8 @@ public class AiSourceWriter {
     private View buildPanel() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(COLOR_CARD);
+        // 浮窗：圆角 + 细边框，和页面内容区分开，深色不变。
+        root.setBackground(shape(COLOR_CARD, dp(12), COLOR_BORDER, 1));
 
         View topDiv = new View(activity);
         topDiv.setBackgroundColor(COLOR_BORDER);
@@ -196,6 +221,62 @@ public class AiSourceWriter {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(10), dp(6), dp(10), dp(6));
+        // 拖动：只响应标题栏空白处（状态文字/内边距）。标题栏里的“收起”/
+        // “关闭”按钮是可点击的，点它们时事件被按钮自己消费，不会进到
+        // 这里，所以按钮点按和拖动不会冲突。拖动只改 leftMargin/topMargin，
+        // 不会点到下面的浏览器页面。
+        header.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        dragStartX = event.getRawX();
+                        dragStartY = event.getRawY();
+                        FrameLayout.LayoutParams lp0 =
+                                (FrameLayout.LayoutParams) panelRoot.getLayoutParams();
+                        dragStartLeft = lp0.leftMargin;
+                        dragStartTop = lp0.topMargin;
+                        dragMoved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - dragStartX;
+                        float dy = event.getRawY() - dragStartY;
+                        // 没到拖动阈值（8dp）先不算拖动，避免点按时抖一下。
+                        if (!dragMoved && Math.abs(dx) < dp(8) && Math.abs(dy) < dp(8)) return true;
+                        dragMoved = true;
+                        // 按父容器（内容区）的实际尺寸夹住，别拖出屏幕。
+                        ViewGroup parent = (ViewGroup) panelRoot.getParent();
+                        int pw = (parent != null && parent.getWidth() > 0)
+                                ? parent.getWidth()
+                                : activity.getResources().getDisplayMetrics().widthPixels;
+                        int ph = (parent != null && parent.getHeight() > 0)
+                                ? parent.getHeight()
+                                : activity.getResources().getDisplayMetrics().heightPixels;
+                        int winW = panelRoot.getWidth();
+                        int winH = panelRoot.getHeight();
+                        if (winW <= 0) winW = (int) (pw * 0.9f);
+                        if (winH <= 0) winH = dp(200);
+                        int nx = dragStartLeft + (int) dx;
+                        int ny = dragStartTop + (int) dy;
+                        nx = Math.max(0, Math.min(nx, pw - winW));
+                        ny = Math.max(0, Math.min(ny, ph - winH));
+                        floatX = nx;
+                        floatY = ny;
+                        FrameLayout.LayoutParams lp =
+                                (FrameLayout.LayoutParams) panelRoot.getLayoutParams();
+                        lp.leftMargin = nx;
+                        lp.topMargin = ny;
+                        panelRoot.setLayoutParams(lp);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
 
         tvStatus = new TextView(activity);
         tvStatus.setTextSize(11);
@@ -205,7 +286,7 @@ public class AiSourceWriter {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         header.addView(tvStatus, stLp);
 
-        TextView btnExpand = pillButton(activity, "收起", COLOR_SURFACE_HOVER, COLOR_TEXT, dp(30));
+        TextView btnExpand = pillButton(activity, "收起", COLOR_SURFACE_HOVER, COLOR_TEXT, dp(44));
         btnExpand.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -216,7 +297,7 @@ public class AiSourceWriter {
         });
         header.addView(btnExpand);
 
-        TextView btnClose = pillButton(activity, "✕ 关闭", COLOR_SURFACE_HOVER, COLOR_SUB, dp(30));
+        TextView btnClose = pillButton(activity, "✕ 关闭", COLOR_SURFACE_HOVER, COLOR_SUB, dp(44));
         btnClose.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -229,38 +310,46 @@ public class AiSourceWriter {
         panelBody = new LinearLayout(activity);
         panelBody.setOrientation(LinearLayout.VERTICAL);
 
-        HorizontalScrollView hScroll = new HorizontalScrollView(activity);
-        hScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout ops = new LinearLayout(activity);
-        ops.setOrientation(LinearLayout.HORIZONTAL);
-        ops.setPadding(dp(8), dp(2), dp(8), dp(8));
+        // 两排按钮，每排 3 个，各占 1/3 宽，一屏全看得见，不用横着滑。
+        // 按钮高 48dp（Android 最小触摸目标），字 15sp。
+        LinearLayout row1 = new LinearLayout(activity);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setPadding(dp(8), dp(6), dp(8), dp(3));
 
-        TextView bHome = pillButton(activity, "[0]首页", COLOR_CYAN, COLOR_TEXT, dp(34));
+        TextView bHome = pillButtonWide(activity, "[0]首页", COLOR_CYAN, COLOR_TEXT, dp(48));
         bHome.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { extract("home"); }
         });
-        TextView bCat = pillButton(activity, "[1]分类", COLOR_ACCENT, COLOR_ACCENT_TEXT, dp(34));
+        TextView bCat = pillButtonWide(activity, "[1]分类", COLOR_ACCENT, COLOR_ACCENT_TEXT, dp(48));
         bCat.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { extract("category"); }
         });
-        TextView bDet = pillButton(activity, "[2]详情", 0xFF8B5CF6, COLOR_TEXT, dp(34));
+        TextView bDet = pillButtonWide(activity, "[2]详情", 0xFF8B5CF6, COLOR_TEXT, dp(48));
         bDet.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { extract("detail"); }
         });
-        TextView bPlay = pillButton(activity, "[3]播放", 0xFF10B981, COLOR_TEXT, dp(34));
+        row1.addView(bHome);
+        row1.addView(bCat);
+        row1.addView(bDet);
+
+        LinearLayout row2 = new LinearLayout(activity);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setPadding(dp(8), dp(3), dp(8), dp(8));
+
+        TextView bPlay = pillButtonWide(activity, "[3]播放", 0xFF10B981, COLOR_TEXT, dp(48));
         bPlay.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { extract("play"); }
         });
-        TextView bGen = pillButton(activity, "🚀 生成", COLOR_WARN, COLOR_TEXT, dp(34));
+        TextView bGen = pillButtonWide(activity, "🚀 生成", COLOR_WARN, COLOR_TEXT, dp(48));
         bGen.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { buildAndSendPrompt(); }
         });
-        TextView bClear = pillButton(activity, "🧹 清空", COLOR_SURFACE_HOVER, COLOR_SUB, dp(34));
+        TextView bClear = pillButtonWide(activity, "🧹 清空", COLOR_SURFACE_HOVER, COLOR_SUB, dp(48));
         bClear.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -269,15 +358,12 @@ public class AiSourceWriter {
                 Toast.makeText(activity, "已清空收集箱", Toast.LENGTH_SHORT).show();
             }
         });
+        row2.addView(bPlay);
+        row2.addView(bGen);
+        row2.addView(bClear);
 
-        ops.addView(bHome);
-        ops.addView(bCat);
-        ops.addView(bDet);
-        ops.addView(bPlay);
-        ops.addView(bGen);
-        ops.addView(bClear);
-        hScroll.addView(ops);
-        panelBody.addView(hScroll);
+        panelBody.addView(row1);
+        panelBody.addView(row2);
         root.addView(panelBody);
         return root;
     }
@@ -604,7 +690,7 @@ public class AiSourceWriter {
             final int idx = i;
             final TextView btn = pillButton(activity, ENGINE_NAMES[i],
                     i == engineIndex ? COLOR_ACCENT : COLOR_SURFACE_HOVER,
-                    i == engineIndex ? COLOR_ACCENT_TEXT : COLOR_SUB, dp(34));
+                    i == engineIndex ? COLOR_ACCENT_TEXT : COLOR_SUB, dp(48));
             btn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -615,14 +701,14 @@ public class AiSourceWriter {
             header.addView(btn);
         }
 
-        TextView btnSave = pillButton(activity, "📥 保存代码", 0xFF10B981, COLOR_TEXT, dp(34));
+        TextView btnSave = pillButton(activity, "📥 保存代码", 0xFF10B981, COLOR_TEXT, dp(48));
         btnSave.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { fetchAiCodeAndSave(); }
         });
         header.addView(btnSave);
 
-        TextView btnClose = pillButton(activity, "✕ 关闭", 0xFFEF4444, COLOR_TEXT, dp(34));
+        TextView btnClose = pillButton(activity, "✕ 关闭", 0xFFEF4444, COLOR_TEXT, dp(48));
         btnClose.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { closeAiDialog(); }
@@ -1132,15 +1218,24 @@ public class AiSourceWriter {
     private TextView pillButton(Context context, String text, int bgColor, int textColor, int heightPx) {
         TextView btn = new TextView(context);
         btn.setText(text);
-        btn.setTextSize(12);
+        btn.setTextSize(15);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
         btn.setTextColor(textColor);
         btn.setGravity(Gravity.CENTER);
-        btn.setPadding(dp(12), 0, dp(12), 0);
+        btn.setPadding(dp(16), 0, dp(16), 0);
         btn.setBackground(shape(bgColor, heightPx / 2.0f, COLOR_BORDER, 1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, heightPx);
         lp.setMargins(dp(3), 0, dp(3), 0);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    // 等宽按钮：宽 0 + weight 1，几个按钮平分一行（浮窗两排提取按钮用）。
+    private TextView pillButtonWide(Context context, String text, int bgColor, int textColor, int heightPx) {
+        TextView btn = pillButton(context, text, bgColor, textColor, heightPx);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, heightPx, 1f);
+        lp.setMargins(dp(4), 0, dp(4), 0);
         btn.setLayoutParams(lp);
         return btn;
     }
