@@ -30,6 +30,10 @@
         android:title="@string/menu_share">
     </item>
     <item
+        android:id="@+id/menu_open_in_browser"
+        android:title="@string/menu_open_in_browser">
+    </item>
+    <item
         android:id="@+id/menu_update_scripts"
         android:title="@string/menu_update_scripts">
     </item>

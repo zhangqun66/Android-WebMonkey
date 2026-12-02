@@ -1,6 +1,10 @@
 package com.github.warren_bank.webmonkey.spider;
 
+import com.github.warren_bank.webmonkey.settings.WebViewSettingsMgr;
+
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Handler;
@@ -94,6 +98,10 @@ public class SpiderSniffer {
     private boolean probesScheduled = false;
     // fix32：loadUrl 后约 3 秒再注入一次驱动（onPageFinished 之外的第二通道）。
     private Runnable driverTask;
+    // fix42 验证弹窗：只弹一次；sniffUrl 是本次解析页地址（Cookie 桥和日志用）。
+    private boolean verifyDialogShown = false;
+    private AlertDialog verifyDialog;
+    private String sniffUrl = "";
 
     /** 记一条嗅探到的请求地址（最多前 60 条）。 */
     private synchronized void logUrl(String url) {
@@ -183,6 +191,9 @@ public class SpiderSniffer {
     /** 开始嗅探：必须在主线程调。 */
     public void start(final String url, final Map<String, String> headers) {
         if (destroyed || done) return;
+        // fix42：记下本次解析页地址（Cookie 桥和日志用）；验证弹窗每轮只弹一次。
+        sniffUrl = url == null ? "" : url;
+        verifyDialogShown = false;
         try {
             // fix34：脱离窗口的 WebView——对标原版 ParseJob.startWeb：
             // 原版 CustomWebView 用 App.get()（Application context）创建、
@@ -213,9 +224,11 @@ public class SpiderSniffer {
             settings.setBuiltInZoomControls(true);
             settings.setDisplayZoomControls(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            // 解析页有时认 UA，有就用 playerContent 给的，没有就用 WebView 默认的。
+            // fix42：UA 去指纹。解析页有时认 UA，有就用 playerContent 给的
+            //（先洗掉可能带的 `; wv`），没有就用干净的 UA_MOBILE；再也不用
+            // WebView 默认 UA（带 `; wv`，验证一眼认出是内嵌 WebView）。
             String ua = findHeader(headers, "User-Agent");
-            if (ua != null && ua.length() > 0) settings.setUserAgentString(ua);
+            settings.setUserAgentString(WebViewSettingsMgr.cleanUserAgent(ua));
             webView.setWebViewClient(new WebViewClient() {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view,
@@ -317,6 +330,8 @@ public class SpiderSniffer {
                     // 播起来就不再点，避免反复点把视频暂停了。
                     // 嗅探到地址或超时销毁 WebView 时，这个定时器跟着页面一起没了。
                     injectDriver();
+                    // fix42：页面加载完，查一次是不是人机验证页，是就弹验证弹窗。
+                    checkVerifyPage();
                 }
             });
             // fix31：抓页面 console——Alpine 初始化报错、未处理的 Promise 拒绝
@@ -411,9 +426,181 @@ public class SpiderSniffer {
         final WebView wv = webView;
         if (wv == null) return;
         try {
+            // fix42：先注反 webdriver（Aizy 的做法），再注驱动。两路注入
+            // 都走这里，onPageFinished 不触发时 3 秒那路也一样注到。
+            wv.evaluateJavascript(WebViewSettingsMgr.ANTI_WEBDRIVER_JS, null);
             wv.evaluateJavascript(DRIVER_JS, null);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * fix42：判断当前页是不是人机验证页（标题/URL/正文关键词）。
+     * 标题或 URL 含 cloudflare/attention/verify/captcha/challenge/
+     * “验证”/“人机”就算；正文只认强特征（checking your browser、
+     * verify you are human、are you a robot、人机验证、安全检查等），
+     * 避免普通页面正文里偶然出现“验证”两个字就误弹。
+     * 注意：嵌在 iframe 里的 reCAPTCHA 认不出来（跨域拿不到 iframe
+     * 内容），这只管整页挑战（Cloudflare 那种）；嵌 iframe 的只能靠
+     * 超时后用户在浏览器标签页里自己过。返回 true/false 字符串。
+     */
+    private static final String VERIFY_CHECK_JS =
+            "(function(){"
+            + "try{"
+            + "var t=(document.title||'').toLowerCase();"
+            + "var u=(location.href||'').toLowerCase();"
+            + "var b='';"
+            + "try{b=(document.body?document.body.innerText:'').slice(0,3000).toLowerCase();}catch(e){}"
+            + "var reT=/cloudflare|attention|verify|verification|captcha|challenge|just a moment|验证|人机/;"
+            + "var reB=/checking your browser|verify you are human|are you a robot|confirm you are human|人机验证|请完成验证|安全检查|cloudflare/;"
+            + "if(reT.test(t)||reT.test(u)||reB.test(b))return true;"
+            + "return false;"
+            + "}catch(e){return false;}"
+            + "})()";
+
+    /** fix42：查一次当前页是不是验证页，是就弹验证弹窗（只弹一次）。 */
+    private void checkVerifyPage() {
+        if (destroyed || done || verifyDialogShown) return;
+        final WebView wv = webView;
+        if (wv == null) return;
+        try {
+            wv.evaluateJavascript(VERIFY_CHECK_JS, new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    try {
+                        if (destroyed || done || verifyDialogShown) return;
+                        if ("true".equals(value)) {
+                            showVerifyDialog();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * fix42：把嗅探 WebView 弹出来给用户做验证。
+     * 平时嗅探 WebView 是脱离窗口的（fix34），用户看不见；验证页必须人
+     * 手点，弹一个 Dialog 把 WebView 装进去给用户看。弹窗期间暂停 45 秒
+     * 超时（用户要点验证，需要时间）；点“完成”后收回去、Cookie 落盘、
+     * 重新计时 45 秒继续嗅探；点“取消”或直接关掉就按失败处理。
+     * 点外面不消失——验证没做完就关掉等于放弃，必须明确点取消。
+     */
+    private void showVerifyDialog() {
+        if (destroyed || done || verifyDialogShown) return;
+        if (webView == null) return;
+        verifyDialogShown = true;
+        if (timeoutTask != null) {
+            handler.removeCallbacks(timeoutTask);
+            timeoutTask = null;
+        }
+        SpiderLog.log("native sniffer verify dialog show");
+        try {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (destroyed || done) return;
+                        if (webView == null) return;
+                        try {
+                            ViewGroup p = (ViewGroup) webView.getParent();
+                            if (p != null) p.removeView(webView);
+                        } catch (Throwable ignored) {
+                        }
+                        FrameLayout container = new FrameLayout(activity);
+                        int h = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.65);
+                        container.setLayoutParams(new ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, h));
+                        container.addView(webView, new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+                        verifyDialog = new AlertDialog.Builder(activity)
+                                .setTitle("请完成验证")
+                                .setView(container)
+                                .setPositiveButton("完成", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        onVerifyDone();
+                                    }
+                                })
+                                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        onVerifyCancel();
+                                    }
+                                })
+                                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                    @Override
+                                    public void onCancel(DialogInterface dialog) {
+                                        onVerifyCancel();
+                                    }
+                                })
+                                .create();
+                        verifyDialog.setCanceledOnTouchOutside(false);
+                        verifyDialog.show();
+                    } catch (Throwable e) {
+                        SpiderLog.log("native sniffer verify dialog fail " + e);
+                        // 弹窗弹不出来就当没验证过，恢复超时继续嗅探。
+                        verifyDialogShown = false;
+                        armTimeout();
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** fix42：用户点“完成”——收回 WebView、Cookie 落盘、重新计时继续嗅探。 */
+    private void onVerifyDone() {
+        verifyDialog = null;
+        try {
+            if (webView != null) {
+                ViewGroup p = (ViewGroup) webView.getParent();
+                if (p != null) p.removeView(webView);
+            }
+        } catch (Throwable ignored) {
+        }
+        // Cookie 落盘：验证拿到的通行 Cookie（如 cf_clearance）已经在
+        // CookieManager 里，flush 一下让爬虫的桥马上能读到；只记个数不记内容。
+        try {
+            SpiderCookieBridge.flush();
+            int n = SpiderCookieBridge.countCookies(sniffUrl);
+            SpiderLog.log("native sniffer verify done cookies=" + n);
+        } catch (Throwable ignored) {
+        }
+        // 验证后页面可能要跳转/重载，重新给 45 秒等媒体地址。
+        armTimeout();
+        // 挑战页有时验证完了不自动跳，带上刚拿到的通行 Cookie 重载一次
+        // 就能直接进正文页；已经在正文页的重载也无害。
+        try {
+            if (webView != null && !destroyed && !done) webView.reload();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** fix42：用户点“取消”或直接关掉——按失败处理。 */
+    private void onVerifyCancel() {
+        verifyDialog = null;
+        SpiderLog.log("native sniffer verify cancel");
+        if (destroyed || done) return;
+        done = true;
+        cleanupWebView();
+        postTimeout();
+    }
+
+    /** fix42：重新挂一个 45 秒超时（弹窗“完成”后、或弹窗弹不出来时用）。 */
+    private void armTimeout() {
+        if (destroyed || done) return;
+        if (timeoutTask != null) handler.removeCallbacks(timeoutTask);
+        timeoutTask = new Runnable() {
+            @Override
+            public void run() {
+                onTimeoutInner();
+            }
+        };
+        handler.postDelayed(timeoutTask, TIMEOUT_MS);
     }
 
     /** fix31 状态探针 JS：返回 JSON 字符串（Alpine/剧集链接/video/错误/可见性）。 */
@@ -452,6 +639,9 @@ public class SpiderSniffer {
             });
         } catch (Throwable ignored) {
         }
+        // fix42：探针时间点（6 秒/14 秒/30 秒）也查一次验证页——onPageFinished
+        // 可能不触发，挑战页是后来才跳出来的，这里能补上。
+        checkVerifyPage();
     }
 
     /** fix32：start() 后约 6 秒、约 14 秒和约 30 秒各跑一次探针（只排一次）。 */
@@ -488,6 +678,15 @@ public class SpiderSniffer {
         if (done || destroyed) return;
         if (!isMediaUrl(url)) return;
         done = true;
+        // fix42：嗅到地址就把 Cookie 落盘——解析页的 Cookie（可能含验证后
+        // 的通行 Cookie）已经在 CookieManager 里，flush 一下让爬虫的桥
+        // 马上能读到；只记个数不记内容。
+        try {
+            SpiderCookieBridge.flush();
+            int n = SpiderCookieBridge.countCookies(sniffUrl);
+            SpiderLog.log("native sniffer hit cookies=" + n);
+        } catch (Throwable ignored) {
+        }
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -516,6 +715,14 @@ public class SpiderSniffer {
 
     /** 停掉并销毁嗅探 WebView（主线程调；可重复调）。 */
     private void cleanupWebView() {
+        // fix42：验证弹窗还开着就先关掉（退出播放页、切集、超时都会走到这里）。
+        if (verifyDialog != null) {
+            try {
+                verifyDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            verifyDialog = null;
+        }
         if (timeoutTask != null) {
             handler.removeCallbacks(timeoutTask);
             timeoutTask = null;

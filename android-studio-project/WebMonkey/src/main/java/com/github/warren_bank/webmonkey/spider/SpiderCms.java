@@ -107,7 +107,24 @@ public class SpiderCms extends Spider {
             conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01");
             conn.setRequestProperty("Accept-Encoding", "identity");
             conn.setRequestProperty("Connection", "close");
+            // fix42 Cookie 桥：把 WebView 里该站的 Cookie 带上——源站弹人机
+            // 验证、用户在 WebView 里过了之后，通行 Cookie（如 cf_clearance）
+            // 就存在 WebView 的 CookieManager 里；不带上它，爬虫下一次请求
+            // 还是被挡，验证白过了。没有 Cookie 就跳过，不报错。
+            try {
+                String webCookie = SpiderCookieBridge.getCookieHeader(urlStr);
+                if (webCookie != null && webCookie.length() > 0) {
+                    conn.setRequestProperty("Cookie", webCookie);
+                }
+            } catch (Throwable ignored) {
+            }
             int code = conn.getResponseCode();
+            // fix42 Cookie 桥（反向）：响应里的 Set-Cookie 写回 WebView 的
+            // CookieManager，让 WebView 下次加载同一站时也能带上。
+            try {
+                SpiderCookieBridge.applySetCookieHeaders(urlStr, conn.getHeaderFields());
+            } catch (Throwable ignored) {
+            }
             in = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
             String body = "";
             if (in != null) {

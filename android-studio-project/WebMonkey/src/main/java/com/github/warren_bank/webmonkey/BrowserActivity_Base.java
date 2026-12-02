@@ -15,12 +15,14 @@ import at.pardus.android.webview.gm.run.WebViewGm;
 
 import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
@@ -194,6 +196,24 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
         in.setType("text/plain");
         in.putExtra(Intent.EXTRA_TEXT, url);
         startActivity(Intent.createChooser(in, "分享网址"));
+      }
+      return true;
+    } else if (item.getItemId() == R.id.menu_open_in_browser) {
+      // fix42：在系统浏览器中打开——顽固的人机验证退路。真 Chrome 里过
+      // 验证一般能成；但注意 Cookie 留在 Chrome 里、回不到本 App，
+      // 只能看，不能接着在 App 里用（要 Cookie 回流得走嗅探器的验证弹窗）。
+      String url = currentUrl();
+      if (url == null || url.length() == 0) {
+        Toast.makeText(this, "当前页没有网址", Toast.LENGTH_SHORT).show();
+      } else {
+        try {
+          Intent in = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+          startActivity(in);
+        } catch (ActivityNotFoundException e) {
+          Toast.makeText(this, "没有可用的浏览器", Toast.LENGTH_SHORT).show();
+        } catch (Throwable e) {
+          Toast.makeText(this, "打不开系统浏览器", Toast.LENGTH_SHORT).show();
+        }
       }
       return true;
     } else if (item.getItemId() == R.id.menu_update_scripts) {
