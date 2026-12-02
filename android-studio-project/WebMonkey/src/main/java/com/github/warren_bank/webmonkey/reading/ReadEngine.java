@@ -178,6 +178,40 @@ public class ReadEngine {
         }
     }
 
+    /** Legado <A,B> 分页语法：第 1 页用逗号前的部分，第 2 页起用逗号后的部分。
+     *  比如 /latest/<,index_{{page}}.html>：第 1 页 → /latest/，第 2 页 → /latest/index_2.html。
+     *  没逗号或没闭合的 <...> 不是这写法，保留原样（连尖括号一起），不炸。
+     *  搜索和发现都走 replaceUrlPlaceholders，所以两边都生效。 */
+    private static String applyPageBranch(String url, int page) {
+        if (url == null) return "";
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < url.length()) {
+            int lt = url.indexOf('<', i);
+            if (lt < 0) {
+                sb.append(url.substring(i));
+                break;
+            }
+            sb.append(url.substring(i, lt));
+            int gt = url.indexOf('>', lt + 1);
+            if (gt < 0) {
+                sb.append(url.substring(lt));
+                break;
+            }
+            String inside = url.substring(lt + 1, gt);
+            int comma = inside.indexOf(',');
+            if (comma < 0) {
+                sb.append(url.substring(i, gt + 1));
+            } else {
+                String a = inside.substring(0, comma);
+                String b = inside.substring(comma + 1);
+                sb.append(page <= 1 ? a : b);
+            }
+            i = gt + 1;
+        }
+        return sb.toString();
+    }
+
     /** URL 里的占位：{{key}} / {{searchKey}} / searchKey（URL 编码）、{{searchPage}} / {{page}} / searchPage；
      * 剩下的 {{...}} 是 JS 段（比如 {{cookie.removeCookie(source.getKey())}}），跑 Rhino，
      * 跑失败就替换成空串继续，不让一个 JS 段拖垮整次请求。 */
@@ -192,6 +226,9 @@ public class ReadEngine {
             enc = keyword == null ? "" : URLEncoder.encode(keyword, "UTF-8");
         }
         String out = urlPart;
+        // Legado <A,B> 分页语法：第 1 页用逗号前，第 2 页起用逗号后。先选分支，
+        // 再替换 {{page}}，这样 B 里的 {{page}} 才能换成页码。
+        out = applyPageBranch(out, page);
         out = out.replace("{{key}}", enc);
         out = out.replace("{{searchKey}}", enc);
         out = out.replace("searchKey", enc);
