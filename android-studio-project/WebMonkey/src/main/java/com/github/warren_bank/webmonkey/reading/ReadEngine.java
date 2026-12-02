@@ -84,16 +84,23 @@ public class ReadEngine {
             urlPart = spec.substring(0, comma).trim();
             optPart = spec.substring(comma + 1);
         }
-        String url = replaceUrlPlaceholders(urlPart, src, keyword, page);
+        // 先解析选项：method / body / charset / contentType。URL 里的关键词编码
+        // 要用源声明的 charset（比如 gb2312 的站，关键词也要按 gb2312 编码），
+        // 所以选项解析要放在 replaceUrlPlaceholders 之前。
         String method = "GET";
         String body = null;
-        String contentType = "application/json";
+        String reqCharset = "UTF-8"; // 请求用的 charset（源选项里声明的），别和后面响应解码的 charset 重名
+        String contentType = null; // 源明确写了才用；没写按 body 形式推断
         if (optPart != null) {
             try {
                 JSONObject opt = new JSONObject(optPart);
                 // 有的书源写 "method":"post" 小写，HttpURLConnection 只认大写，
                 // 不转就报 ProtocolException，整源搜不到。
                 method = opt.optString("method", "GET").trim().toUpperCase();
+                if (opt.has("charset")) {
+                    String c = opt.optString("charset", "").trim();
+                    if (c.length() > 0) reqCharset = c;
+                }
                 if (opt.has("body")) {
                     Object b = opt.get("body");
                     body = b instanceof JSONObject || b instanceof JSONArray ? b.toString() : String.valueOf(b);
@@ -103,6 +110,7 @@ public class ReadEngine {
             } catch (Throwable ignored) {
             }
         }
+        String url = replaceUrlPlaceholders(urlPart, src, keyword, page, reqCharset);
         // 很多书源的 searchUrl 是相对地址（/search.php?...），要按书源地址补全，
         // 否则 new URL 直接报 no protocol，整源搜不到。
         if (src != null) url = resolveUrl(src.url, url);
@@ -120,8 +128,23 @@ public class ReadEngine {
             applyHeader(src, conn);
             if ("POST".equalsIgnoreCase(method) && body != null) {
                 conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", contentType);
-                byte[] data = body.getBytes("UTF-8");
+                // Content-Type：源明确写了就用源的；没写时按 body 形式推断——
+                // JSON 体（{ 或 [ 开头）发 application/json，form 体（key=value）
+                // 发 application/x-www-form-urlencoded。以前默认 application/json，
+                // PHP 站不认，$_POST 是空的，搜不到东西。
+                String ct = contentType;
+                if (ct == null || ct.trim().length() == 0) {
+                    String t = body.trim();
+                    ct = (t.startsWith("{") || t.startsWith("[")) ? "application/json" : "application/x-www-form-urlencoded";
+                }
+                conn.setRequestProperty("Content-Type", ct);
+                // body 按源声明的 charset 编码（比如 gb2312），不支持的 charset 回退 UTF-8。
+                byte[] data;
+                try {
+                    data = body.getBytes(reqCharset);
+                } catch (Throwable e) {
+                    data = body.getBytes("UTF-8");
+                }
                 conn.setRequestProperty("Content-Length", String.valueOf(data.length));
                 OutputStream os = conn.getOutputStream();
                 os.write(data);
@@ -158,8 +181,16 @@ public class ReadEngine {
     /** URL 里的占位：{{key}} / {{searchKey}} / searchKey（URL 编码）、{{searchPage}} / {{page}} / searchPage；
      * 剩下的 {{...}} 是 JS 段（比如 {{cookie.removeCookie(source.getKey())}}），跑 Rhino，
      * 跑失败就替换成空串继续，不让一个 JS 段拖垮整次请求。 */
-    private static String replaceUrlPlaceholders(String urlPart, ReadSource src, String keyword, int page) throws Exception {
-        String enc = keyword == null ? "" : URLEncoder.encode(keyword, "UTF-8");
+    private static String replaceUrlPlaceholders(String urlPart, ReadSource src, String keyword, int page, String charset) throws Exception {
+        // 关键词在 URL 里要 URL 编码，按源声明的 charset 编（gb2312 的站要 gb2312 编码的关键词）；
+        // 不支持的 charset 回退 UTF-8。
+        String cs = (charset == null || charset.trim().length() == 0) ? "UTF-8" : charset.trim();
+        String enc;
+        try {
+            enc = keyword == null ? "" : URLEncoder.encode(keyword, cs);
+        } catch (Throwable e) {
+            enc = keyword == null ? "" : URLEncoder.encode(keyword, "UTF-8");
+        }
         String out = urlPart;
         out = out.replace("{{key}}", enc);
         out = out.replace("{{searchKey}}", enc);

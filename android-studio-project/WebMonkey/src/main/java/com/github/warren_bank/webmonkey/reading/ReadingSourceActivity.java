@@ -187,6 +187,29 @@ public class ReadingSourceActivity extends Activity {
         section.setLayoutParams(secLp);
         root.addView(section);
 
+        // fix46：操作提示（长按删除太隐蔽，用户没发现，跟收藏页 fix37 一样的问题）。
+        TextView opHint = new TextView(this);
+        opHint.setText("点一条：启用 / 停用；长按一条：复制书源 JSON / 删除");
+        opHint.setTextColor(ReadTheme.TEXT_SUB);
+        opHint.setTextSize(ReadTheme.SIZE_HINT);
+        LinearLayout.LayoutParams opHintLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        opHintLp.setMargins(dp(this, 4), 0, 0, dp(this, 8));
+        opHint.setLayoutParams(opHintLp);
+        root.addView(opHint);
+
+        // fix46：批量删除已停用的书源（不能用的源先点一下停用，再一键删掉）。
+        Button btnDeleteDisabled = ReadUi.primaryButton(this, "删除已停用的书源");
+        btnDeleteDisabled.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                deleteDisabledSources();
+            }
+        });
+        LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        delLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP_LARGE));
+        btnDeleteDisabled.setLayoutParams(delLp);
+        root.addView(btnDeleteDisabled);
+
         emptyView = ReadUi.emptyView(this, "还没有书源", "点上面导入一个，支持粘贴、本地文件、网络地址");
         emptyView.setVisibility(View.GONE);
         root.addView(emptyView);
@@ -292,6 +315,39 @@ public class ReadingSourceActivity extends Activity {
         boolean empty = sources.isEmpty();
         if (emptyView != null) emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
         if (listView != null) listView.setVisibility(empty ? View.GONE : View.VISIBLE);
+    }
+
+    /** fix46：批量删除已停用的书源。先数一下，0 个就不弹框；有就弹确认框，点了才删。 */
+    private void deleteDisabledSources() {
+        int count = 0;
+        for (int i = 0; i < sources.size(); i++) {
+            if (!sources.get(i).enabled) count++;
+        }
+        if (count == 0) {
+            Toast.makeText(this, "没有已停用的书源", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final int n = count;
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("删除已停用的书源")
+                .setMessage("将删除 " + n + " 个已停用的书源，删了就找不回来了")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        java.util.Iterator<ReadSource> it = sources.iterator();
+                        while (it.hasNext()) {
+                            if (!it.next().enabled) it.remove();
+                        }
+                        ReadStore.saveSources(ReadingSourceActivity.this, sources);
+                        refresh();
+                        SpiderLog.log("native reading source delete disabled count=" + n);
+                        Toast.makeText(ReadingSourceActivity.this, "已删除 " + n + " 个书源", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.show();
+        ReadUi.roundDialogWindow(dlg, this);
     }
 
     private void showImportDialog() {
