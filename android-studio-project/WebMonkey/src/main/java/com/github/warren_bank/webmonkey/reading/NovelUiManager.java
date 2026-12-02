@@ -161,6 +161,14 @@ public class NovelUiManager {
     private List<String> currentSegments = new ArrayList<>();
     private int currentSegmentIndex = 0;
 
+    // TTS 跟读：翻页后从屏幕中间那段开始读。滚动停稳 400ms 后同步一次，
+    // 正在播就停掉当前句、从新段起读；没在播只改下标，等点播放时从那读。
+    private Runnable ttsSyncRunnable = null;
+
+    // 预读下一章：切章时秒出。只缓存一章，章变了就失效。
+    private int prefetchedChapterIndex = -1;
+    private String prefetchedContent = null;
+
     // 动态存储文件名变量，避免本地与网络配置冲突
     private String settingsFileName;
     private String historyFileName;
@@ -518,7 +526,20 @@ public class NovelUiManager {
                     int targetIndex = 0;
                     if (startChapterIndex >= 0 && startChapterIndex < chapterList.size()) {
                         targetIndex = startChapterIndex;
+                        // 从书架“继续阅读”/点章节进来：如果是上次读到的那章，
+                        // 恢复章里上次读到的位置；点的是新章就从头读。
+                        // 以前这里直接 pendingScrollY = 0，章内位置全丢了，
+                        // 所以重开永远回章首（用户说的“没有记录看到哪里”）。
                         pendingScrollY = 0;
+                        if (historyMap.has(currentBookId)) {
+                            Object hObj = historyMap.opt(currentBookId);
+                            if (hObj instanceof JSONObject) {
+                                JSONObject h = (JSONObject) hObj;
+                                if (h.optInt("chapter", -1) == startChapterIndex) {
+                                    pendingScrollY = h.optInt("scrollY", 0);
+                                }
+                            }
+                        }
                     } else if (autoResume && historyMap.has(currentBookId)) {
                         Object obj = historyMap.opt(currentBookId);
                         if (obj instanceof JSONObject) {
@@ -555,6 +576,11 @@ public class NovelUiManager {
         currentChapterIndex = index;
         currentScrollY = pendingScrollY;
         saveHistory();
+        // 同步到书架：以前新阅读器从来不调 ReadStore.saveProgress，
+        // 书架“已读到第 N 章”一直是旧值，“继续阅读”也进错章。
+        // currentBookId 就是 book.bookUrl（ReadNovelSource.openReader 传的），
+        // 和 ReadStore 用的 key 一致。
+        try { ReadStore.saveProgress(mContext, currentBookId, index); } catch (Throwable ignored) {}
 
         INovelSource.Chapter chapter = chapterList.get(index);
         updateCollectionProgress(chapter.title);
@@ -565,24 +591,23 @@ public class NovelUiManager {
         showLoading(true);
         dismissTranslatePopup();
         if (readerText != null) readerText.setText("");
+
+        // 预读命中：直接用缓存，秒出，不走网络。
+        if (prefetchedChapterIndex == index && prefetchedContent != null) {
+            final String cached = prefetchedContent;
+            prefetchedChapterIndex = -1;
+            prefetchedContent = null;
+            renderChapterContent(chapter, cached);
+            return;
+        }
+        // 换到别的章了，旧的预读作废。
+        prefetchedChapterIndex = -1;
+        prefetchedContent = null;
+
         mSource.getChapterContent(currentBookId, chapter.id, new INovelSource.Callback<String>() {
             @Override
             public void onSuccess(String content) {
-                mHandler.post(() -> {
-                    processSegments(content);
-
-                    if (isBilingual) {
-                        translateCurrentSegments(() -> {
-                            renderText(chapter.title);
-                            showLoading(false);
-                            if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
-                        });
-                    } else {
-                        renderText(chapter.title);
-                        showLoading(false);
-                        if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
-                    }
-                });
+                mHandler.post(() -> renderChapterContent(chapter, content));
             }
 
             @Override
@@ -590,6 +615,25 @@ public class NovelUiManager {
                 mHandler.post(() -> showLoading(false));
             }
         });
+    }
+
+    /** 章内容渲染（缓存命中和网络拉到都走这里）：分段、渲染、预读下一章。 */
+    private void renderChapterContent(final INovelSource.Chapter chapter, String content) {
+        processSegments(content);
+
+        if (isBilingual) {
+            translateCurrentSegments(() -> {
+                renderText(chapter.title);
+                showLoading(false);
+                if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
+                prefetchNextChapter();
+            });
+        } else {
+            renderText(chapter.title);
+            showLoading(false);
+            if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
+            prefetchNextChapter();
+        }
     }
 
     private void toggleBilingual() {
@@ -1014,6 +1058,10 @@ public class NovelUiManager {
             @Override
             public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
                 currentScrollY = scrollY;
+                // 朗读中用户翻页：停稳 400ms 后从停下的那页中间段起读。
+                // 朗读自己的跟读滚动（highlightCurrentSegment）也会触发这里，
+                // 但那时中间段就是当前段，下标不变，不会重起。
+                if (isAutoReading && scrollY != oldScrollY) scheduleTTSSync();
                 if (scrollY > 100 && !isAutoReading && loadingBar != null && !loadingBar.isShown()) {
                     View child = readerScroll.getChildAt(0);
                     if (child != null && scrollY + readerScroll.getHeight() >= child.getHeight() - 50) {
@@ -1173,7 +1221,80 @@ public class NovelUiManager {
             }
         } catch (Exception e) {}
         isAutoReading = true;
-        hideMenus(); updateTTSUI(); readNextSegment();
+        hideMenus(); updateTTSUI();
+        // 点播放就从当前屏幕中间那段起读，而不是从上次停的那句接着读。
+        syncTTSPositionToScreen();
+        readNextSegment();
+    }
+
+    /**
+     * TTS 跟读：找到屏幕中间那段，把 currentSegmentIndex 指过去。
+     * 返回 true 表示下标变了（需要重起朗读），false 表示本来就在那段。
+     * 用 Layout 把屏幕中点的 Y 换算成字符偏移，再在 segmentRanges 里找
+     * 包含这个偏移的段。找不到（还没排版好）返回 false。
+     */
+    private boolean syncTTSPositionToScreen() {
+        if (readerText == null || readerScroll == null) return false;
+        if (currentSegments.isEmpty() || segmentRanges.isEmpty()) return false;
+        try {
+            Layout layout = readerText.getLayout();
+            if (layout == null) return false;
+            int midY = readerScroll.getScrollY() + readerScroll.getHeight() / 2;
+            int line = layout.getLineForVertical(midY);
+            int offset = layout.getLineStart(line);
+            int idx = -1;
+            for (int i = 0; i < segmentRanges.size() && i < currentSegments.size(); i++) {
+                int[] r = segmentRanges.get(i);
+                if (r != null && offset >= r[0] && offset < r[1]) { idx = i; break; }
+            }
+            if (idx < 0) return false;
+            if (idx == currentSegmentIndex) return false;
+            currentSegmentIndex = idx;
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 滚动停稳后同步一次 TTS 位置（防抖 400ms）：用户翻页停下，
+     *  朗读就从停下的那页中间段起读。下标没变就不重起。 */
+    private void scheduleTTSSync() {
+        if (mHandler == null) return;
+        if (ttsSyncRunnable != null) mHandler.removeCallbacks(ttsSyncRunnable);
+        ttsSyncRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (!isAutoReading || tts == null) return;
+                if (syncTTSPositionToScreen()) {
+                    try { tts.stop(); } catch (Throwable ignored) {}
+                    readNextSegment();
+                }
+            }
+        };
+        mHandler.postDelayed(ttsSyncRunnable, 400);
+    }
+
+    /** 预读下一章：本章渲染完后在后台拉下一章，缓存起来；
+     *  切到下一章时直接用缓存，秒出。只预读一章，失败了也不影响正常读。 */
+    private void prefetchNextChapter() {
+        if (mSource == null || currentBookId == null) return;
+        int next = currentChapterIndex + 1;
+        if (next < 0 || next >= chapterList.size()) return;
+        if (prefetchedChapterIndex == next && prefetchedContent != null) return;
+        final int wantIndex = next;
+        final String wantId = chapterList.get(next).id;
+        mSource.getChapterContent(currentBookId, wantId, new INovelSource.Callback<String>() {
+            @Override
+            public void onSuccess(String content) {
+                // 期间用户要是跳到别章了，这份缓存就作废。
+                if (wantIndex == currentChapterIndex + 1 && content != null && content.length() > 0) {
+                    prefetchedChapterIndex = wantIndex;
+                    prefetchedContent = content;
+                }
+            }
+            @Override
+            public void onError(String msg) {}
+        });
     }
 
     private void readNextSegment() {
@@ -1202,7 +1323,11 @@ public class NovelUiManager {
         int[] r = segmentRanges.get(currentSegmentIndex);
         currentHighlightSpan = new BackgroundColorSpan(0x33D32F2F);
         readerSpannable.setSpan(currentHighlightSpan, r[0], r[1], Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        readerText.setText(readerSpannable);
+        // 提速：以前这里每句都调一次 readerText.setText(readerSpannable)，
+        // 整章重排版一次，听几千章的书越听越卡、甚至崩掉重起。
+        // readerSpannable 就是 TextView 正在显示的那份文本，改 span
+        // 它自己会重画，只 invalidate 就够了，不用重排版。
+        readerText.invalidate();
         // 把当前句滚到屏幕中间
         final int start = r[0];
         readerText.post(new Runnable() {
@@ -1251,6 +1376,10 @@ public class NovelUiManager {
         if (!isReaderActive && wrapper == null && mReaderDialog == null) return;
 
         saveHistory();
+        // 预读缓存作废，下本书/下次打开重新预读。
+        prefetchedChapterIndex = -1;
+        prefetchedContent = null;
+        if (mHandler != null && ttsSyncRunnable != null) mHandler.removeCallbacks(ttsSyncRunnable);
         if (mHandler != null) mHandler.removeCallbacksAndMessages(null);
         shutdownTTS();
 
@@ -1507,16 +1636,27 @@ public class NovelUiManager {
 
     private void updateSideMenu() {
         if (chapterListView != null) {
-            chapterAdapter = new ArrayAdapter<INovelSource.Chapter>(mContext, android.R.layout.simple_list_item_1, displayedChapterList) {
-                @Override
-                public View getView(int position, View convertView, ViewGroup parent) {
-                    TextView tv = (TextView) super.getView(position, convertView, parent);
-                    tv.setTextColor(Color.BLACK);
-                    tv.setPadding(dpToPx(getContext(), 20), dpToPx(getContext(), 15), 0, dpToPx(getContext(), 15));
-                    return tv;
-                }
-            };
-            chapterListView.setAdapter(chapterAdapter);
+            // 几千章的书：以前每次刷新目录都 new 一个 ArrayAdapter，
+            // 反复建几千行的适配器又卡又占内存。现在只建一次，之后只
+            // notifyDataSetChanged（数据还是同一份 displayedChapterList）。
+            // 注意 ListView 每次打开阅读器都会重建（createSideMenu 里
+            // new ListView），所以每次都要确认当前这个 ListView 挂上了
+            // 适配器，没挂就挂上，光 notify 是不够的。
+            if (chapterAdapter == null) {
+                chapterAdapter = new ArrayAdapter<INovelSource.Chapter>(mContext, android.R.layout.simple_list_item_1, displayedChapterList) {
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        TextView tv = (TextView) super.getView(position, convertView, parent);
+                        tv.setTextColor(Color.BLACK);
+                        tv.setPadding(dpToPx(getContext(), 20), dpToPx(getContext(), 15), 0, dpToPx(getContext(), 15));
+                        return tv;
+                    }
+                };
+            }
+            if (chapterListView.getAdapter() != chapterAdapter) {
+                chapterListView.setAdapter(chapterAdapter);
+            }
+            chapterAdapter.notifyDataSetChanged();
         }
         updateBookMeta();
     }

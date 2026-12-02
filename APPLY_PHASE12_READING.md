@@ -779,3 +779,57 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
     不然长按没人知道。
 - 校验：阅读包 + MainTabs + BrowserBookmarks + BrowserBookmarkActivity
   真 javac 全过。
+
+## 2026-12-02 fix38：阅读器进度 + TTS 跟读 + 提速 + 预读 + 防崩（step 4 另做）
+- 用户：先不要改 step 4（等会一起改）；另提阅读器几处问题，一起解决：
+  看小说不记录看到哪里（原始 java 有记录）、TTS 翻页后应从翻到那页
+  的中间段落开始读、优化加快反应速度、预读下一集切集秒出、几千章
+  的书听小说时程序会崩然后重起。
+- 进度（两处根因）：
+  (1) 新阅读器从来不调 ReadStore.saveProgress（只有旧 ReadBookActivity
+  调），书架“已读到第 N 章”一直是旧值，“继续阅读”也进错章。
+  已在 loadChapter 里调 ReadStore.saveProgress(mContext, currentBookId,
+  index)；currentBookId 就是 book.bookUrl（ReadNovelSource.openReader
+  传的），和 ReadStore 用的 key 一致。
+  (2) fetchChapterList 里 startChapterIndex 有值时直接 pendingScrollY=0，
+  把章内位置全丢了，重开永远回章首。已改：startChapterIndex 和
+  historyMap 里存的那章一致时恢复存的 scrollY，点新章才从头读。
+  （historyMap 本身一直存 {chapter, scrollY}，存没坏，是读的时候丢了。）
+- TTS 跟读：新 syncTTSPositionToScreen()——用 Layout 把屏幕中点的 Y
+  换算成字符偏移，再在 segmentRanges 里找包含它的段，把
+  currentSegmentIndex 指过去。点播放（startTTS）时先同步一次，从
+  当前屏幕中间段起读；朗读中滚动时 onScrollChange 调 scheduleTTSSync()
+  防抖 400ms，停稳后下标变了就停掉当前句、从新段起读。朗读自己的
+  跟读滚动也会触发这里，但那时中间段就是当前段，下标不变，不重起。
+- 提速：highlightCurrentSegment 以前每句都调一次
+  readerText.setText(readerSpannable)，整章重排版一次，听几千章
+  越听越卡、甚至崩掉重起。改成只改 span + readerText.invalidate()，
+  readerSpannable 就是 TextView 正在显示的那份文本，改 span 它自己
+  会重画，不用重排版。
+- 预读下一章：本章渲染完调 prefetchNextChapter()，后台拉下一章缓存
+  起来（只缓存一章）；切到下一章时命中缓存直接渲染，秒出，不走网络。
+  换到别的章旧缓存作废；closeReader 时清掉。loadChapter 抽出
+  renderChapterContent()，缓存命中和网络拉到都走它。
+- 防崩（几千章）：目录 updateSideMenu 以前每次刷新都 new 一个
+  ArrayAdapter，几千行反复建又卡又占内存。改成只建一次、之后
+  notifyDataSetChanged；注意 ListView 每次打开阅读器都会重建，
+  所以每次都要确认当前 ListView 挂上了适配器（getAdapter() !=
+  chapterAdapter 就 setAdapter）。加上面的高亮提速，听几千章的
+  主因（每句整章重排版）已去掉。没有崩溃日志，无法定位到某一个
+  具体异常；若还崩，把 Download/spider-debug.txt 发来再看。
+- 视频预取下一集：两个播放器都做了。本集开始播后，后台调
+  api.playerContent 把下一集的播放地址先取好缓存（PlayInfo）；
+  切到下一集时命中缓存直接播，秒出。原生 SpiderPlayerActivity：
+  只缓存直链（parse==0），parse==1 不缓存走正常流程；MPV
+  SpiderMpvPlayerActivity：缓存 PlayInfo，切集时照常走
+  playCandidateUrl，直链直接播、parse==1 该嗅探还嗅探。
+  换到别的集旧缓存作废；取失败不影响，下次正常取。
+- 清单：pack_reading.sh 加 SpiderPlayerActivity.java、
+  SpiderMpvPlayerActivity.java（36 个文件）。step 4（fix38 原计划）
+  按用户要求另做，不捆这次。
+- 校验：阅读包 + MainTabs + BrowserBookmarks + BrowserBookmarkActivity
+  真 javac 全过；grep：ReadStore.saveProgress 调用 1 处、
+  syncTTSPositionToScreen 3 处、prefetchNextChapter 3 处、
+  renderChapterContent 3 处、setText(readerSpannable) 只剩注释 1 处、
+  两播放器 prefetch 各 9 处。播放器单机编不过是缺 Gradle 才有的
+  东西（catvod/gson/R 类），以 GitHub Actions 为准。
