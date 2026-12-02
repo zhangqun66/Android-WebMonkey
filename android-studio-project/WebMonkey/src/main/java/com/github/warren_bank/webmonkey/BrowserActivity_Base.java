@@ -5,6 +5,7 @@ import com.github.warren_bank.webmonkey.file_input.InputFileHelper;
 import com.github.warren_bank.webmonkey.settings.SettingsActivity;
 import com.github.warren_bank.webmonkey.spider.SpiderTheme;
 
+import com.github.warren_bank.webmonkey.aiwrite.AiSourceWriter;
 import com.github.warren_bank.webmonkey.settings.WebViewSettingsMgr;
 import com.github.warren_bank.webmonkey.util.BackupRestoreHelper;
 import com.github.warren_bank.webmonkey.util.SaveFileHelper;
@@ -41,6 +42,10 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
 
   // 顶部标签栏（setContentView 里建的），进小窗时要藏起来只留网页。
   private LinearLayout tabBarView;
+
+  // AI 写源（fix43）：菜单“AI 写源”打开，底部浮出写源面板；懒建，
+  // 第一次点菜单时才建（那时 scriptBrowser 已有）。
+  private AiSourceWriter aiSourceWriter;
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
@@ -247,11 +252,31 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
         try { enterPictureInPictureMode(); } catch (Throwable ignored) {}
       }
       return true;
+    } else if (item.getItemId() == R.id.menu_ai_writer) {
+      // AI 写源（fix43）：底部浮出写源面板，当前页就是分析页。
+      toggleAiWriter();
+      return true;
     } else if (item.getItemId() == R.id.menu_exit) {
       exit();
       return true;
     } else {
       return super.onOptionsItemSelected(item);
+    }
+  }
+
+  /** AI 写源面板开关（fix43）。 */
+  private void toggleAiWriter() {
+    try {
+      if (aiSourceWriter == null) {
+        if (scriptBrowser == null || scriptBrowser.getWebView() == null) {
+          Toast.makeText(this, "浏览器还没准备好", Toast.LENGTH_SHORT).show();
+          return;
+        }
+        aiSourceWriter = new AiSourceWriter(this, scriptBrowser.getWebView());
+      }
+      aiSourceWriter.togglePanel();
+    } catch (Throwable e) {
+      Toast.makeText(this, "AI 写源打开失败", Toast.LENGTH_SHORT).show();
     }
   }
 

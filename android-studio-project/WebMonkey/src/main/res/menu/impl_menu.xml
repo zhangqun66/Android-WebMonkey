@@ -34,6 +34,10 @@
         android:title="@string/menu_open_in_browser">
     </item>
     <item
+        android:id="@+id/menu_ai_writer"
+        android:title="@string/menu_ai_writer">
+    </item>
+    <item
         android:id="@+id/menu_update_scripts"
         android:title="@string/menu_update_scripts">
     </item>
