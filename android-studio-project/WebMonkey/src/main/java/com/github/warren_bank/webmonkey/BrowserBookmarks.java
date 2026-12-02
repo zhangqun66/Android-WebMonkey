@@ -89,4 +89,19 @@ public final class BrowserBookmarks {
         for (Bookmark b : load(ctx)) if (b.url.equals(url)) return true;
         return false;
     }
+
+    /** 按原网址找到并替换（标题和网址都能改）。 */
+    public static void update(Context ctx, String oldUrl, String newTitle, String newUrl) {
+        if (oldUrl == null) return;
+        if (newUrl == null || newUrl.length() == 0) return;
+        if (newTitle == null || newTitle.length() == 0) newTitle = newUrl;
+        List<Bookmark> list = load(ctx);
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).url.equals(oldUrl)) {
+                list.set(i, new Bookmark(newTitle, newUrl, list.get(i).time));
+                break;
+            }
+        }
+        save(ctx, list);
+    }
 }

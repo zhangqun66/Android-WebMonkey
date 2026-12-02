@@ -213,6 +213,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 本集实际要播的地址（解析后；parse==1 时这里先是解析链接，嗅探出真地址后再换成它）。
     private String currentPlayUrl = "";
     private Map<String, String> playHeaders = new HashMap<String, String>();
+    // 预取下一集：本集开始播后，在后台把下一集的播放地址先取好缓存起来，
+    // 切到下一集时直接用缓存，秒播。缓存的是 PlayInfo（url/parse/headers），
+    // 切集时照常走 playCandidateUrl，直链直接播、parse==1 该嗅探还嗅探。
+    private int prefetchedEpIndex = -1;
+    private SpiderHelper.PlayInfo prefetchedPlayInfo = null;
 
     private boolean surfaceReady = false;
     private boolean mpvReady = false;
@@ -617,12 +622,46 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             // 第 7 期 fix7：parse==1 不再直接跳过——先看地址本身是不是
                             // 媒体，是就直接播；不是就启动内置 WebView 嗅探出真地址再播。
                             playCandidateUrl(info.url, info.parse);
+                            // 本集开始播了，后台把下一集的地址先取好，切集时秒播。
+                            prefetchNextEpisode();
                         }
                     });
                 } catch (final Throwable e) {
                     SpiderLog.log("native mpvplayer resolve fail: " + e);
                     postResolveFail("取播放地址失败：" + e.getMessage());
                 }
+            }
+        }).start();
+    }
+
+    /** 预取下一集的播放地址：本集开始播后在后台取好缓存起来。
+     *  缓存 PlayInfo（url/parse/headers），切集时照常走 playCandidateUrl，
+     *  直链直接播、parse==1 该嗅探还嗅探。取失败了也不影响，下次正常取。 */
+    private void prefetchNextEpisode() {
+        if (eps == null || eps.isEmpty() || epIndex < 0 || epIndex + 1 >= eps.size()) return;
+        final int nextIndex = epIndex + 1;
+        if (prefetchedEpIndex == nextIndex && prefetchedPlayInfo != null) return;
+        SpiderHelper.Episode nextEp = eps.get(nextIndex);
+        if (nextEp == null || nextEp.url == null || nextEp.url.length() == 0) return;
+        final String nextEpUrl = nextEp.url;
+        final String nextSiteKey = siteKey;
+        final String nextFlag = flag;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    SiteApi api = SpiderHelper.getApi(SpiderMpvPlayerActivity.this);
+                    if (api == null) return;
+                    String json = api.playerContent(nextSiteKey, nextFlag, nextEpUrl, "[]");
+                    SpiderHelper.PlayInfo info = SpiderHelper.parsePlay(json);
+                    // 期间用户要是切到别的集了，这份缓存就作废。
+                    if (info != null && info.url != null && info.url.length() > 0
+                            && nextIndex == epIndex + 1) {
+                        prefetchedEpIndex = nextIndex;
+                        prefetchedPlayInfo = info;
+                        SpiderLog.log("native mpvplayer prefetch next ep=" + nextIndex + " ok");
+                    }
+                } catch (Throwable ignored) {}
             }
         }).start();
     }
@@ -1749,7 +1788,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         playEpisode(epIndex + 1);
     }
 
-    /** 跳到指定集：和 playNext 同一条路（换集 → 重新取播放地址 → 播）。 */
+    /** 跳到指定集：和 playNext 同一条路（换集 → 重新取播放地址 → 播）。
+     *  预取命中：要切的集正好是刚预取好的下一集，直接用缓存的地址，
+     *  照常走 playCandidateUrl（直链直接播、parse==1 该嗅探还嗅探），秒播。 */
     private void playEpisode(int index) {
         if (resolving) return;
         if (eps == null || eps.size() == 0) {
@@ -1774,6 +1815,24 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         updateTitle();
         renderEpsGrid();
         SpiderLog.log("native mpvplayer jump idx=" + index + " ep=" + epName);
+        // 预取命中：直接用缓存的地址，照常走 playCandidateUrl。
+        if (prefetchedEpIndex == index && prefetchedPlayInfo != null
+                && prefetchedPlayInfo.url != null && prefetchedPlayInfo.url.length() > 0) {
+            SpiderHelper.PlayInfo info = prefetchedPlayInfo;
+            prefetchedEpIndex = -1;
+            prefetchedPlayInfo = null;
+            playHeaders = info.headers == null
+                    ? new HashMap<String, String>() : info.headers;
+            epUrl = ep.url;
+            currentPlayUrl = info.url;
+            retrySniffed = false;
+            playCandidateUrl(info.url, info.parse);
+            prefetchNextEpisode();
+            return;
+        }
+        // 换到别的集了，旧的预取作废。
+        prefetchedEpIndex = -1;
+        prefetchedPlayInfo = null;
         resolveEpisode(ep.url, index);
     }
 

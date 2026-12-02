@@ -79,6 +79,11 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private String playUrl = "";
     private Map<String, String> playHeaders = new HashMap<String, String>();
     private int parseFlag = 0;
+    // 预取下一集：本集开始播后，在后台把下一集的播放地址先取好缓存起来，
+    // 切到下一集时直接用缓存，秒播。只缓存直链（parse==0），需要解析
+    // 的（parse==1）不缓存，走正常取地址流程。
+    private int prefetchedEpIndex = -1;
+    private SpiderHelper.PlayInfo prefetchedPlayInfo = null;
     private int videoW = 0;
     private int videoH = 0;
     private int adjustRetries = 0;
@@ -616,6 +621,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                                 return;
                             }
                             startPlayer(info.url, info.headers);
+                            // 本集开始播了，后台把下一集的地址先取好，切集时秒播。
+                            prefetchNextEpisode();
                         }
                     });
                 } catch (final Throwable e) {
@@ -627,6 +634,37 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                         }
                     });
                 }
+            }
+        }).start();
+    }
+
+    /** 预取下一集的播放地址：本集开始播后在后台取好缓存起来。
+     *  只缓存直链（parse==0）；需要解析的（parse==1）不缓存，
+     *  切集时走正常流程。取失败了也不影响，就是下次正常取。 */
+    private void prefetchNextEpisode() {
+        if (eps == null || eps.isEmpty() || epIndex < 0 || epIndex + 1 >= eps.size()) return;
+        final int nextIndex = epIndex + 1;
+        if (prefetchedEpIndex == nextIndex && prefetchedPlayInfo != null) return;
+        final String nextEpUrl = eps.get(nextIndex).url;
+        if (nextEpUrl == null || nextEpUrl.length() == 0) return;
+        final String nextSiteKey = siteKey;
+        final String nextFlag = flag;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    SiteApi api = SpiderHelper.getApi(SpiderPlayerActivity.this);
+                    if (api == null) return;
+                    String json = api.playerContent(nextSiteKey, nextFlag, nextEpUrl, "[]");
+                    SpiderHelper.PlayInfo info = SpiderHelper.parsePlay(json);
+                    // 期间用户要是切到别的集了，这份缓存就作废。
+                    if (info != null && info.url != null && info.url.length() > 0
+                            && info.parse == 0 && nextIndex == epIndex + 1) {
+                        prefetchedEpIndex = nextIndex;
+                        prefetchedPlayInfo = info;
+                        SpiderLog.log("native player prefetch next ep=" + nextIndex + " ok");
+                    }
+                } catch (Throwable ignored) {}
             }
         }).start();
     }
@@ -1110,7 +1148,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     }
 
     /** 跳到指定集：和 playNext 同一条路（停后台 → 换集 → 重新取播放地址 → 播），
-     * 只是目标集由调用方定（下一集 / 选集抽屉里点的那集）。 */
+     * 只是目标集由调用方定（下一集 / 选集抽屉里点的那集）。
+     * 预取命中：要切的集正好是刚预取好的下一集，直接用缓存的地址秒播，
+     * 不走 loadPlayUrl 的网络取地址。 */
     private void playEpisode(int index) {
         if (eps == null || eps.isEmpty() || index < 0 || index >= eps.size()) {
             Toast.makeText(this, "没有这一集", Toast.LENGTH_SHORT).show();
@@ -1129,6 +1169,24 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         updateTitleViews();
         btnPlay.setText("播放");
         SpiderLog.log("native player jump idx=" + epIndex + " ep=" + epName);
+        // 预取命中：直接用缓存的地址秒播。
+        if (prefetchedEpIndex == index && prefetchedPlayInfo != null
+                && prefetchedPlayInfo.url != null && prefetchedPlayInfo.url.length() > 0) {
+            SpiderHelper.PlayInfo info = prefetchedPlayInfo;
+            prefetchedEpIndex = -1;
+            prefetchedPlayInfo = null;
+            playUrl = info.url;
+            playHeaders = info.headers;
+            parseFlag = info.parse;
+            updateTitleViews();
+            tvSub.setText("来源：" + flag + "　·　直链播放");
+            startPlayer(info.url, info.headers);
+            prefetchNextEpisode();
+            return;
+        }
+        // 换到别的集了，旧的预取作废。
+        prefetchedEpIndex = -1;
+        prefetchedPlayInfo = null;
         loadPlayUrl();
     }
 

@@ -80,6 +80,17 @@ public class BrowserBookmarkActivity extends Activity {
         head.addView(tvCount);
         root.addView(head);
 
+        // 提示：长按才能看到编辑/删除，不写出来没人知道。
+        TextView tvHint = new TextView(this);
+        tvHint.setText("长按一条：打开 / 编辑 / 复制网址 / 删除");
+        tvHint.setTextSize(12);
+        tvHint.setTextColor(theme.textSub);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hintLp.setMargins(0, dp(this, 4), 0, 0);
+        tvHint.setLayoutParams(hintLp);
+        root.addView(tvHint);
+
         tvEmpty = new TextView(this);
         tvEmpty.setText("还没有收藏\n在浏览器里打开网页，点菜单“收藏当前页”就能加进来。");
         tvEmpty.setTextSize(14);
@@ -116,12 +127,14 @@ public class BrowserBookmarkActivity extends Activity {
                 final BrowserBookmarks.Bookmark b = bookmarks.get(position);
                 new AlertDialog.Builder(BrowserBookmarkActivity.this)
                         .setTitle(b.title)
-                        .setItems(new String[]{"打开", "复制网址", "删除"}, new DialogInterface.OnClickListener() {
+                        .setItems(new String[]{"打开", "编辑", "复制网址", "删除"}, new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 if (which == 0) {
                                     openBookmark(b.url);
                                 } else if (which == 1) {
+                                    showEditDialog(b);
+                                } else if (which == 2) {
                                     copyText(b.url);
                                     Toast.makeText(BrowserBookmarkActivity.this, "网址已复制", Toast.LENGTH_SHORT).show();
                                 } else {
@@ -160,6 +173,49 @@ public class BrowserBookmarkActivity extends Activity {
         } catch (Throwable e) {
             Toast.makeText(this, "打不开这个网址", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /** 编辑收藏：标题和网址都能改，网址不能为空。 */
+    private void showEditDialog(final BrowserBookmarks.Bookmark b) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int p = dp(this, 16);
+        form.setPadding(p, p, p, p);
+        final android.widget.EditText etTitle = new android.widget.EditText(this);
+        etTitle.setText(b.title);
+        etTitle.setHint("标题");
+        etTitle.setTextColor(theme.text);
+        etTitle.setHintTextColor(theme.textSub);
+        form.addView(etTitle);
+        final android.widget.EditText etUrl = new android.widget.EditText(this);
+        etUrl.setText(b.url);
+        etUrl.setHint("网址");
+        etUrl.setTextColor(theme.text);
+        etUrl.setHintTextColor(theme.textSub);
+        LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        urlLp.setMargins(0, dp(this, 12), 0, 0);
+        etUrl.setLayoutParams(urlLp);
+        form.addView(etUrl);
+        new AlertDialog.Builder(this)
+                .setTitle("编辑收藏")
+                .setView(form)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String t = etTitle.getText().toString().trim();
+                        String u = etUrl.getText().toString().trim();
+                        if (u.length() == 0) {
+                            Toast.makeText(BrowserBookmarkActivity.this, "网址不能为空", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        BrowserBookmarks.update(BrowserBookmarkActivity.this, b.url, t, u);
+                        refresh();
+                        Toast.makeText(BrowserBookmarkActivity.this, "已保存", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void copyText(String s) {
