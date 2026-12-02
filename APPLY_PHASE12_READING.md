@@ -833,3 +833,14 @@ fix27 构建：第一次推上去 run 46712919913 失败（只跑了 31 秒，�
   renderChapterContent 3 处、setText(readerSpannable) 只剩注释 1 处、
   两播放器 prefetch 各 9 处。播放器单机编不过是缺 Gradle 才有的
   东西（catvod/gson/R 类），以 GitHub Actions 为准。
+
+## 2026-12-02 fix39：收藏管理页顶栏被系统状态栏盖住
+- 用户：收藏管理页占用了顶部系统状态栏。
+- 根因：BrowserBookmarkActivity 是全屏无标题栏的，根布局顶部只留
+  了 16dp 内边距，状态栏本身约 24dp 高，顶栏“‹ 返回 收藏管理”
+  那行就被状态栏（时间/电量那行）盖住了。
+- 已改：新增 statusBarHeight()（读系统 status_bar_height，读不到
+  退回 24dp），根布局顶部内边距改成 16dp + 状态栏高度。
+- 清单：只改 BrowserBookmarkActivity.java 一个文件（pack 里已有它）。
+- 校验：阅读包 + MainTabs + BrowserBookmarks + BrowserBookmarkActivity
+  真 javac 全过；grep：statusBarHeight 2 处（定义 + 调用）。

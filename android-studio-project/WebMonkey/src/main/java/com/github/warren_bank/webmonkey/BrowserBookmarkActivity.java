@@ -41,6 +41,16 @@ public class BrowserBookmarkActivity extends Activity {
         return (int) (v * a.getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** 系统状态栏高度（px）。收藏管理页是全屏无标题栏的，顶部要留出这段，
+     * 不然“‹ 返回 收藏管理”那行会被状态栏（时间/电量那行）盖住。 */
+    private static int statusBarHeight(Activity a) {
+        try {
+            int id = a.getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (id > 0) return a.getResources().getDimensionPixelSize(id);
+        } catch (Throwable ignored) {}
+        return dp(a, 24);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -51,7 +61,8 @@ public class BrowserBookmarkActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(theme.bg);
         int pad = dp(this, 16);
-        root.setPadding(pad, pad, pad, pad);
+        // 顶部多留一个状态栏高度，不然顶栏会被系统状态栏盖住。
+        root.setPadding(pad, pad + statusBarHeight(this), pad, pad);
 
         // 顶栏：返回 + 标题 + 数量
         LinearLayout head = new LinearLayout(this);
