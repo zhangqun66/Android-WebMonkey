@@ -16,6 +16,19 @@ import org.json.JSONObject;
  * 规则字符串本身可能是 JSON 对象，也可能是 JSON 字符串（Legado 允许两种），
  * 这里两种都接受。不支持的写法（@js:、login、webJs、Rhino 脚本等）由
  * ReadEngine 在运行时直接报错并记日志，不静默失败。
+ *
+ * fix48 第二阶段第一批补的字段（GAPS.md §4 A9/A1/A10/A11、§1 A1）：
+ *   bookUrlPattern / jsLib / enabledCookieJar / concurrentRate / enabledExplore
+ *   customOrder / weight / respondTime / lastUpdateTime / coverDecodeJs / charset
+ *   exploreScreen / ruleReview / eventListener / customButton
+ *   variableComment / bookSourceComment
+ * 本阶段只做字段解析与原样透传（fromJson/toJson），不做这些字段驱动的行为
+ * （concurrentRate 限流、exploreScreen 筛选、eventListener/customButton UI 等
+ * 都是后续批次的事）。toJson 全量写回，避免源导入后经 ReadStore 保存再读
+ * 就把字段“洗掉”。
+ * exploreScreen / ruleReview / eventListener / customButton 在源 JSON 里
+ * 可能是对象、数组、字符串或布尔值，这里用 Object 成员存原始 JSON 值
+ * （JSONObject / JSONArray / String / Boolean / Number），toJson 时原样写回。
  */
 public class ReadSource {
     public String url = "";
@@ -34,6 +47,27 @@ public class ReadSource {
     public JSONObject ruleToc;
     public JSONObject ruleContent;
     public JSONObject ruleExplore;
+
+    // ---- fix48 第一批新增字段 ----
+    public String bookUrlPattern = "";
+    public String jsLib = "";
+    public boolean enabledCookieJar = true;
+    public String concurrentRate = "";
+    public boolean enabledExplore = true;
+    public int customOrder = 0;
+    public int weight = 0;
+    public long respondTime = 0;
+    public long lastUpdateTime = 0;
+    public String coverDecodeJs = "";
+    /** 源声明的 charset：请求编码用它；响应无声明 charset 时的解码兜底（GAPS.md §1 A1）。 */
+    public String charset = "";
+    /** 原始 JSON 值原样保留：JSONObject / JSONArray / String / Boolean / Number。 */
+    public Object exploreScreen;
+    public Object ruleReview;
+    public Object eventListener;
+    public Object customButton;
+    public String variableComment = "";
+    public String bookSourceComment = "";
 
     public static ReadSource fromJson(JSONObject o) {
         ReadSource s = new ReadSource();
@@ -54,7 +88,34 @@ public class ReadSource {
         s.ruleToc = asRuleObject(o.opt("ruleToc"));
         s.ruleContent = asRuleObject(o.opt("ruleContent"));
         s.ruleExplore = asRuleObject(o.opt("ruleExplore"));
+        // ---- fix48 第一批新增字段（缺失时给 Legado 的默认值） ----
+        s.bookUrlPattern = o.optString("bookUrlPattern", "");
+        s.jsLib = o.optString("jsLib", "");
+        s.enabledCookieJar = o.optBoolean("enabledCookieJar", true);
+        s.concurrentRate = o.optString("concurrentRate", "");
+        s.enabledExplore = o.optBoolean("enabledExplore", true);
+        s.customOrder = o.optInt("customOrder", 0);
+        s.weight = o.optInt("weight", 0);
+        s.respondTime = o.optLong("respondTime", 0);
+        s.lastUpdateTime = o.optLong("lastUpdateTime", 0);
+        s.coverDecodeJs = o.optString("coverDecodeJs", "");
+        s.charset = o.optString("charset", "");
+        s.exploreScreen = rawJsonValue(o.opt("exploreScreen"));
+        s.ruleReview = rawJsonValue(o.opt("ruleReview"));
+        s.eventListener = rawJsonValue(o.opt("eventListener"));
+        s.customButton = rawJsonValue(o.opt("customButton"));
+        s.variableComment = o.optString("variableComment", "");
+        s.bookSourceComment = o.optString("bookSourceComment", "");
         return s;
+    }
+
+    /**
+     * 取原始 JSON 值原样保留：JSONObject / JSONArray / String / Boolean / Number
+     * 直接返回；JSONObject.NULL 与 null 一律返回 null（toJson 时不写）。
+     */
+    public static Object rawJsonValue(Object v) {
+        if (v == null || JSONObject.NULL.equals(v)) return null;
+        return v;
     }
 
     /** 规则可能是 JSONObject，也可能是 JSON 字符串。 */
@@ -95,6 +156,24 @@ public class ReadSource {
             if (ruleToc != null) o.put("ruleToc", ruleToc);
             if (ruleContent != null) o.put("ruleContent", ruleContent);
             if (ruleExplore != null) o.put("ruleExplore", ruleExplore);
+            // ---- fix48 第一批新增字段：全量写回，防“洗源” ----
+            o.put("bookUrlPattern", bookUrlPattern);
+            o.put("jsLib", jsLib);
+            o.put("enabledCookieJar", enabledCookieJar);
+            o.put("concurrentRate", concurrentRate);
+            o.put("enabledExplore", enabledExplore);
+            o.put("customOrder", customOrder);
+            o.put("weight", weight);
+            o.put("respondTime", respondTime);
+            o.put("lastUpdateTime", lastUpdateTime);
+            o.put("coverDecodeJs", coverDecodeJs);
+            o.put("charset", charset);
+            if (exploreScreen != null) o.put("exploreScreen", exploreScreen);
+            if (ruleReview != null) o.put("ruleReview", ruleReview);
+            if (eventListener != null) o.put("eventListener", eventListener);
+            if (customButton != null) o.put("customButton", customButton);
+            o.put("variableComment", variableComment);
+            o.put("bookSourceComment", bookSourceComment);
         } catch (Throwable ignored) {
         }
         return o;

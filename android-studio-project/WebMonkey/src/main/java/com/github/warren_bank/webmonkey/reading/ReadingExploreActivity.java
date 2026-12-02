@@ -24,7 +24,9 @@ import java.util.List;
 /**
  * ReadingExploreActivity：发现（分类浏览）。三级：有发现功能的书源 → 该书源的
  * 分类（exploreUrl 里 “分类名::地址” 或 JSON 对象）→ 该分类的书列表（带封面）。
- * 点一本进详情页。没有 exploreUrl / ruleExplore 的书源不出现在这里。
+ * 点一本进详情页。没有 exploreUrl、或被作者关掉发现（enabledExplore=false）
+ * 的书源不出现在这里；没有 ruleExplore 的源仍可出现（引擎批已让 explore()
+ * 在 ruleExplore==null 时回退搜索规则，见 G-6.2/A37）。
  *
  * 外观走 ReadTheme 浅色暖纸主题：书源/分类是卡片行，书单页顶部是横向可滑的
  * 分类 chip 栏（选中主色底），书行复用卡片式 ReadBookAdapter。
@@ -215,13 +217,17 @@ public class ReadingExploreActivity extends Activity {
         for (int i = 0; i < all.size(); i++) {
             ReadSource s = all.get(i);
             if (!s.enabled) continue;
-            if (s.exploreUrl != null && s.exploreUrl.trim().length() > 0 && s.ruleExplore != null) {
+            // A11：被作者关掉发现的源（enabledExplore=false，默认 true）不出现在发现页。
+            if (!s.enabledExplore) continue;
+            // A37：不再要求 ruleExplore 非空（引擎批已让 explore() 在
+            // ruleExplore==null 时回退搜索规则）；只保留 exploreUrl 非空的判断。
+            if (s.exploreUrl != null && s.exploreUrl.trim().length() > 0) {
                 exploreSources.add(s);
                 labels.add(s.name);
             }
         }
         if (labels.isEmpty()) {
-            tvStatus.setText("没有带发现功能的书源：要书源里有 exploreUrl 和 ruleExplore 才行");
+            tvStatus.setText("没有带发现功能的书源：要书源里有 exploreUrl 才行");
         } else {
             tvStatus.setText("共 " + labels.size() + " 个书源支持分类浏览");
         }
