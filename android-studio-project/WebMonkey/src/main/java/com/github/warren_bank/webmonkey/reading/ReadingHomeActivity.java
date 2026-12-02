@@ -62,9 +62,13 @@ public class ReadingHomeActivity extends Activity {
         // 看起来像个背景框，不沾满屏幕。内容另外包一层 content 再留边距。
         int pad = dp(this, ReadTheme.PAD_PAGE);
 
-        // 顶部标签栏（浏览/影视/阅读），当前页是“阅读”
+        // 顶部标签栏（浏览/影视/阅读），当前页是“阅读”。
+        // fix41：背景用页面底 BG（#080808）不是卡片 CARD（#141416）。
+        // 以前传 CARD，标签栏是一条比页面浅的色带，放在近黑页面上像个方框；
+        // 影视/浏览器都传 topBg（跟下面一个色），阅读这边跟页面底同色才融进去，
+        // 下面那条 1dp 分割线还在，照样分得清。
         root.addView(MainTabs.buildTabBar(this, MainTabs.TAB_READING,
-                ReadTheme.CARD, ReadTheme.TEXT, ReadTheme.TEXT_SUB, ReadTheme.ACCENT, ReadTheme.BORDER));
+                ReadTheme.BG, ReadTheme.TEXT, ReadTheme.TEXT_SUB, ReadTheme.ACCENT, ReadTheme.BORDER));
 
         // 内容区：留 16dp 边距，沾满标签栏下面剩下的空间
         LinearLayout content = new LinearLayout(this);
