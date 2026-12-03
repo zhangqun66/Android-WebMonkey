@@ -366,6 +366,13 @@ public class SpiderDetailActivity extends Activity {
             buttons.add(b);
         }
         addFlowButtons(epsBox, buttons);
+        // fix58：详情页刚打开还没播，只预取第 1 集和第 2 集的头部（下标 0、1），
+        // 点开就立刻起播；再往后的集等进了播放页、窗口滑过去再说。
+        // 换线路切到别的源时也一样（只预取这个源的前两集）。
+        try {
+            SpiderEpisodePrefetch.prefetchDetailHeads(this, siteKey, src.from, src.eps);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void addFlowButtons(LinearLayout parent, List<Button> buttons) {

@@ -234,6 +234,13 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 切集时照常走 playCandidateUrl，直链直接播、parse==1 该嗅探还嗅探。
     private int prefetchedEpIndex = -1;
     private SpiderHelper.PlayInfo prefetchedPlayInfo = null;
+    // fix58：分集头部中继。currentLoadUrl = 实际交给 loadfile 的地址（中继地址或源地址）；
+    // currentPlayUrl 还是源地址（重试嗅探、歌词文件名都用它，别动）。
+    // relayActive = 正在播本地中继地址；relayBypass = 这集中继已失败过一次，
+    // 别再绕回中继（防循环）；换集时清零。
+    private String currentLoadUrl = "";
+    private boolean relayActive = false;
+    private boolean relayBypass = false;
 
     private boolean surfaceReady = false;
     private boolean mpvReady = false;
@@ -621,6 +628,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                                     ? new HashMap<String, String>() : info.headers;
                             epUrl = targetEpUrl;
                             epIndex = targetIndex;
+                            // fix58：新一集，中继失败标志清零（上一集的中继失败不影响这集）。
+                            relayBypass = false;
                             currentPlayUrl = info.url;
                             notePlayLyrics(info);
                             notePlayLines(info);
@@ -642,6 +651,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             playCandidateUrl(info.url, info.parse);
                             // 本集开始播了，后台把下一集的地址先取好，切集时秒播。
                             prefetchNextEpisode();
+                            // fix58：滑动窗口也跟着滑到新一集（下一集、下下集、再往后一集）。
+                            updateHeadWindow();
                         }
                     });
                 } catch (final Throwable e) {
@@ -750,6 +761,37 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }).start();
     }
 
+    /**
+     * fix58：算出实际交给 loadfile 的地址。这集头部已缓存好、且属于正在播的
+     * 这个媒体地址（meta 里记的媒体 md5 对得上，切音质换了地址就对不上），
+     * 就返回本地中继地址；否则返回源地址原样。只记日志，不弹错。
+     * relayBypass 为真（这集中继已失败过一次）时直接走源地址，防循环。
+     */
+    private String resolveLoadUrl(String mediaUrl) {
+        relayActive = false;
+        if (relayBypass) return mediaUrl;
+        if (mediaUrl == null || mediaUrl.length() == 0) return mediaUrl;
+        if (SpiderEpisodePrefetch.isPlaylistUrl(mediaUrl)) return mediaUrl;
+        try {
+            String relay = SpiderEpisodePrefetch.relayUrlFor(
+                    this, siteKey, epUrl, mediaUrl, playHeaders);
+            if (relay != null && relay.length() > 0) {
+                relayActive = true;
+                return relay;
+            }
+        } catch (Throwable ignored) {
+        }
+        return mediaUrl;
+    }
+
+    /** fix58：把头部预取窗口滑到当前集（下一集、下下集、再往后一集）。 */
+    private void updateHeadWindow() {
+        try {
+            SpiderEpisodePrefetch.updateWindow(this, siteKey, flag, eps, epIndex);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void postResolveFail(final String reason) {
         runOnUiThread(new Runnable() {
             @Override
@@ -781,6 +823,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 直接播、不嗅探；只有 parse==1 且地址本身不是媒体地址时才启动嗅探。
         if (parse == 0 || SpiderSniffer.isMediaUrl(url)) {
             currentPlayUrl = url;
+            // fix58：这集头部已缓存好就播本地中继地址（先吃本地头部立刻起播，
+            // 剩下的字节中继从源地址边下边吐）；没缓存好就直接走源地址。
+            // currentPlayUrl 保持源地址不变（重试嗅探和歌词文件名都用它）。
+            currentLoadUrl = resolveLoadUrl(url);
             setButtonsEnabled(true);
             if (mpv == null) {
                 // 第一集：先解析、再建 MPV（header 要在 init 前设进去）。
@@ -794,7 +840,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     fileLoaded = false;
                     paused = false;
                     updatePlayBtn();
-                    mpv.command(new String[]{"loadfile", currentPlayUrl});
+                    mpv.command(new String[]{"loadfile", currentLoadUrl});
                 } catch (Throwable e) {
                     SpiderLog.log("native mpvplayer fail loadfile " + e);
                     dumpMpvLog();
@@ -1029,6 +1075,25 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     if (reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR) {
                         SpiderLog.log("native mpvplayer fail end file error=" + error);
                         dumpMpvLog();
+                        // fix58：正在播本地中继地址时失败，先退回源地址直接播一次
+                        //（中继服务挂了 / 头部文件没了都可能）；源地址也失败再走
+                        // 下面原有的嗅探重试。只退一次，relayBypass 防循环。
+                        if (relayActive && !relayBypass && currentPlayUrl != null
+                                && currentPlayUrl.length() > 0) {
+                            relayBypass = true;
+                            relayActive = false;
+                            final String srcUrl = currentPlayUrl;
+                            SpiderLog.log("native prefetch relay fail, fallback to source");
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!destroyed && !isFinishing()) {
+                                        playCandidateUrl(srcUrl, 0);
+                                    }
+                                }
+                            });
+                            return;
+                        }
                         // 第 7 期 fix8：第一次失败先不弹框，启动一次嗅探重试
                         //（嗅探会抓浏览器实际请求头，合并进 header 再试一次）；
                         // 嗅不到或第二次失败再弹框。最多重试一次，不循环。
@@ -1190,7 +1255,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // 就从头重播。切集时 fileLoaded 已在换地址前置 false，不受影响。
         if (fileLoaded) return;
         try {
-            mpv.command(new String[]{"loadfile", currentPlayUrl});
+            // fix58：第一次起播也走中继地址（currentLoadUrl 在 playCandidateUrl
+            // 里已经算好；这里没算好时回退到源地址，不影响旧行为）。
+            String loadUrl = currentLoadUrl == null || currentLoadUrl.length() == 0
+                    ? currentPlayUrl : currentLoadUrl;
+            mpv.command(new String[]{"loadfile", loadUrl});
         } catch (Throwable e) {
             SpiderLog.log("native mpvplayer fail loadfile " + e);
             dumpMpvLog();
@@ -2002,6 +2071,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
         epName = ep.name == null ? "" : ep.name;
         epIndex = index;
+        // fix58：换集了，中继失败标志清零（上一集的中继失败不影响这集）。
+        relayBypass = false;
         updateTitle();
         renderEpsGrid();
         SpiderLog.log("native mpvplayer jump idx=" + index + " ep=" + epName);
@@ -2020,6 +2091,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             retrySniffed = false;
             playCandidateUrl(info.url, info.parse);
             prefetchNextEpisode();
+            // fix58：滑动窗口也跟着滑到新一集。
+            updateHeadWindow();
             return;
         }
         // 换到别的集了，旧的预取作废。
@@ -3304,6 +3377,15 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     protected void onDestroy() {
         // fix16（B）：记一次销毁时的 finishing，下轮日志定回调顺序。
         SpiderLog.log("native mpvplayer onDestroy finishing=" + isFinishing());
+        // fix58：退出播放，停掉无用的预取线程，清掉本集的中继登记。
+        try {
+            SpiderEpisodePrefetch.cancelAll();
+        } catch (Throwable ignored) {
+        }
+        try {
+            SpiderEpisodePrefetch.unregisterRelay(siteKey, epUrl);
+        } catch (Throwable ignored) {
+        }
         // 第 8 期：进度轮询和自动隐藏的 Handler 必须在这里撤掉，不许泄漏。
         handler.removeCallbacks(progressUpdater);
         handler.removeCallbacks(hideControlsRunnable);

@@ -87,6 +87,10 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     // 的（parse==1）不缓存，走正常取地址流程。
     private int prefetchedEpIndex = -1;
     private SpiderHelper.PlayInfo prefetchedPlayInfo = null;
+    // fix58：分集头部中继。relayActive = 正在播本地中继地址（不是源地址）；
+    // relayBypass = 这集中继已失败过一次，别再绕回中继（防循环）；换集时清零。
+    private boolean relayActive = false;
+    private boolean relayBypass = false;
     private int videoW = 0;
     private int videoH = 0;
     private int adjustRetries = 0;
@@ -631,6 +635,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                             playUrl = info.url;
                             playHeaders = info.headers;
                             parseFlag = info.parse;
+                            // fix58：新一集，中继失败标志清零（上一集的中继失败不影响这集）。
+                            relayBypass = false;
                             updateTitleViews();
                             tvSub.setText("来源：" + flag + "　·　"
                                     + (info.parse == 1 ? "需解析后播放" : "直链播放"));
@@ -650,6 +656,8 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                             startPlayer(info.url, info.headers);
                             // 本集开始播了，后台把下一集的地址先取好，切集时秒播。
                             prefetchNextEpisode();
+                            // fix58：滑动窗口也跟着滑到新一集（下一集、下下集、再往后一集）。
+                            updateHeadWindow();
                         }
                     });
                 } catch (final Throwable e) {
@@ -696,6 +704,14 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
         }).start();
     }
 
+    /** fix58：把头部预取窗口滑到当前集（下一集、下下集、再往后一集）。 */
+    private void updateHeadWindow() {
+        try {
+            SpiderEpisodePrefetch.updateWindow(this, siteKey, flag, eps, epIndex);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void postError(String msg, String detail) {
         progress.setVisibility(View.GONE);
         tvError.setText(msg + (detail.length() > 0 ? "\n" + detail : ""));
@@ -718,7 +734,26 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                     .build();
             player.setAudioAttributes(attr);
             if (headers == null) headers = new HashMap<String, String>();
-            player.setDataSource(this, Uri.parse(url), headers);
+            // fix58：这集头部已缓存好就播本地中继地址（先吃本地头部立刻起播，
+            // 剩下的字节中继从源地址边下边吐）；中继是本机地址，不用带源站 header。
+            // 没缓存好就直接走源地址。relayActive 记下来，出错时好退回源地址。
+            String loadUrl = url;
+            Map<String, String> loadHeaders = headers;
+            relayActive = false;
+            if (!relayBypass && url != null && url.length() > 0
+                    && !SpiderEpisodePrefetch.isPlaylistUrl(url)) {
+                try {
+                    String relay = SpiderEpisodePrefetch.relayUrlFor(
+                            this, siteKey, epUrl, url, headers);
+                    if (relay != null && relay.length() > 0) {
+                        loadUrl = relay;
+                        loadHeaders = new HashMap<String, String>();
+                        relayActive = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            player.setDataSource(this, Uri.parse(loadUrl), loadHeaders);
             player.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override
                 public void onPrepared(MediaPlayer mp) {
@@ -767,6 +802,16 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                     SpiderLog.log("native player error what=" + what + " extra=" + extra);
                     prepared = false;
                     handler.removeCallbacks(progressUpdater);
+                    // fix58：正在播本地中继地址时失败，先退回源地址直接播一次
+                    //（中继服务挂了 / 头部文件没了都可能）；源地址也失败再弹错。
+                    // 只退一次，relayBypass 防循环。
+                    if (relayActive && !relayBypass && playUrl != null && playUrl.length() > 0) {
+                        relayBypass = true;
+                        relayActive = false;
+                        SpiderLog.log("native prefetch relay fail, fallback to source");
+                        startPlayer(playUrl, playHeaders);
+                        return true;
+                    }
                     postError("播放失败（" + what + "/" + extra + "），试试外部播放器", "");
                     return true;
                 }
@@ -1205,10 +1250,14 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
             playUrl = info.url;
             playHeaders = info.headers;
             parseFlag = info.parse;
+            // fix58：新一集，中继失败标志清零。
+            relayBypass = false;
             updateTitleViews();
             tvSub.setText("来源：" + flag + "　·　直链播放");
             startPlayer(info.url, info.headers);
             prefetchNextEpisode();
+            // fix58：滑动窗口也跟着滑到新一集。
+            updateHeadWindow();
             return;
         }
         // 换到别的集了，旧的预取作废。
@@ -1286,6 +1335,15 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        // fix58：退出播放，停掉无用的预取线程，清掉本集的中继登记。
+        try {
+            SpiderEpisodePrefetch.cancelAll();
+        } catch (Throwable ignored) {
+        }
+        try {
+            SpiderEpisodePrefetch.unregisterRelay(siteKey, epUrl);
+        } catch (Throwable ignored) {
+        }
         handler.removeCallbacks(progressUpdater);
         handler.removeCallbacks(bgHandoverChecker);
         handler.removeCallbacks(prepareTimeout);
