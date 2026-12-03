@@ -880,6 +880,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             // layoutSurfaceToVideoAspect() 会把 surface 本身按视频比例定尺寸，
             // 这里再加一道保险，两处一起保证画面不变形。
             mpv.setOptionString("keepaspect", "yes");
+            // fix56：纯音频（无视频轨）时也强制开视频输出。MPV 的字幕是画在
+            // 视频帧上的，没有 VO，字幕轨就算加进去了也无处显示（fix55 真机
+            // 日志：Subs sid=1 已选中、video=eof，画面就是没词）。force-window
+            // 只影响无视频轨的文件（有视频的本来就会开窗口），在 init() 前
+            // 设才生效。
+            mpv.setOptionString("force-window", "yes");
             // fix12：建 MPV 时就按保存的比例档位设选项（4:3/16:9/全框），
             // 不然每次进播放页都要先播一会儿自动比例、再被档位纠过来。
             applyAspectModeAtInit();
@@ -952,14 +958,21 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         }
                         if (w == null || w.length() == 0 || "?".equals(w) || "0".equals(w)) {
                             SpiderLog.log("native mpvplayer video no video track w=" + w);
-                            runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    Toast.makeText(SpiderMpvPlayerActivity.this,
-                                            "MPV 已开播但没有视频画面（可能是视频格式问题）",
-                                            Toast.LENGTH_LONG).show();
-                                }
-                            });
+                            // fix56：纯音频且有歌词——force-window 已在 init 时打开，
+                            // VO 会画黑帧+字幕；记一行方便确认这条路走了。有歌词
+                            // 时不弹“没有视频画面”提示（那是音乐，不是视频格式问题）。
+                            if (hasLyrics()) {
+                                SpiderLog.log("native mpvplayer force window for audio lyrics");
+                            } else {
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        Toast.makeText(SpiderMpvPlayerActivity.this,
+                                                "MPV 已开播但没有视频画面（可能是视频格式问题）",
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
                         }
                         setButtonsEnabled(true);
                         // 第 8 期：开播了，播放按钮同步成“暂停”，控制条重新计时 4 秒隐藏。
@@ -972,7 +985,13 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                                 applyVideoAspect();
                                 // 第 11 期 fix9：纯音频（没有视频轨）显示封面图，
                                 // 有视频画面就藏起来；切集时每次 FILE_LOADED 都重算。
+                                // fix56：纯音频且有歌词时不显示封面——ivCover 盖在
+                                // surface 上面（MATCH_PARENT），封面图会挡住 VO 画
+                                // 在 surface 上的字幕；藏起来让黑底+歌词露出来。
+                                // 没歌词时照旧显示封面。
                                 if (videoW > 0 && videoH > 0) {
+                                    hideCover();
+                                } else if (hasLyrics()) {
                                     hideCover();
                                 } else {
                                     showCover();
@@ -1875,6 +1894,16 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             lp.gravity = Gravity.CENTER;
             surfaceView.setLayoutParams(lp);
         }
+    }
+
+    /**
+     * fix56：当前这集有没有歌词字幕（内联 lrc 转的本地 SRT，或外挂 subs）。
+     * 纯音频时用它决定：记 force-window 日志、藏封面让字幕露出来、
+     * 不弹“没有视频画面”的提示。
+     */
+    private boolean hasLyrics() {
+        return (currentLrcSrtPath != null && currentLrcSrtPath.length() > 0)
+                || (currentSubsUrl != null && currentSubsUrl.length() > 0);
     }
 
     /**
