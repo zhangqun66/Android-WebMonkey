@@ -31,10 +31,10 @@ import java.util.Map;
  * 都是 App 自带的，不再依赖运行时加载的任何 jar（远程 jar、bb.jar、sojar.jar
  * 都不再是 JsServer 的来源）。PyServer 也搬进来了，但 App 的 py 源走 Chaquopy
  *（PyExternalSpider 进程内跑），不走 8082，所以 WmServerManager 启动时不拉 PyServer。
- * 注意：WmPyServer 已随源码搬进项目，但 WmServerManager 启动时不拉它——
- * App 的 py 源走 Chaquopy（PyExternalSpider 进程内跑，见 SpiderPython），
- * 不走 8082。8082 只服务 jar 自己的 Ui（py_agg）和 csp_PY 的 py 模式，
- * 当前加载的配置里没有 csp_PY，所以没起。以后要起只要调 WmPyServer.start(ctx)。
+ * 注意：fix63 只搬进来、没起（App 的 py 源走 Chaquopy 进程内跑，见 SpiderPython）。
+ * fix72 起：WmServerManager.start 里 safeStart("PyServer", () -> WmPyServer.start(ctx))，
+ * 和 JsServer 并排，App 启动时 8082 就在听。8082 服务 jar 自己的 Ui（py_agg）和
+ * csp_PY 的 py 模式、以及外部调 API 的调用方；App 自己的 py 源仍走 Chaquopy，不走 8082。
  */
 public class WmPyServer {
     // fix63：从 Init.java 拷过来的常量（原 Init.BIND_RETRY_MAX / BIND_RETRY_DELAY_MS）。

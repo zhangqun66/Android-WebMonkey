@@ -34,9 +34,10 @@ package com.github.warren_bank.webmonkey.spider;
  *   ?set_home=KEY / ?site=KEY（调沙盒自己的 jar 里的源）。
  *
  * 启动：App.onCreate 里后台线程调 WmServerManager.start(app)，只起一次
- *（SERVICE_BOOTED 守卫）。起 JarApiServer + SjblApiServer + WmJsServer（8083）；
- * WmPyServer（8082）不拉——App 的 py 源走 Chaquopy（PyExternalSpider 进程内跑），
- * 不走 8082（见 WmPyServer 的注释）。
+ *（SERVICE_BOOTED 守卫）。起 JarApiServer + SjblApiServer + WmJsServer（8083）
+ * + WmPyServer（8082，fix72 起）。App 的 py 源本身仍走 Chaquopy
+ *（PyExternalSpider 进程内跑）；8082 是给外部/API 调用方用的（jar 的 Ui、
+ * csp_PY 的 py 模式），和进程内跑源不冲突。
  * 注意：网关绑 0.0.0.0（原版就是如此），局域网内别的设备也能调 18080/18088，
  * 不要在不可信的网络下长期开着；要只绑本机把 HttpGateway.LOOPBACK_ONLY 改 true。
  */
@@ -112,7 +113,8 @@ public class WmServerManager {
     // 调的（jar 里的 Init.init 或 TVBox 加载 ServerManager 这个 Spider 类）；
     // 固化进 App 之后由 App.onCreate 在后台线程调一次（SERVICE_BOOTED 守卫，
     // 重复调是 no-op）。启动 JarApiServer（18080）+ SjblApiServer（18088）+
-    // WmJsServer（8083）；WmPyServer（8082）不拉（见 WmPyServer 的注释）。
+    // WmJsServer（8083）+ WmPyServer（8082，fix72 起；App 的 py 源仍走 Chaquopy
+    // 进程内跑，8082 只给外部/API 调用方用）。
     // 不再调 ObfuscationRegistry（TVBox 宿主探测，WebMonkey 没有 TVBox 宿主类），
     // 不再按 extend 载沙盒配置（App 启动时没有 extend；沙盒走 18088 的 ?load_config）。
     private static volatile android.app.Application sApp;
@@ -133,10 +135,15 @@ public class WmServerManager {
         safeStart("JarApiServer", JarApiServer::start);
         safeStart("SjblApiServer", () -> SjblApiServer.start(context));
         safeStart("JsServer", () -> WmJsServer.start(context));
+        // fix72：PyServer（8082）也在这里起，和 JsServer 并排。
+        // WmPyServer.start 自带 isRunning/starting 单飞标志、异步起线程，
+        // 重复调是 no-op；它用反射复用 SpiderPython 已预启动的 Chaquopy，
+        // 不另起 Python 运行时，和进程内跑 py 源（WmPySpider）不冲突。
+        safeStart("PyServer", () -> WmPyServer.start(context));
         GatewayLog.log("[boot] 启动结果: Jar=" + JarApiServer.isStarted()
                 + " Sjbl=" + SjblApiServer.isStarted()
                 + " Js=" + WmJsServer.isRunning()
-                + " Py=not-started(WebMonkey py 源走 Chaquopy)");
+                + " Py=" + (WmPyServer.isRunning() || WmPyServer.isStarting()));
     }
 
     private static boolean safeStart(String name, Runnable starter) {
