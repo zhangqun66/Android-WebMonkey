@@ -169,6 +169,17 @@ public class NovelUiManager {
     private int prefetchedChapterIndex = -1;
     private String prefetchedContent = null;
 
+    // 防乱翻页（点按翻页连跳多章）：
+    // 换章进行中：换章请求发出后、新章渲染完之前，nextChapter/prevChapter 不再响应，
+    //   否则一次点按里滑到底监听 + 点按处理各调一次 nextChapter，连跳两章。
+    private boolean isChapterLoading = false;
+    // 滑到底自动换章：每章只触发一次。smoothScrollBy 动画期间 onScrollChange
+    //   会连续回调很多次，没有这个守卫会把 nextChapter() 连发多次、连跳多章。
+    private int autoNextFiredForChapter = -1;
+    // 章加载序号：换章是异步拉内容，旧章的回调晚到时不渲染（否则显示的章和
+    //   currentChapterIndex 对不上，内容错章）。
+    private int chapterLoadSeq = 0;
+
     // 动态存储文件名变量，避免本地与网络配置冲突
     private String settingsFileName;
     private String historyFileName;
@@ -574,6 +585,9 @@ public class NovelUiManager {
     private void loadChapter(int index) {
         if (index < 0 || index >= chapterList.size()) return;
         currentChapterIndex = index;
+        autoNextFiredForChapter = -1; // 新章：滑到底自动换章可再触发一次
+        isChapterLoading = true;
+        final int seq = ++chapterLoadSeq;
         currentScrollY = pendingScrollY;
         saveHistory();
         // 同步到书架：以前新阅读器从来不调 ReadStore.saveProgress，
@@ -607,12 +621,19 @@ public class NovelUiManager {
         mSource.getChapterContent(currentBookId, chapter.id, new INovelSource.Callback<String>() {
             @Override
             public void onSuccess(String content) {
-                mHandler.post(() -> renderChapterContent(chapter, content));
+                mHandler.post(() -> {
+                    if (seq != chapterLoadSeq) return; // 已被更新的换章取代，旧回调不渲染
+                    renderChapterContent(chapter, content);
+                });
             }
 
             @Override
             public void onError(String msg) {
-                mHandler.post(() -> showLoading(false));
+                mHandler.post(() -> {
+                    if (seq != chapterLoadSeq) return;
+                    isChapterLoading = false;
+                    showLoading(false);
+                });
             }
         });
     }
@@ -625,12 +646,14 @@ public class NovelUiManager {
             translateCurrentSegments(() -> {
                 renderText(chapter.title);
                 showLoading(false);
+                isChapterLoading = false;
                 if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
                 prefetchNextChapter();
             });
         } else {
             renderText(chapter.title);
             showLoading(false);
+            isChapterLoading = false;
             if (isAutoReading) mHandler.postDelayed(() -> startTTS(), 500);
             prefetchNextChapter();
         }
@@ -961,6 +984,7 @@ public class NovelUiManager {
     }
 
     private void prevChapter() {
+        if (isChapterLoading) return; // 换章进行中，忽略重复触发
         if (currentChapterIndex > 0) {
             pendingScrollY = 0;
             loadChapter(currentChapterIndex - 1);
@@ -968,6 +992,7 @@ public class NovelUiManager {
     }
 
     private void nextChapter() {
+        if (isChapterLoading) return; // 换章进行中，忽略重复触发
         if (currentChapterIndex < chapterList.size() - 1) {
             pendingScrollY = 0;
             loadChapter(currentChapterIndex + 1);
@@ -1062,9 +1087,18 @@ public class NovelUiManager {
                 // 朗读自己的跟读滚动（highlightCurrentSegment）也会触发这里，
                 // 但那时中间段就是当前段，下标不变，不会重起。
                 if (isAutoReading && scrollY != oldScrollY) scheduleTTSSync();
-                if (scrollY > 100 && !isAutoReading && loadingBar != null && !loadingBar.isShown()) {
+                // 防乱翻页：smoothScrollBy 动画期间这里会连续回调很多次，
+                // 且换章时文本先清空、子视图变矮，旧 scrollY 会让“到底”条件
+                // 一直成立。四个守卫缺一不可：
+                //   往下滚才触发（换章清空文本时 scrollY 是往回收的）、
+                //   本章只触发一次、换章进行中不触发、尊重自动下一章开关。
+                if (isAutoLoadNextChapter && scrollY > 100 && scrollY > oldScrollY
+                        && !isAutoReading && !isChapterLoading
+                        && autoNextFiredForChapter != currentChapterIndex
+                        && loadingBar != null && !loadingBar.isShown()) {
                     View child = readerScroll.getChildAt(0);
                     if (child != null && scrollY + readerScroll.getHeight() >= child.getHeight() - 50) {
+                        autoNextFiredForChapter = currentChapterIndex;
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
