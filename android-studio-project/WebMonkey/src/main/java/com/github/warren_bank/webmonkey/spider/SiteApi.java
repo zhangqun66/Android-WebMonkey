@@ -127,7 +127,7 @@ public class SiteApi {
         // 直接读文件跑（WmPySpider 读文件 → Chaquopy，WmJsSpider 读文件 →
         // QuickJS），和系统（jar）是两回事，所以这里直接 new 内置类 + init，
         // 照常进 spiders 缓存，跳过下面全部 jar 逻辑（不 resolve、不 load、
-        // 不 initGuardJar、不起 SpiderJsServer）。远程精简 jar 里没有
+        // 不 initJar、不起 SpiderJsServer）。远程精简 jar 里没有
         // PyExternalSpider 也不影响本地文件。
         // JSON 站仍走下面 jar 流程，一字不动，缺类就按系统原样抛错，不兜底
         // （fix66 的 fallback 已随 fix64 回退删掉，不要再加回来）。
@@ -149,7 +149,7 @@ public class SiteApi {
         // 做——getSpider 只在后台调，别在主线程调。
         // fix64：fix63 的 SiteApi 是按原版基线改的，漏了 fix62 这行，解压 fix63 后
         // 远程 jar 下载被整段盖掉（21:34 日志：无 download/cache 行、直接 jar not found）。
-        // 本轮把 fix62 的 resolve 和 fix63 的 initGuardJar 合进同一版。
+        // 本轮把 fix62 的 resolve 和 fix63 的 initJar（当时叫 initGuardJar）合进同一版。
         String jarPath = SpiderJarCache.resolve(appContext.getFilesDir(), config.getSpiderJar());
         // fix67：load() 现在返回是否真重建（JarLoader 改的）。以前这行日志在
         // load() 之前无条件打 "loading jar"，同 jar 复用时也在打，误导人
@@ -157,15 +157,16 @@ public class SiteApi {
         boolean jarRebuilt = jarLoader.load(jarPath);
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": "
                 + (jarRebuilt ? "loading jar " : "jar already loaded, reuse ") + jarPath);
-        // fix63：Guard jar（wexguard）必须先调 jar 的 Init.init，把 native loader 设上，
-        // 否则后面 getSpider 实例化 *Guard 时，BaseSpiderGuard 字段初始化调
-        // DexNative.getSpider(null, ...) 会在 native 层崩进程（Java 侧 catch 不到，
-        // 表现为 homeContent 无 "loaded api=" 也无 "fail"、App 重启）。
-        // initGuardJar 只对含 DexNative 的 Guard jar 调 Init.init，普通 jar（sojar）
-        // 直接返回 true 不动；Guard jar 但 Init.init 失败时直接抛错，让 homeContent
-        // 记 fail、返回 {}，不要走到 native 调用。
-        if (!jarLoader.initGuardJar()) {
-            throw new IllegalStateException("guard jar init failed: " + config.getSpiderJar());
+        // fix63/fix69：加载的 jar 必须先调一次它的 Init.init，把 context /
+        // native loader 设上，否则后面 getSpider 实例化 spider 时，Guard
+        // 的 BaseSpiderGuard（DexNative.getSpider(null, ...)）或 aowu 的
+        // NativeAmns（Init.context() 是 null）会在 native 层 / 静态初始化
+        // 里崩（Java 侧 catch 不到，或报看不懂的 NoClassDefFoundError）。
+        // initJar 通用化：sojar 式 jar（带 Init$JsServer/PyServer，服务已
+        // 固化在 App 里）跳过不调，其余有 Init.init 的 jar 都调一次；
+        // Init.init 失败时直接抛错，让 homeContent 记 fail、返回 {}。
+        if (!jarLoader.initJar()) {
+            throw new IllegalStateException("jar init failed: " + config.getSpiderJar());
         }
         // 第 6 期 fix7：jar 刚加载好，立刻用它自己的 DexClassLoader 拉起 JsServer（8083）。
         // 不能在 App.onCreate 做——那时 jar 还没加载，宿主 Class.forName 也永远看不到 jar 里的类
