@@ -2304,16 +2304,65 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         } catch (Throwable e) {
             SpiderLog.log("native mpvplayer fail pause for music player " + e);
         }
+        // 切歌解析：把本详情页的解析能力交给音乐播放器。否则切歌时 requireMedia
+        // 找不到 MediaProvider，只能走 127.0.0.1:1988（本机根本没这个服务）和网易 API，
+        // kw:/qs_ 这类集地址解析不出来，切歌就失败。每次进播放器都重新设一次，
+        // 换了源/详情页也不用旧的解析器。只抓 siteKey/flag 和 Application Context，
+        // 不持有 Activity（requireMedia 在后台线程调，Activity 可能已经销毁）。
+        final String resolveSiteKey = siteKey;
+        final String resolveFlag = flag;
+        final Context appCtx = getApplicationContext();
+        mgr.setMediaProvider(new MusicUiManager.MediaProvider() {
+            @Override
+            public String[] fetchMedia(String epUrl) {
+                try {
+                    if (epUrl == null || epUrl.length() == 0) return new String[]{"", ""};
+                    SiteApi api = SpiderHelper.getApi(appCtx);
+                    if (api == null) return new String[]{"", ""};
+                    String json = api.playerContent(resolveSiteKey, resolveFlag, epUrl, "[]");
+                    SpiderHelper.PlayInfo info = SpiderHelper.parsePlay(json);
+                    if (info == null || info.url == null || info.url.length() == 0) return new String[]{"", ""};
+                    // 歌词是标准 LRC 文本（[mm:ss.xx]），和播放器 parseLRC 要的格式一致；
+                    // 汽水/落雪的 lrc 带 <ms,dur> 逐字标签，先去掉，和当前这首的处理一样。
+                    String lrcOut = (info.lrc == null) ? "" : stripLrcTags(info.lrc);
+                    return new String[]{info.url, lrcOut};
+                } catch (Throwable t) {
+                    return new String[]{"", ""};
+                }
+            }
+        });
         try {
+            // 歌单 = 详情页全部分集，不只当前一首；否则播放器里只有 1 首，没法切歌。
+            // 每项的 url/id 是集地址（kw:/qs_ 这类标识），切歌时 requireMedia 拿它
+            // 走上面这个 MediaProvider 解析出直链 + 歌词，不是直接播这个地址。
             JSONArray playlist = new JSONArray();
-            JSONObject item = new JSONObject();
-            item.put("title", songTitle);
-            item.put("cover", cover);
-            item.put("url", url);
-            item.put("lrc", lrc);
-            playlist.put(item);
-            mgr.open(songTitle, cover, url, lrc, playlist, 0);
-            SpiderLog.log("native mpvplayer enter music player title=" + songTitle);
+            int startIdx = 0;
+            if (eps != null && !eps.isEmpty()) {
+                for (int i = 0; i < eps.size(); i++) {
+                    SpiderHelper.Episode ep = eps.get(i);
+                    if (ep == null || ep.url == null || ep.url.length() == 0) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("title", ep.name != null ? ep.name : "");
+                    item.put("cover", cover);
+                    item.put("url", ep.url);
+                    item.put("id", ep.url);
+                    if (i == epIndex) startIdx = playlist.length();
+                    playlist.put(item);
+                }
+            }
+            if (playlist.length() == 0) {
+                // 没有分集列表时退回原来只传当前一首
+                JSONObject item = new JSONObject();
+                item.put("title", songTitle);
+                item.put("cover", cover);
+                item.put("url", url);
+                item.put("lrc", lrc);
+                playlist.put(item);
+                startIdx = 0;
+            }
+            mgr.open(songTitle, cover, url, lrc, playlist, startIdx);
+            SpiderLog.log("native mpvplayer enter music player title=" + songTitle
+                    + " playlist=" + playlist.length() + " start=" + startIdx);
         } catch (Throwable e) {
             SpiderLog.log("native mpvplayer fail enter music player " + e);
             Toast.makeText(this, "进音乐播放器失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
