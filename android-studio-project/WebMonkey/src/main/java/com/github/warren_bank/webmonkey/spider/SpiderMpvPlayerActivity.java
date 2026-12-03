@@ -886,6 +886,10 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             // 只影响无视频轨的文件（有视频的本来就会开窗口），在 init() 前
             // 设才生效。
             mpv.setOptionString("force-window", "yes");
+            // fix57：歌词字放大一点——MPV 默认 sub-font-size 是 55，
+            // 70 比默认大约 27%，用户说的“一点点大”。和 force-window
+            // 一样在 init() 前设才生效；只影响字幕/歌词的字号。
+            mpv.setOptionString("sub-font-size", "70");
             // fix12：建 MPV 时就按保存的比例档位设选项（4:3/16:9/全框），
             // 不然每次进播放页都要先播一会儿自动比例、再被档位纠过来。
             applyAspectModeAtInit();
@@ -985,14 +989,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                                 applyVideoAspect();
                                 // 第 11 期 fix9：纯音频（没有视频轨）显示封面图，
                                 // 有视频画面就藏起来；切集时每次 FILE_LOADED 都重算。
-                                // fix56：纯音频且有歌词时不显示封面——ivCover 盖在
-                                // surface 上面（MATCH_PARENT），封面图会挡住 VO 画
-                                // 在 surface 上的字幕；藏起来让黑底+歌词露出来。
-                                // 没歌词时照旧显示封面。
+                                // fix57：纯音频且有歌词时封面+歌词同屏——封面缩到
+                                // 上半区（showCoverTop），不再像 fix56 那样整个藏
+                                // 起来；底部露出来显示黑底+歌词。没歌词时照旧全屏
+                                // 显示封面。
                                 if (videoW > 0 && videoH > 0) {
                                     hideCover();
                                 } else if (hasLyrics()) {
-                                    hideCover();
+                                    showCoverTop();
                                 } else {
                                     showCover();
                                 }
@@ -1898,7 +1902,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
 
     /**
      * fix56：当前这集有没有歌词字幕（内联 lrc 转的本地 SRT，或外挂 subs）。
-     * 纯音频时用它决定：记 force-window 日志、藏封面让字幕露出来、
+     * 纯音频时用它决定：记 force-window 日志、封面缩到上半区（fix57）、
      * 不弹“没有视频画面”的提示。
      */
     private boolean hasLyrics() {
@@ -1915,7 +1919,45 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private void showCover() {
         if (ivCover == null) return;
         if (posterUrl == null || posterUrl.length() == 0) return;
+        // fix57：上集可能是 showCoverTop() 留下的半区尺寸，切集时先恢复全屏尺寸。
+        ivCover.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         PosterLoader.loadInto(ivCover, posterUrl);
+    }
+
+    /**
+     * fix57：纯音频且有歌词时，封面+歌词同屏——封面不再整个藏起来，
+     * 而是缩小到 videoBox 上半区（高约 55%，顶部对齐、宽度铺满），
+     * 底部约 45% 露出来显示黑底+歌词（MPV 字幕默认底部居中，正好
+     * 落在露出的区域）。封面图来源不变（还是 posterUrl + PosterLoader，
+     * 只改尺寸和位置）；没图时 loadInto 自己把图藏起来。
+     */
+    private void showCoverTop() {
+        if (ivCover == null) return;
+        if (posterUrl == null || posterUrl.length() == 0) return;
+        int boxH = videoBoxHeight();
+        int coverH = (int) (boxH * 0.55);
+        if (coverH <= 0) coverH = defaultVideoHeight() / 2;
+        ivCover.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, coverH,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        PosterLoader.loadInto(ivCover, posterUrl);
+    }
+
+    /**
+     * fix57：videoBox 当前高度（像素）。优先读 layoutParams 的 height
+     * （applyVideoAspect() 刚改过的值立即生效，getHeight() 要等下一次
+     * layout 才更新）；全屏/小窗时 height 是 MATCH_PARENT（-1），再读
+     * 已布局的高度；最后退回默认 16:9。
+     */
+    private int videoBoxHeight() {
+        if (videoBox == null) return defaultVideoHeight();
+        ViewGroup.LayoutParams lp = videoBox.getLayoutParams();
+        if (lp != null && lp.height > 0) return lp.height;
+        int h = videoBox.getHeight();
+        if (h > 0) return h;
+        return defaultVideoHeight();
     }
 
     /** 有视频画面时把封面藏起来（切集时 FILE_LOADED 会重算）。 */
