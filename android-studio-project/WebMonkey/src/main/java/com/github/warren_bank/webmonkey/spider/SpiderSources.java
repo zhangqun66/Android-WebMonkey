@@ -41,7 +41,9 @@ public class SpiderSources {
     public static final String TYPE_JS = "js";
     public static final String TYPE_CJ = "cj";
     public static final String TYPE_XL = "xl";
-    /** 第 11 期 fix2：源弹窗的 [线路] tab（两级：线路文件 → 该线路的源）。不是 scanGroups 的一组，弹窗自己拼。 */
+    /** fix60：源弹窗的 [线路] tab——列当前已选线路的全部源（就是下面的
+     * HOST 宿主组，tab 名显示当前线路名）。选线路不在弹窗里了，挪到
+     * 浏览器 ⋮ 菜单“选择线路”里。TYPE_LINE 还是这个 tab 的 id。 */
     public static final String TYPE_LINE = "line";
 
     public static final String PY_DIR = "/storage/emulated/0/lz/py/sy/";

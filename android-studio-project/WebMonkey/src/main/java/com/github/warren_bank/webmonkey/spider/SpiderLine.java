@@ -149,6 +149,13 @@ public class SpiderLine {
         return new ArrayList<Line>(out);
     }
 
+    /** fix60：清掉线路列表缓存，下次 scanLocalLines() 重新读 lines.json。
+     * 浏览器菜单“选择线路”打开时调一次：改了 lines.json 不用重启 App
+     * 就能看到新线路。只清列表缓存，不动 applyLine 的线路缓存。 */
+    public static synchronized void refreshLocalLines() {
+        cachedLocalLines = null;
+    }
+
     /** 解析 lines.json，返回有效线路（builtin/file/url 三种）。 */
     private static List<Line> parseLinesFile() {
         List<Line> out = new ArrayList<Line>();

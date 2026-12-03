@@ -10,6 +10,7 @@
   <string name="menu_extract_cookie">提取Cookie</string>
   <string name="menu_copy_url">复制网址</string>
   <string name="menu_share">分享</string>
+  <string name="menu_select_line">选择线路</string>
   <string name="menu_open_in_browser">在系统浏览器中打开</string>
   <string name="menu_ai_writer">AI 写源</string>
   <string name="menu_settings">Settings</string>

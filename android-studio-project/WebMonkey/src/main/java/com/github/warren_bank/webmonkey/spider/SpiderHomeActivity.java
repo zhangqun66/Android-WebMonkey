@@ -155,6 +155,11 @@ public class SpiderHomeActivity extends Activity {
     private List<SpiderHelper.Vod> homeList = new ArrayList<SpiderHelper.Vod>();
     /** 第 11 期：只有第一次 loadHome 才用上次选中的源恢复；换源/换线路后不再回读。 */
     private boolean firstHomeLoad = true;
+    /** fix60：上次 loadHome 时应用的线路（保存的线路 pref 串）。浏览器菜单
+     * 里切了线路再回影视时，onResume 拿它和保存的线路比，变了就重载，
+     * 不然首页还停在旧线路（tab 切换是 SINGLE_TOP，不走 onCreate）。
+     * 后台线程写、主线程读，加 volatile。 */
+    private volatile String lastAppliedLinePref = null;
     /** 第 11 期：打开的源选择弹窗，onDestroy 里 dismiss。 */
     private Dialog sourcePickerDialog = null;
 
@@ -407,6 +412,26 @@ public class SpiderHomeActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // fix60：从浏览器菜单切了线路再回影视时，首页可能还停在旧线路
+        // （tab 切换是 CLEAR_TOP|SINGLE_TOP，不走 onCreate）。保存的线路
+        // 和上次 loadHome 应用的比，变了就重载，进影视直接看到新线路的源。
+        // 第一次 onResume 时 lastAppliedLinePref 还是 null，不重载（onCreate
+        // 里那次 loadHome 还在跑，别打架）。
+        try {
+            if (lastAppliedLinePref != null) {
+                String saved = SpiderLine.getSavedLine(this).toPref();
+                if (!saved.equals(lastAppliedLinePref)) {
+                    SpiderLog.log("native home resume line changed "
+                            + lastAppliedLinePref + " -> " + saved);
+                    loadHome();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         if (sourcePickerDialog != null) {
@@ -550,6 +575,9 @@ public class SpiderHomeActivity extends Activity {
                     // 先应用保存的线路（文件/链接线路读配置、换 SiteApi；失败就留旧线路）。
                     // 内置线路什么都不做，沿用 App 启动时建好的那份。
                     final boolean lineOk = SpiderLine.applyLine(SpiderHomeActivity.this);
+                    // fix60：记下这次应用的线路，给 onResume 比对用（浏览器菜单
+                    // 里切了线路再回影视，靠它发现线路变了要重载）。
+                    lastAppliedLinePref = SpiderLine.getSavedLine(SpiderHomeActivity.this).toPref();
                     api = SpiderHelper.getApi(SpiderHomeActivity.this);
                     if (api == null) {
                         postHomeError(seq, "SiteApi 拿不到", "");
@@ -754,14 +782,14 @@ public class SpiderHomeActivity extends Activity {
                 try {
                     final List<SpiderSources.Group> groups =
                             SpiderSources.scanGroups(SpiderHomeActivity.this, hostSites);
-                    // 第 11 期 fix2：[线路] tab 一级要的线路文件列表和当前线路，一起扫好带过去。
-                    final List<SpiderLine.Line> lines = SpiderLine.scanLocalLines();
+                    // fix60：[线路] tab 列当前线路的源（宿主组在 groups 里），
+                    // tab 名用当前线路名；线路列表不用再扫，选线路在浏览器菜单里。
                     final SpiderLine.Line currentLine = SpiderLine.getSavedLine(SpiderHomeActivity.this);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             sourcePickerDialog = SpiderSheet.showSourcePicker(
-                                    SpiderHomeActivity.this, theme, groups, lines, currentLine,
+                                    SpiderHomeActivity.this, theme, groups, currentLine,
                                     tabType, key,
                                     new SpiderSheet.SourcePickerListener() {
                                 @Override
@@ -792,8 +820,8 @@ public class SpiderHomeActivity extends Activity {
     /** 源弹窗里选了一个源：xl 存线路后 loadHome；否则记 pendingPick 再 loadHome。
      * 第 11 期 fix2：整段包 try/catch，出错只弹提示、绝不闪退；每步打日志，
      * 下次再死能从 Download/spider-debug.txt 看到死在哪一步之前。
-     * （[线路] tab 里点线路文件不走这里——弹窗内部直接切二级；
-     * 这里留着 src.line 分支只是兜底。） */
+     * （fix60：[线路] tab 里已经没有线路文件行了，全是源行；这里留着
+     * src.line 分支只是兜底。） */
     private void onSourcePicked(SpiderSources.Source src) {
         try {
             if (src == null) {

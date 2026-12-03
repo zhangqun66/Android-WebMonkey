@@ -3,12 +3,17 @@ package com.github.warren_bank.webmonkey;
 import com.github.warren_bank.webmonkey.file_input.CaptureImageFileHelper;
 import com.github.warren_bank.webmonkey.file_input.InputFileHelper;
 import com.github.warren_bank.webmonkey.settings.SettingsActivity;
+import com.github.warren_bank.webmonkey.spider.SpiderLine;
+import com.github.warren_bank.webmonkey.spider.SpiderLog;
+import com.github.warren_bank.webmonkey.spider.SpiderSheet;
 import com.github.warren_bank.webmonkey.spider.SpiderTheme;
 
 import com.github.warren_bank.webmonkey.aiwrite.AiSourceWriter;
 import com.github.warren_bank.webmonkey.settings.WebViewSettingsMgr;
 import com.github.warren_bank.webmonkey.util.BackupRestoreHelper;
 import com.github.warren_bank.webmonkey.util.SaveFileHelper;
+
+import java.util.List;
 
 import at.pardus.android.webview.gm.demo.WebViewGmImpl;
 import at.pardus.android.webview.gm.run.WebViewClientGm;
@@ -256,6 +261,12 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
       // AI 写源（fix43）：底部浮出写源面板，当前页就是分析页。
       toggleAiWriter();
       return true;
+    } else if (item.getItemId() == R.id.menu_select_line) {
+      // 选择线路（fix60）：线路从影视源弹窗挪到浏览器菜单里了，点这里
+      // 选一条线路（lines.json 里的线路 + 内置线路），选好再进影视，
+      // 影视里就是这条线路的全部源。
+      showLinePicker();
+      return true;
     } else if (item.getItemId() == R.id.menu_exit) {
       exit();
       return true;
@@ -278,6 +289,70 @@ public class BrowserActivity_Base extends WebViewGmImpl implements IBrowser {
     } catch (Throwable e) {
       Toast.makeText(this, "AI 写源打开失败", Toast.LENGTH_SHORT).show();
     }
+  }
+
+  /**
+   * 选择线路（fix60）：浏览器 ⋮ 菜单里的入口。列表就是 lines.json 里的
+   * 线路 + 内置线路（复用 SpiderLine.scanLocalLines，不另起一套读取；
+   * 打开前先清一次缓存，改了 lines.json 不用重启就能看到新线路）。
+   * 点一条线路 = 立即选定（见 applyPickedLine），只点一下；选好再进
+   * 影视，影视里就是这条线路的全部源。
+   */
+  private void showLinePicker() {
+    try {
+      SpiderLine.refreshLocalLines();
+      final List<SpiderLine.Line> lines = SpiderLine.scanLocalLines();
+      final SpiderLine.Line current = SpiderLine.getSavedLine(this);
+      SpiderSheet.showLineSheet(this, SpiderTheme.load(this), lines, current,
+              new SpiderSheet.LineSheetListener() {
+                @Override
+                public void onLineSelected(SpiderLine.Line line) {
+                  applyPickedLine(line);
+                }
+              });
+    } catch (Throwable e) {
+      Toast.makeText(this, "线路列表打不开", Toast.LENGTH_SHORT).show();
+    }
+  }
+
+  /**
+   * 选定一条线路：后台线程里存下来并应用配置（读配置、换共用 SiteApi）。
+   * 点的已经是当前线路就只提示、不重做。应用失败（lines.json 没了、
+   * 配置读不出）时把保存的线路改回原来那条，留在原线路继续用，不卡死。
+   */
+  private void applyPickedLine(final SpiderLine.Line picked) {
+    if (picked == null) return;
+    final SpiderLine.Line oldLine = SpiderLine.getSavedLine(this);
+    if (picked.toPref().equals(oldLine.toPref())) {
+      Toast.makeText(this, "已经是" + picked.name, Toast.LENGTH_SHORT).show();
+      return;
+    }
+    new Thread(new Runnable() {
+      @Override
+      public void run() {
+        SpiderLine.saveLine(BrowserActivity_Base.this, picked);
+        final boolean ok = SpiderLine.applyLine(BrowserActivity_Base.this);
+        runOnUiThread(new Runnable() {
+          @Override
+          public void run() {
+            if (ok) {
+              SpiderLog.log("native line browser switch ok: " + picked.toPref());
+              Toast.makeText(BrowserActivity_Base.this,
+                      "已切到" + picked.name, Toast.LENGTH_SHORT).show();
+            } else {
+              // 失败：保存的线路改回原来那条（applyLine 本来就没动共用
+              // SiteApi，再调一次只是让它的缓存和保存的线路对上）。
+              SpiderLine.saveLine(BrowserActivity_Base.this, oldLine);
+              SpiderLine.applyLine(BrowserActivity_Base.this);
+              SpiderLog.log("native line browser switch fail: " + picked.toPref()
+                      + ", stay on " + oldLine.toPref());
+              Toast.makeText(BrowserActivity_Base.this,
+                      "线路加载失败，已留在" + oldLine.name, Toast.LENGTH_LONG).show();
+            }
+          }
+        });
+      }
+    }).start();
   }
 
   // ---- 浏览器基础功能（收藏 / Cookie / 复制 / 分享）----
