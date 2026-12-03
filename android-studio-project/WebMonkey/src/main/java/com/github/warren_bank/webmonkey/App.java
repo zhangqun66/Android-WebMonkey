@@ -3,8 +3,6 @@ package com.github.warren_bank.webmonkey;
 import com.github.catvod.Runtime;
 import com.github.warren_bank.webmonkey.extras.TLSSocketFactory;
 import com.github.warren_bank.webmonkey.spider.CrashHandler;
-import com.github.warren_bank.webmonkey.spider.MusicBridgeServer;
-import com.github.warren_bank.webmonkey.spider.MusicUiManager;
 import com.github.warren_bank.webmonkey.spider.SpiderDialogBridge;
 import com.github.warren_bank.webmonkey.spider.SpiderPython;
 import com.github.warren_bank.webmonkey.spider.SpiderRuntime;
@@ -58,19 +56,28 @@ public class App extends Application {
     // 宿主 Class.forName 也永远看不到 jar 里的类（fix6 日志就是这么失败的）。
     // 改成 SiteApi.getSpider 里 jarLoader.load() 成功之后立刻起
     // （走 jar 自己的 DexClassLoader，见 SpiderJsServer）。
+    // fix63：上面那条只针对 jar 里的 JsServer。固化进 App 的 WmJsServer /
+    // WmServerManager（18080/18088/8083）不需要任何 jar，可以直接在这里起，
+    // 后台线程、只起一次（WmServerManager 里 SERVICE_BOOTED 守卫）。
+    // 注意：如果 git diff 显示 App.java 只有下面这 ~10 行新增就正常；
+    // 如果还有别的改动，不要提交（这个文件上次改动是 fix25/fix51，别带上旧基线差）。
+    final Application appSelf = this;
+    new Thread(new Runnable() {
+      @Override
+      public void run() {
+        try {
+          com.github.warren_bank.webmonkey.spider.WmServerManager.start(appSelf);
+        } catch (Throwable e) {
+          android.util.Log.w("App", "WmServerManager start failed", e);
+        }
+      }
+    }, "wm-servers").start();
 
     // 第 1 期：spider 运行时初始化（只一次，后台线程做验证，见 SpiderRuntime）
     Runtime.init(this);
     // 第 11 期 fix25-dialog：对话框桥接跟踪前台 Activity（只注册一次，
     // 供 SpiderDialogBridge.show() 弹 AlertDialog 用）。
     SpiderDialogBridge.install(this);
-    // fix51：音乐歌词桥。宿主侧拉起 MusicBridgeServer（127.0.0.1:8084），
-    // 外部 py 服务发 {"action":"openMusicPlayer","params":{...}} 就能打开
-    // 带歌词的音乐播放器（MusicUiManager，歌词由 py 服务在 params 里带 lrcContent）。
-    // 纯宿主代码，不依赖 jar，也不调 jar 的 Init.init（它会连 PyServer、
-    // JarApiServer 等一起拉起来，见 SpiderJsServer 的注释）；只起这一个服务。
-    MusicBridgeServer.init(new MusicUiManager(this));
-    MusicBridgeServer.start();
     SpiderRuntime.init(this);
 
   }

@@ -121,13 +121,18 @@ public class SiteApi {
             }
         }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
-        // fix62：spider 字段可能是远程 jar 地址（TVBox 写法：url;md5;hash，
-        // 地址常伪装成 .jpg）；先下载到私有目录缓存再交给 JarLoader
-        // （它只认本地文件）。本地路径原样返回，不受影响。下载在后台线程
-        // 做——getSpider 只在后台调，别在主线程调。
-        String jarPath = SpiderJarCache.resolve(appContext.getFilesDir(), config.getSpiderJar());
-        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + jarPath);
-        jarLoader.load(jarPath);
+        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + config.getSpiderJar());
+        jarLoader.load(config.getSpiderJar());
+        // fix63：Guard jar（wexguard）必须先调 jar 的 Init.init，把 native loader 设上，
+        // 否则后面 getSpider 实例化 *Guard 时，BaseSpiderGuard 字段初始化调
+        // DexNative.getSpider(null, ...) 会在 native 层崩进程（Java 侧 catch 不到，
+        // 表现为 homeContent 无 "loaded api=" 也无 "fail"、App 重启）。
+        // initGuardJar 只对含 DexNative 的 Guard jar 调 Init.init，普通 jar（sojar）
+        // 直接返回 true 不动；Guard jar 但 Init.init 失败时直接抛错，让 homeContent
+        // 记 fail、返回 {}，不要走到 native 调用。
+        if (!jarLoader.initGuardJar()) {
+            throw new IllegalStateException("guard jar init failed: " + config.getSpiderJar());
+        }
         // 第 6 期 fix7：jar 刚加载好，立刻用它自己的 DexClassLoader 拉起 JsServer（8083）。
         // 不能在 App.onCreate 做——那时 jar 还没加载，宿主 Class.forName 也永远看不到 jar 里的类
         // （fix6 日志：ClassNotFoundException: com.github.catvod.spider.Init$JsServer）。

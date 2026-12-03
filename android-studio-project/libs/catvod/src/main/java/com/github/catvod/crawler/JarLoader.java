@@ -41,6 +41,10 @@ public class JarLoader {
     private long loadedJarModified;
     private long loadedJarLength;
 
+    // fix63：Guard jar（wexguard）的 Init.init 做过没有、针对哪个 jar。
+    private String guardJarInitFor = null;
+    private boolean guardJarInitDone = false;
+
     public JarLoader(Context context) {
         this.appContext = context.getApplicationContext();
         this.dexOptDir = appContext.getDir("dex", Context.MODE_PRIVATE);
@@ -60,6 +64,8 @@ public class JarLoader {
         loadedJar = jarPath;
         loadedJarModified = jar.lastModified();
         loadedJarLength = jar.length();
+        guardJarInitFor = null; // fix63：换了 jar，Guard 初始化要重做
+        guardJarInitDone = false;
         Log.i(TAG, "loaded jar: " + jarPath + " (private copy: " + privateJar.getAbsolutePath() + ")");
     }
 
@@ -126,6 +132,58 @@ public class JarLoader {
             clz.getMethod("init", Context.class).invoke(null, appContext);
         } catch (ClassNotFoundException e) {
             Log.w(TAG, "jar has no Init, skip");
+        }
+    }
+
+    /**
+     * fix63：Guard jar（wexguard）初始化。只对含 DexNative 的 Guard jar 调
+     * jar 的 Init.init(Context)，普通 jar（sojar）直接返回 true、不调。
+     *
+     * 背景（2026-12-03 20:47 日志）：远程 jar（aiwex.json 的 spider）是
+     * wexguard 构建——classes.dex 里只有 *Guard 桩类 + Init/DexNative/
+     * NativeFile/Proxy，真正的 spider 实现在加密的 assets/wexshinidie.guard
+     * 里，由 native 的 DexNative 解密加载。BaseSpiderGuard 的字段初始化调
+     * Init.getSpider(name) → DexNative.getSpider(loader(), name)，loader()
+     * 是 Init 里那个 DexClassLoader 字段，只在 Init.init(Context) 里才会被
+     * 设上。WebMonkey 以前从不调 jar 的 Init.init（load() 注释：sojar 的
+     * Init.init 会拉起它自带的 8082/8083/18080/18088 服务，不能和宿主并行），
+     * 所以 loader() 一直是 null，native 层拿到 null loader 就崩进程——
+     * Java 侧 catch 不到，日志里表现为 homeContent 既无 "loaded api=" 也无
+     * "fail"，App 直接重启。远程 jar 的 Init.init 只设 Application + loader
+     * 两字段、不启动任何服务，和 sojar 的 Init.init 不是一回事，所以只对
+     * Guard jar 调它是安全的。
+     *
+     * 返回 true：不是 Guard jar（不用调），或 Guard jar 且 Init.init 成功。
+     * 返回 false：Guard jar 但 Init.init 失败——调用方（SiteApi.getSpider）
+     * 必须直接抛错，让 homeContent 记 fail、返回 {}，不要走到 native 的
+     * getSpider 去崩进程。每个已加载的 jar 只调一次（成功或失败都记下来，
+     * 不要反复调 native 初始化）。
+     */
+    public synchronized boolean initGuardJar() {
+        if (loader == null) throw new IllegalStateException("jar not loaded");
+        if (loadedJar != null && loadedJar.equals(guardJarInitFor)) return guardJarInitDone;
+        guardJarInitFor = loadedJar;
+        guardJarInitDone = false;
+        try {
+            loader.loadClass("com.github.catvod.spider.DexNative");
+        } catch (ClassNotFoundException e) {
+            guardJarInitDone = true; // 不是 Guard jar，不用调 Init.init
+            return true;
+        } catch (Throwable e) {
+            Log.w(TAG, "guard jar detect failed: " + e.getMessage());
+            guardJarInitDone = true; // 检测本身出问题时也别挡路，按普通 jar 走
+            return true;
+        }
+        try {
+            Class<?> clz = loader.loadClass("com.github.catvod.spider.Init");
+            clz.getMethod("init", Context.class).invoke(null, appContext);
+            Log.i(TAG, "guard jar Init.init called: " + loadedJar);
+            guardJarInitDone = true;
+            return true;
+        } catch (Throwable e) {
+            Log.w(TAG, "guard jar Init.init failed: " + e);
+            guardJarInitDone = false;
+            return false;
         }
     }
 
