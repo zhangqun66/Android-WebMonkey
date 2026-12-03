@@ -223,6 +223,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 路径还在，重新加一次。currentLrcSrtLen 是 SRT 文本长度（只记日志用）。
     private String currentLrcSrtPath = "";
     private int currentLrcSrtLen = 0;
+    // fix71：本集内联 lrc 原文（进音乐播放器对话框时传给 MusicUiManager.open()；
+    // 对话框自己不取歌词。notePlayLyrics 里跟着解析结果一起记，换集/换源时一起清）。
+    private String currentLrc = "";
     // fix53：本集的多线路（音质线路）：playerContent 的 url 数组解析出的
     // label/url 对。切音质时直接换 URL 播，不重新调 playerContent；切线路后
     // FILE_LOADED 会再触发，currentSubsUrl 还在，外挂字幕自动重新 sub-add。
@@ -670,6 +673,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 什么都不做。写失败只记日志不崩；转出 0 条时只记 lrc 长度（沿用 fix52 日志）。
     private void notePlayLyrics(SpiderHelper.PlayInfo info) {
         currentSubsUrl = (info == null || info.subsUrl == null) ? "" : info.subsUrl;
+        currentLrc = (info == null || info.lrc == null) ? "" : info.lrc;
         // 先清掉上一集的临时 SRT 路径（写新文件前删掉旧文件，避免缓存越积越多）。
         if (currentLrcSrtPath != null && currentLrcSrtPath.length() > 0) {
             try { new File(currentLrcSrtPath).delete(); } catch (Throwable ignored) {}
@@ -1799,6 +1803,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         currentLrcSrtPath = "";
         currentLrcSrtLen = 0;
         currentSubsUrl = "";
+        currentLrc = "";
         eps = new ArrayList<SpiderHelper.Episode>(src.eps);
         epIndex = 0;
         epName = eps.get(0).name == null ? "" : eps.get(0).name;
@@ -2198,15 +2203,18 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             quality = flag != null && flag.length() > 0 ? flag : "多线路";
         }
         String audio = currentAudioTrackName();
-        final String[] items = new String[]{
-                "清晰度：" + quality,
-                "声道：" + audio,
-                "倍速：" + SPEED_LABELS[speedIdx],
-                "下一集",
-                "查看信息",
-                "换播放器",
-                "后台播放"
-        };
+        // fix71：纯音频时多一项“进入音乐播放器”（放最后，前面 7 项下标不动）。
+        final boolean showMusic = isAudioOnly();
+        ArrayList<String> itemList = new ArrayList<String>();
+        itemList.add("清晰度：" + quality);
+        itemList.add("声道：" + audio);
+        itemList.add("倍速：" + SPEED_LABELS[speedIdx]);
+        itemList.add("下一集");
+        itemList.add("查看信息");
+        itemList.add("换播放器");
+        itemList.add("后台播放");
+        if (showMusic) itemList.add("进入音乐播放器");
+        final String[] items = itemList.toArray(new String[itemList.size()]);
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("播放设置");
         b.setItems(items, new DialogInterface.OnClickListener() {
@@ -2226,6 +2234,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     showSwitchDialog();
                 } else if (which == 6) {
                     startBackground();
+                } else if (which == 7 && showMusic) {
+                    enterMusicPlayer();
                 }
             }
         });
@@ -2241,6 +2251,87 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             settingsShown = false;
             SpiderLog.log("native mpvplayer fail settings dialog show " + e);
         }
+    }
+
+    // fix71：纯音频（没有视频轨）。videoW/videoH 是 FILE_LOADED 时读的
+    // video-params/w、h，音频文件读不到就是 0；fileLoaded 保证是当前这集的。
+    private boolean isAudioOnly() {
+        return fileLoaded && videoW <= 0 && videoH <= 0;
+    }
+
+    // fix71：进入音乐播放器。只在纯音频时出现在 ⚙ 里。取当前歌的信息
+    // （歌名、封面、源地址、lrc 原文），直接调 MusicUiManager.open()；
+    // 不经过 8084 桥（已在 App 内）。播放列表只传当前这一首——其它集没有
+    // 直链，对话框切歌时又不认 playlist 项自带的直链（走 requireMedia，
+    // 宿主里基本失败），传完整歌单也没用，上一首/下一首可能失败。
+    // 顺序：先确认前台 Activity（open() 在它为 null 时静默 return）、
+    // 再复用桥的 MusicUiManager 实例（绝不另 new 第二个，否则叠两层
+    // 对话框）、再停 MPV（对话框自己会播这首歌，双声不行）、最后打开
+    // 对话框。open 抛错时把 MPV 恢复（别留静默）。对话框关掉后 MPV
+    // 不自动续播（paused 保持 true，onResume 只恢复 pausedByLifecycle）。
+    private void enterMusicPlayer() {
+        String url = (currentPlayUrl != null && currentPlayUrl.length() > 0)
+                ? currentPlayUrl
+                : ((currentLoadUrl != null && currentLoadUrl.length() > 0)
+                        ? currentLoadUrl : playUrl);
+        if (url == null || url.length() == 0) {
+            Toast.makeText(this, "没有可播的地址", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String songTitle = (epName != null && epName.length() > 0) ? epName : title;
+        if (songTitle == null) songTitle = "";
+        String cover = posterUrl != null ? posterUrl : "";
+        String lrc = stripLrcTags(currentLrc);
+        if (SpiderDialogBridge.getForegroundActivity() == null) {
+            SpiderLog.log("native mpvplayer enter music player fail: no foreground activity");
+            Toast.makeText(this, "音乐播放器打不开：前台 Activity 为空", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        MusicUiManager mgr = MusicBridgeServer.getMusicUiManager();
+        if (mgr == null) {
+            SpiderLog.log("native mpvplayer enter music player fail: MusicUiManager not initialized");
+            Toast.makeText(this, "音乐播放器未初始化", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean pausedHere = false;
+        try {
+            if (mpv != null && fileLoaded && !paused) {
+                paused = true;
+                mpv.setPropertyBoolean("pause", true);
+                updatePlayBtn();
+                pausedHere = true;
+            }
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail pause for music player " + e);
+        }
+        try {
+            JSONArray playlist = new JSONArray();
+            JSONObject item = new JSONObject();
+            item.put("title", songTitle);
+            item.put("cover", cover);
+            item.put("url", url);
+            item.put("lrc", lrc);
+            playlist.put(item);
+            mgr.open(songTitle, cover, url, lrc, playlist, 0);
+            SpiderLog.log("native mpvplayer enter music player title=" + songTitle);
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer fail enter music player " + e);
+            Toast.makeText(this, "进音乐播放器失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+            if (pausedHere) {
+                try {
+                    paused = false;
+                    mpv.setPropertyBoolean("pause", false);
+                    updatePlayBtn();
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    // fix71：去掉 lrc 里的 <...> 逐字标签（汽水/落雪的 lrc 带 <ms,dur>，
+    // 对话框会原样显示尖括号）。只去尖括号标签，不动时间戳和歌词文本。
+    private static String stripLrcTags(String lrc) {
+        if (lrc == null) return "";
+        return lrc.replaceAll("<[^>]*>", "");
     }
 
     /** 清晰度 = 换线路：本集的音质线路（有就放前面）+ 全部 sources（from），当前打勾；

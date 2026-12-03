@@ -57,6 +57,11 @@ public class MusicBridgeServer {
         sMusicUiManager = manager;
     }
 
+    /** fix71：播放器里“进入音乐播放器”按钮复用同一个实例（不要另建，避免两个对话框叠加）。 */
+    public static MusicUiManager getMusicUiManager() {
+        return sMusicUiManager;
+    }
+
     /** 只支持 openMusicPlayer；未知 action 返回错误（调用方原样收到）。 */
     private static String dispatch(String action, String params) throws Exception {
         if ("openMusicPlayer".equals(action)) {
