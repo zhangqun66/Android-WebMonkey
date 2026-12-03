@@ -111,7 +111,29 @@ public class SpiderLine {
 
     /** 上次选的线路（默认内置）。 */
     public static Line getSavedLine(Context ctx) {
-        return Line.fromPref(prefs(ctx).getString(PREF_KEY_LINE, DEFAULT_LINE));
+        Line line = Line.fromPref(prefs(ctx).getString(PREF_KEY_LINE, DEFAULT_LINE));
+        return withDisplayName(line);
+    }
+
+    /**
+     * fix65：prefs 里只存 kind:value（url:/file:），显示名丢了；
+     * fromPref 拿 url（或文件名）当 name，线路 tab 就显示一长串链接
+     * （21:42 截图：https://9280.kstore.vip/aiwex.json (296)）。
+     * 从 lines.json 里按 kind+value 找回配置名（王二小线路）；
+     * 找不到（lines.json 改了/删了这条，或远程输入的链接）才回退
+     * 到 fromPref 的名字。内置线路不用找。
+     */
+    private static Line withDisplayName(Line line) {
+        if (line == null || line.isBuiltin()) return line;
+        try {
+            for (Line cand : scanLocalLines()) {
+                if (cand.kind.equals(line.kind) && cand.value.equals(line.value)) {
+                    return cand;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return line;
     }
 
     public static void saveLine(Context ctx, Line line) {
