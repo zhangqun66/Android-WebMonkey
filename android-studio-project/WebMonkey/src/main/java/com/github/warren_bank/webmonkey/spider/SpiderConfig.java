@@ -105,9 +105,27 @@ public class SpiderConfig {
         }
     }
 
-    /** 从 http(s) 链接下载配置（选线路时用；必须在后台线程调，超时 10 秒）。 */
+    /**
+     * 从 http(s) 链接下载配置（选线路时用；必须在后台线程调，超时 10 秒）。
+     *
+     * fix61：按 TVBox 的做法载入——有些线路做了伪装，浏览器打开看着像
+     * 一个站点或一张图片，实际是编码/加密过的配置。下载回来的整段内容
+     * 先过 SpiderConfigDecode 解码（明文 JSON / 宽松 JSON / 图片隐写
+     * **+Base64 / CatVod 2423 AES / 纯 Base64，按内容自动识别），
+     * 解不开才报错（只记类型和长度，不记内容），调用方留在旧线路。
+     * 地址本身也可以就是配置（TVBox 的“8位随机字符**Base64”写法）：
+     * url 里含 ** 时 ** 后面的部分就是 base64 配置，不用联网。
+     * 响应体上限 4MB（和 TVBox 探测工具一致，防超大图片撑爆内存）。
+     */
+    public static final int MAX_CONFIG_BYTES = 4 * 1024 * 1024;
+
     public static SpiderConfig loadFromUrl(String urlText) throws Exception {
         if (urlText == null || urlText.length() == 0) throw new IllegalArgumentException("url is empty");
+        String embedded = SpiderConfigDecode.decodeAddressPayload(urlText);
+        if (embedded != null) {
+            SpiderLog.log("native config url embedded base64 len=" + embedded.length());
+            return parse(embedded);
+        }
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlText);
@@ -122,9 +140,29 @@ public class SpiderConfig {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int n;
-            while ((n = is.read(buf)) != -1) out.write(buf, 0, n);
+            int total = 0;
+            boolean truncated = false;
+            while ((n = is.read(buf)) != -1) {
+                if (total + n > MAX_CONFIG_BYTES) {
+                    out.write(buf, 0, MAX_CONFIG_BYTES - total);
+                    total = MAX_CONFIG_BYTES;
+                    truncated = true;
+                    break;
+                }
+                out.write(buf, 0, n);
+                total += n;
+            }
             is.close();
-            return parse(new String(out.toByteArray(), "UTF-8"));
+            if (truncated) {
+                SpiderLog.log("native config url truncated at 4MB: " + urlText);
+            }
+            byte[] raw = out.toByteArray();
+            String json = SpiderConfigDecode.decodeConfigBytes(raw);
+            if (json == null) {
+                throw new IllegalStateException("config decode failed: not plain/base64/stego/aes2423 len="
+                        + raw.length + " url=" + urlText);
+            }
+            return parse(json);
         } finally {
             if (conn != null) conn.disconnect();
         }
