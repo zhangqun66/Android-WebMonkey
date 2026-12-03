@@ -3,6 +3,8 @@ package com.github.warren_bank.webmonkey;
 import com.github.catvod.Runtime;
 import com.github.warren_bank.webmonkey.extras.TLSSocketFactory;
 import com.github.warren_bank.webmonkey.spider.CrashHandler;
+import com.github.warren_bank.webmonkey.spider.MusicBridgeServer;
+import com.github.warren_bank.webmonkey.spider.MusicUiManager;
 import com.github.warren_bank.webmonkey.spider.SpiderDialogBridge;
 import com.github.warren_bank.webmonkey.spider.SpiderPython;
 import com.github.warren_bank.webmonkey.spider.SpiderRuntime;
@@ -78,6 +80,14 @@ public class App extends Application {
     // 第 11 期 fix25-dialog：对话框桥接跟踪前台 Activity（只注册一次，
     // 供 SpiderDialogBridge.show() 弹 AlertDialog 用）。
     SpiderDialogBridge.install(this);
+    // fix73：MusicBridgeServer.init/start 从来没人调过——fix51 只在
+    // MusicBridgeServer 注释里写了“App.onCreate 里调 init()”，App.java
+    // 里实际没有这行，sMusicUiManager 一直是 null，8084 的桥也没起来。
+    // 所以 ⚙→进入音乐播放器永远报“MusicUiManager not initialized”
+    // （2026-12-04 08:41:53 日志）。构造只存 Context、不弹框，
+    // open() 用前台 Activity，放 install 之后是安全的。
+    MusicBridgeServer.init(new MusicUiManager(this));
+    MusicBridgeServer.start();
     SpiderRuntime.init(this);
 
   }
