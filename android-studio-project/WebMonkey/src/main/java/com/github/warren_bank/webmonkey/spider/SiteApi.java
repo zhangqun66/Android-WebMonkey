@@ -120,6 +120,28 @@ public class SiteApi {
                 }
             }
         }
+        // fix67：本地 py/js 文件直跑。SpiderSources 扫 /lz/py/sy/、/lz/js/ 出来
+        // 的本地文件建成 new Site(absPath, name, 3, "csp_" + absPath)，strip 掉
+        // "csp_" 后 name 就是以 "/" 开头的绝对路径；JSON 站的 api 是类名
+        // （csp_Xxx）或相对路径，不进这个分支。本地文件是用户自己的机制——
+        // 直接读文件跑（WmPySpider 读文件 → Chaquopy，WmJsSpider 读文件 →
+        // QuickJS），和系统（jar）是两回事，所以这里直接 new 内置类 + init，
+        // 照常进 spiders 缓存，跳过下面全部 jar 逻辑（不 resolve、不 load、
+        // 不 initGuardJar、不起 SpiderJsServer）。远程精简 jar 里没有
+        // PyExternalSpider 也不影响本地文件。
+        // JSON 站仍走下面 jar 流程，一字不动，缺类就按系统原样抛错，不兜底
+        // （fix66 的 fallback 已随 fix64 回退删掉，不要再加回来）。
+        if (name != null && name.startsWith("/")) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (lower.endsWith(".py") || lower.endsWith(".js")) {
+                Spider direct = lower.endsWith(".py") ? new WmPySpider() : new WmJsSpider();
+                direct.init(appContext, ext);
+                spiders.put(site.getKey(), direct);
+                SpiderLog.log("native py/js direct run: " + site.getKey() + " -> "
+                        + (lower.endsWith(".py") ? "WmPySpider" : "WmJsSpider"));
+                return direct;
+            }
+        }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
         // fix62：spider 字段可能是远程 jar 地址（TVBox 写法：url;md5;hash，
         // 地址常伪装成 .jpg）；先下载到私有目录缓存再交给 JarLoader
@@ -129,8 +151,12 @@ public class SiteApi {
         // 远程 jar 下载被整段盖掉（21:34 日志：无 download/cache 行、直接 jar not found）。
         // 本轮把 fix62 的 resolve 和 fix63 的 initGuardJar 合进同一版。
         String jarPath = SpiderJarCache.resolve(appContext.getFilesDir(), config.getSpiderJar());
-        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + jarPath);
-        jarLoader.load(jarPath);
+        // fix67：load() 现在返回是否真重建（JarLoader 改的）。以前这行日志在
+        // load() 之前无条件打 "loading jar"，同 jar 复用时也在打，误导人
+        // 以为每次点源都重载了 jar；现在按返回值说实话。
+        boolean jarRebuilt = jarLoader.load(jarPath);
+        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": "
+                + (jarRebuilt ? "loading jar " : "jar already loaded, reuse ") + jarPath);
         // fix63：Guard jar（wexguard）必须先调 jar 的 Init.init，把 native loader 设上，
         // 否则后面 getSpider 实例化 *Guard 时，BaseSpiderGuard 字段初始化调
         // DexNative.getSpider(null, ...) 会在 native 层崩进程（Java 侧 catch 不到，

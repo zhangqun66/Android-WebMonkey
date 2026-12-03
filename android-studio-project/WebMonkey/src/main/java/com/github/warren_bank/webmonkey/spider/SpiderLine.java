@@ -284,9 +284,21 @@ public class SpiderLine {
      * （mtime|长度；内置线路没有文件，签名为空串）。url 线路不缓存，
      * 每次都重新下载，和以前一样。换线路（pref 变了）或文件被改过
      * （签名变了）就重新建，和以前一样。
+     *
+     * fix67：url 线路现在也缓存（TTL 10 分钟），因为上面那句“不缓存”就是
+     * 21:59 用户问的“点一个源为啥一直重新载入 jar”的根因——王二小这种
+     * url 线路每次点源都重拉配置、new SiteApi、蜘蛛缓存全丢、Guard 蜘蛛
+     * 重新初始化（每个源 1–12 秒）。TTL 内同 pref 直接复用当前 SiteApi，
+     * 蜘蛛是热的；TTL 过了或换线路照旧重拉重建。远程配置本身会变，TTL
+     * 不能太长，10 分钟是折中。
      */
     private static String cachedLinePref = null;
     private static String cachedFileSig = null;
+
+    /** fix67：URL 线路的上次成功应用时间（毫秒）。 */
+    private static long cachedUrlAppliedAt = 0;
+    /** fix67：URL 线路缓存有效期 10 分钟。 */
+    private static final long URL_LINE_TTL_MS = 600_000L;
 
     /** 文件线路的签名：mtime|长度；内置线路返回 ""；url 线路返回 null（不缓存）。 */
     private static String lineFileSig(Line line) {
@@ -308,6 +320,17 @@ public class SpiderLine {
             SpiderLog.log("native line apply cache hit: " + pref);
             return true;
         }
+        // fix67：URL 线路 TTL 缓存。url 线路的 sig 是 null，上面那行缓存检查
+        // 永远进不去，所以每次点源都重拉配置、new SiteApi、蜘蛛缓存全丢、
+        // Guard 蜘蛛重新初始化（每个源 1–12 秒）——这就是 21:59 用户问的
+        // “点一个源为啥一直重新载入 jar”。同 pref 且上次应用在 10 分钟内，
+        // 直接复用当前共用 SiteApi，蜘蛛是热的；TTL 过了或换线路（pref 变了）
+        // 照旧重拉重建并更新时间戳。
+        if (KIND_URL.equals(line.kind) && pref.equals(cachedLinePref)
+                && System.currentTimeMillis() - cachedUrlAppliedAt < URL_LINE_TTL_MS) {
+            SpiderLog.log("native line apply cache hit url ttl: " + pref);
+            return true;
+        }
         try {
             SpiderConfig config = loadConfig(ctx, line);
             if (config.getSpiderJar() == null || config.getSpiderJar().length() == 0) {
@@ -326,6 +349,7 @@ public class SpiderLine {
                     + " sites=" + config.getSites().size());
             cachedLinePref = pref;
             cachedFileSig = sig;
+            cachedUrlAppliedAt = System.currentTimeMillis(); // fix67：只在成功应用后更新；失败不延长 TTL
             return true;
         } catch (Throwable e) {
             SpiderLog.log("native line apply failed: " + line.toPref() + " err=" + e);

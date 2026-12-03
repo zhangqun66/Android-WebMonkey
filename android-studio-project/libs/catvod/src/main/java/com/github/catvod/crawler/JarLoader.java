@@ -50,13 +50,21 @@ public class JarLoader {
         this.dexOptDir = appContext.getDir("dex", Context.MODE_PRIVATE);
     }
 
-    public synchronized void load(String jarPath) throws Exception {
+    /**
+     * fix67：返回是否真的重建了 DexClassLoader（true = 新加载，false = 同
+     * 路径同 mtime/大小、直接复用）。以前返回 void，SiteApi 只能在调之前
+     * 无条件打 "loading jar"，复用时也在打，误导人以为每次点源都重载了 jar。
+     * 现在调用方按返回值说实话。early-return 逻辑本身一字不动；忽略返回
+     * 值的调用方照旧能编过（本项目唯一真实调用方是 SiteApi.getSpider，
+     * JarLoader 内部 getSpider 里的那次也照旧忽略）。
+     */
+    public synchronized boolean load(String jarPath) throws Exception {
         if (jarPath == null) throw new IllegalArgumentException("jarPath is null");
         File jar = new File(jarPath);
         if (!jar.isFile()) throw new IllegalArgumentException("jar not found: " + jarPath);
         // 同一个源文件没变过就不重建加载器；变了（mtime/大小）才重拷、重建。
         if (jarPath.equals(loadedJar) && loader != null
-                && jar.lastModified() == loadedJarModified && jar.length() == loadedJarLength) return;
+                && jar.lastModified() == loadedJarModified && jar.length() == loadedJarLength) return false;
         // Android 8+ 拒绝从可写位置加载 dex（"Writable dex file ... is not allowed"）：
         // /sdcard 上的 jar 可写，必须先拷一份到 App 私有目录再加载。
         File privateJar = copyToPrivate(jar);
@@ -67,6 +75,7 @@ public class JarLoader {
         guardJarInitFor = null; // fix63：换了 jar，Guard 初始化要重做
         guardJarInitDone = false;
         Log.i(TAG, "loaded jar: " + jarPath + " (private copy: " + privateJar.getAbsolutePath() + ")");
+        return true;
     }
 
     /**
