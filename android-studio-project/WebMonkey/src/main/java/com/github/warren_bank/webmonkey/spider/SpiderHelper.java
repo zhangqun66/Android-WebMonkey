@@ -372,13 +372,79 @@ public class SpiderHelper {
         // 这里只解析保存，渲染由播放器决定（MPV 用 sub-add 加外挂字幕）。
         public String subsUrl = "";
         public String lrc = "";
+        // fix53：多线路（音质线路）：playerContent 的 url 是数组时，交替的
+        // label/url 对全解析进来，播放器切线路时直接换 URL，不用重新调
+        // playerContent。url 是字符串时 lines 为空，行为和以前一样。
+        public ArrayList<PlayLine> lines = new ArrayList<PlayLine>();
+    }
+
+    /** 多线路里的一条：label 是显示名（“无损音质”/“全景声”），url 是该线路地址。 */
+    public static class PlayLine {
+        public String label = "";
+        public String url = "";
     }
 
     public static PlayInfo parsePlay(String json) {
         PlayInfo info = new PlayInfo();
         try {
             JSONObject obj = new JSONObject(json == null ? "{}" : json);
-            info.url = obj.optString("url", "");
+            // fix53：url 可能是字符串，也可能是 JSON 数组。汽水音乐 py 源的
+            // playerContent 返回 label 和 URL 交替的数组：
+            // ["无损音质","http://127.0.0.1:39897/audio/xxx","全景声","http://...","录音室音质","http://..."]。
+            // optString 遇到数组会返回整串数组文本，播放器原样交给 MPV 当文件路径
+            // 就失败（Cannot open file）。数组时把每一对（label, url）都解析进
+            // lines，info.url 默认取第一条（“无损音质”，即最高音质，正好）；
+            // 一条可用 URL 都没有就留空，走原有“没有拿到播放地址”失败分支。
+            Object urlObj = obj.opt("url");
+            if (urlObj instanceof JSONArray) {
+                JSONArray urlArr = (JSONArray) urlObj;
+                for (int i = 0; i < urlArr.length(); i++) {
+                    Object el = urlArr.opt(i);
+                    if (el instanceof JSONObject) {
+                        JSONObject o = (JSONObject) el;
+                        String u = o.optString("url", "");
+                        if (u.startsWith("http://") || u.startsWith("https://")) {
+                            PlayLine ln = new PlayLine();
+                            ln.label = o.optString("label", o.optString("name", ""));
+                            ln.url = u;
+                            info.lines.add(ln);
+                        }
+                    } else if (el instanceof String) {
+                        String s = (String) el;
+                        if (s.startsWith("http://") || s.startsWith("https://")) {
+                            // 裸 URL，没有 label
+                            PlayLine ln = new PlayLine();
+                            ln.label = "";
+                            ln.url = s;
+                            info.lines.add(ln);
+                        } else {
+                            // label：下一个元素应该是 URL
+                            String u = "";
+                            if (i + 1 < urlArr.length()) {
+                                Object nx = urlArr.opt(i + 1);
+                                if (nx instanceof String) u = (String) nx;
+                            }
+                            if (u.startsWith("http://") || u.startsWith("https://")) {
+                                PlayLine ln = new PlayLine();
+                                ln.label = s;
+                                ln.url = u;
+                                info.lines.add(ln);
+                                i++; // 消费掉 URL
+                            }
+                            // label 后面不是 URL：不成线，跳过
+                        }
+                    }
+                }
+                if (!info.lines.isEmpty()) {
+                    info.url = info.lines.get(0).url;
+                    SpiderLog.log("native playinfo url from array lines=" + info.lines.size());
+                } else {
+                    info.url = "";
+                    SpiderLog.log("native playinfo url array no usable url len=" + urlArr.length());
+                }
+            } else {
+                info.url = obj.optString("url", "");
+            }
             info.parse = obj.optInt("parse", 0);
             info.jx = obj.optString("jx", "");
             if (info.jx != null && info.jx.length() > 0) {
@@ -407,6 +473,11 @@ public class SpiderHelper {
             if (subsArr != null && subsArr.length() > 0) {
                 JSONObject sub0 = subsArr.optJSONObject(0);
                 if (sub0 != null) info.subsUrl = sub0.optString("url", "");
+            }
+            // fix53：歌词诊断——源既没给 subs 也没给 lrc 时记一行，下次看日志
+            // 就能一眼确认这个源到底给没给歌词字段（而不是播放器没加上）。
+            if (info.subsUrl.length() == 0 && info.lrc.length() == 0) {
+                SpiderLog.log("native playinfo no lyrics fields");
             }
         } catch (Throwable ignored) {
         }

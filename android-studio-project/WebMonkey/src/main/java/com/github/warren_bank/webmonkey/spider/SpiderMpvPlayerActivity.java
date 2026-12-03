@@ -215,6 +215,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // fix51：本集的外挂字幕地址（py 音乐源 playerContent 的 subs[0].url，
     // SRT，指向 py 自己起的本地小服务）。解析成功时记下，文件加载完再 sub-add。
     private String currentSubsUrl = "";
+    // fix53：本集的多线路（音质线路）：playerContent 的 url 数组解析出的
+    // label/url 对。切音质时直接换 URL 播，不重新调 playerContent；切线路后
+    // FILE_LOADED 会再触发，currentSubsUrl 还在，外挂字幕自动重新 sub-add。
+    private ArrayList<SpiderHelper.PlayLine> qualityLines = new ArrayList<SpiderHelper.PlayLine>();
+    private int qualityIdx = 0;
     private Map<String, String> playHeaders = new HashMap<String, String>();
     // 预取下一集：本集开始播后，在后台把下一集的播放地址先取好缓存起来，
     // 切到下一集时直接用缓存，秒播。缓存的是 PlayInfo（url/parse/headers），
@@ -610,6 +615,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             epIndex = targetIndex;
                             currentPlayUrl = info.url;
                             notePlayLyrics(info);
+                            notePlayLines(info);
                             // 第 7 期 fix8：新一集重新解析成功，重试标志清零；
                             // 只打 header 的 key 名（值里可能有 token，不打）。
                             retrySniffed = false;
@@ -647,6 +653,33 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 && info.lrc != null && info.lrc.length() > 0) {
             SpiderLog.log("native mpvplayer lrc present len=" + info.lrc.length());
         }
+    }
+
+    // fix53：记下本集的多线路（音质线路）。每次解析成功都重新记，旧列表自然作废；
+    // qualityIdx 回到 0，默认播第一条（汽水音乐第一条是“无损音质”）。
+    private void notePlayLines(SpiderHelper.PlayInfo info) {
+        qualityLines = new ArrayList<SpiderHelper.PlayLine>();
+        qualityIdx = 0;
+        if (info != null && info.lines != null) {
+            qualityLines.addAll(info.lines);
+        }
+    }
+
+    // fix53：切音质线路：直接换这条的 URL 播，不重新调 playerContent。
+    // FILE_LOADED 会再次触发，currentSubsUrl 还在，外挂字幕自动重新 sub-add，
+    // 不用单独处理。只记 label，不记 URL。
+    private void switchQualityLine(int idx) {
+        if (qualityLines == null || idx < 0 || idx >= qualityLines.size()) return;
+        if (idx == qualityIdx) return;
+        SpiderHelper.PlayLine ln = qualityLines.get(idx);
+        if (ln == null || ln.url == null || ln.url.length() == 0) return;
+        qualityIdx = idx;
+        currentPlayUrl = ln.url;
+        String label = ln.label == null ? "" : ln.label;
+        SpiderLog.log("native mpvplayer switch quality line=" + label);
+        Toast.makeText(this, "音质：" + (label.length() > 0 ? label : ("线路" + (idx + 1))),
+                Toast.LENGTH_SHORT).show();
+        playCandidateUrl(ln.url, 0);
     }
 
     /** 预取下一集的播放地址：本集开始播后在后台取好缓存起来。
@@ -1613,6 +1646,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
         srcIdx = idx;
         flag = src.from == null ? "" : src.from;
+        // fix53：换源了，旧一集的音质线路作废；新解析成功后 notePlayLines 会重新记。
+        qualityLines = new ArrayList<SpiderHelper.PlayLine>();
+        qualityIdx = 0;
         eps = new ArrayList<SpiderHelper.Episode>(src.eps);
         epIndex = 0;
         epName = eps.get(0).name == null ? "" : eps.get(0).name;
@@ -1851,6 +1887,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             epUrl = ep.url;
             currentPlayUrl = info.url;
             notePlayLyrics(info);
+            notePlayLines(info);
             retrySniffed = false;
             playCandidateUrl(info.url, info.parse);
             prefetchNextEpisode();
@@ -1951,7 +1988,11 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         if (settingsShown || destroyed || isFinishing()) return;
         settingsShown = true;
         String quality = "仅一个";
-        if (sources != null && sources.size() > 1) {
+        if (qualityLines != null && qualityLines.size() > 1) {
+            SpiderHelper.PlayLine ln = (qualityIdx >= 0 && qualityIdx < qualityLines.size())
+                    ? qualityLines.get(qualityIdx) : null;
+            quality = (ln != null && ln.label != null && ln.label.length() > 0) ? ln.label : "多音质";
+        } else if (sources != null && sources.size() > 1) {
             quality = flag != null && flag.length() > 0 ? flag : "多线路";
         }
         String audio = currentAudioTrackName();
@@ -2000,25 +2041,49 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }
     }
 
-    /** 清晰度 = 换线路（from）：列出全部 sources，当前打勾；选一个就切源重新解析同一集。 */
+    /** 清晰度 = 换线路：本集的音质线路（有就放前面）+ 全部 sources（from），当前打勾；
+     *  选音质线路直接换 URL 播（不重新解析），选源线路走原来的 switchLine（换源重解析同一集）。
+     *  两维同时存在时打勾只标音质线路那一维（源线路当前是哪条，下面详情区的“线路”行里看得到）。 */
     private void showQualityDialog() {
-        if (sources == null || sources.size() <= 1) {
+        final boolean hasQuality = qualityLines != null && qualityLines.size() > 1;
+        final boolean hasSources = sources != null && sources.size() > 1;
+        if (!hasQuality && !hasSources) {
             Toast.makeText(this, "只有一个清晰度", Toast.LENGTH_SHORT).show();
             return;
         }
-        final String[] names = new String[sources.size()];
-        for (int i = 0; i < sources.size(); i++) {
-            SpiderHelper.Source s = sources.get(i);
-            names[i] = (s == null || s.from == null) ? "" : s.from;
+        final int qCount = hasQuality ? qualityLines.size() : 0;
+        final ArrayList<String> namesList = new ArrayList<String>();
+        if (hasQuality) {
+            for (int i = 0; i < qualityLines.size(); i++) {
+                SpiderHelper.PlayLine ln = qualityLines.get(i);
+                String label = (ln == null || ln.label == null) ? "" : ln.label;
+                namesList.add(label.length() > 0 ? label : ("线路" + (i + 1)));
+            }
         }
-        int checked = (srcIdx >= 0 && srcIdx < sources.size()) ? srcIdx : -1;
+        if (hasSources) {
+            for (int i = 0; i < sources.size(); i++) {
+                SpiderHelper.Source s = sources.get(i);
+                namesList.add((s == null || s.from == null) ? "" : s.from);
+            }
+        }
+        final String[] names = namesList.toArray(new String[0]);
+        int checked = -1;
+        if (hasQuality) {
+            checked = (qualityIdx >= 0 && qualityIdx < qCount) ? qualityIdx : -1;
+        } else if (hasSources) {
+            checked = qCount + ((srcIdx >= 0 && srcIdx < sources.size()) ? srcIdx : -1);
+        }
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("清晰度");
         b.setSingleChoiceItems(names, checked, new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 dialog.dismiss();
-                switchLine(which);
+                if (which < qCount) {
+                    switchQualityLine(which);
+                } else {
+                    switchLine(which - qCount);
+                }
             }
         });
         try {

@@ -79,6 +79,9 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
     private String playUrl = "";
     private Map<String, String> playHeaders = new HashMap<String, String>();
     private int parseFlag = 0;
+    // fix53：本集的多线路（音质线路）只记日志 + 留接口：原生 MediaPlayer 没有
+    // 换线路 UI，列表先记下来，切线路 UI 以后再接；MPV 那边已完整。
+    private ArrayList<SpiderHelper.PlayLine> qualityLines = new ArrayList<SpiderHelper.PlayLine>();
     // 预取下一集：本集开始播后，在后台把下一集的播放地址先取好缓存起来，
     // 切到下一集时直接用缓存，秒播。只缓存直链（parse==0），需要解析
     // 的（parse==1）不缓存，走正常取地址流程。
@@ -600,6 +603,20 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                         SpiderLog.log("native player subs url len=" + info.subsUrl.length());
                     } else if (info.lrc != null && info.lrc.length() > 0) {
                         SpiderLog.log("native player lrc present len=" + info.lrc.length());
+                    }
+                    // fix53：多线路只记 label（不记 URL），列表留给以后接切线路 UI。
+                    qualityLines = new ArrayList<SpiderHelper.PlayLine>();
+                    if (info.lines != null && info.lines.size() > 0) {
+                        qualityLines.addAll(info.lines);
+                        StringBuilder labels = new StringBuilder();
+                        for (int i = 0; i < info.lines.size(); i++) {
+                            SpiderHelper.PlayLine ln = info.lines.get(i);
+                            if (ln == null) continue;
+                            if (labels.length() > 0) labels.append("/");
+                            labels.append(ln.label == null ? "" : ln.label);
+                        }
+                        SpiderLog.log("native player quality lines=" + info.lines.size()
+                                + " [" + labels.toString() + "]");
                     }
                     runOnUiThread(new Runnable() {
                         @Override
