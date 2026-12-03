@@ -5,7 +5,13 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Environment;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -17,9 +23,19 @@ import java.util.List;
  * TVBox 点播进站前先选线路，这里照搬：点菜单「影视」先弹选线路窗口，
  * 再进首页。三种线路：
  *   builtin —— assets/spider-config.json（内置线路，央视等）；
- *   file    —— 手机上 /storage/emulated/0/lz/ 或 /storage/emulated/0/Download/
- *              里的 *.json 文件（要“所有文件访问”权限才读得到，没有就只剩内置项）；
- *   url     —— 用户输入的 http(s) 配置链接，现下载现用。
+ *   file    —— lines.json 里写明的某个配置 JSON 文件；
+ *   url     —— lines.json 里写明的某个 http(s) 配置链接。
+ *
+ * fix59：线路只读专用文件 /storage/emulated/0/lz/lines.json，不再扫
+ * /lz/ 和 Download/ 里的全部 *.json——别的 JSON（书源、采集源、aa.json
+ * 之外的数据文件）不再混进线路列表，避免误点。lines.json 格式：
+ *   {"lines": [{"name": "主线路", "file": "aa.json", "enabled": true},
+ *              {"name": "远程线路", "url": "https://…/c.json"},
+ *              {"name": "内置线路", "builtin": true}]}
+ * 每条线路至少要：name（显示名）；file / url / builtin 三选一（配置来源，
+ * file 相对路径按 /storage/emulated/0/lz/ 解析）；enabled（默认 true，
+ * false 就隐藏）。lines.json 没有 / 读不出 / 一条有效线路都没有时，
+ * 只剩内置线路，App 照常用。
  *
  * 上次选的线路记在 SharedPreferences "spider_ui" 的 "line" 里，
  * 值是 builtin / file:<绝对路径> / url:<链接>；下次进影视还弹窗口确认/切换。
@@ -41,6 +57,11 @@ public class SpiderLine {
     /** 演示源的 ext 指向的路径（spider-demo/demo.py、demo.js 要用户先拷过去）。 */
     public static final String DEMO_PY_PATH = "/storage/emulated/0/lz/py/demo.py";
     public static final String DEMO_JS_PATH = "/storage/emulated/0/lz/js/demo.js";
+
+    /** fix59：线路定义的专用文件。只读它，不再扫目录里的全部 *.json。 */
+    public static final String LINES_FILE = "/storage/emulated/0/lz/lines.json";
+    /** file 字段是相对路径时，按这个目录解析。 */
+    public static final String LINES_DIR = "/storage/emulated/0/lz/";
 
     /** 一条线路：kind + 显示名 + 取值（文件路径或链接，内置线路为空）。 */
     public static class Line {
@@ -104,32 +125,19 @@ public class SpiderLine {
     private static List<Line> cachedLocalLines = null;
 
     /**
-     * 扫本地线路文件：/storage/emulated/0/lz/ 和 /storage/emulated/0/Download/
-     * 里的 *.json。没有“所有文件访问”权限时 File.listFiles() 直接返回 null，
-     * 调用方只会看到内置项，不报错。
-     * 第 11 期 fix12：第一次调用时全量扫一遍并缓存，之后直接用缓存，不再扫磁盘。
+     * fix59：读专用线路文件 lines.json（/storage/emulated/0/lz/lines.json），
+     * 不再扫 /lz/ 和 Download/ 里的全部 *.json。
+     * 格式：{"lines": [{"name", "file" | "url" | "builtin", "enabled"}]}。
+     * file 相对路径按 /storage/emulated/0/lz/ 解析，绝对路径直接用；
+     * 不存在的 file、没写 file/url/builtin 的条目、enabled=false 的条目、
+     * 以及 cj.json（它不是线路配置）都跳过并记日志。
+     * 文件没有 / 读不出 / 解析失败 / 一条有效线路都没有时返回空列表，
+     * 调用方只剩内置线路，App 照常用。
+     * 第 11 期 fix12：第一次调用时全量读一遍并缓存，之后直接用缓存，不再读磁盘。
      */
     public static synchronized List<Line> scanLocalLines() {
         if (cachedLocalLines != null) return new ArrayList<Line>(cachedLocalLines);
-        List<Line> out = new ArrayList<Line>();
-        String[] dirs = new String[] {
-                "/storage/emulated/0/lz/",
-                "/storage/emulated/0/Download/" };
-        for (int i = 0; i < dirs.length; i++) {
-            try {
-                File dir = new File(dirs[i]);
-                File[] files = dir.listFiles();
-                if (files == null) continue;
-                for (int j = 0; j < files.length; j++) {
-                    File f = files[j];
-                    if (!f.isFile()) continue;
-                    String name = f.getName();
-                    if (!name.toLowerCase().endsWith(".json")) continue;
-                    out.add(new Line(KIND_FILE, name, f.getAbsolutePath()));
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        List<Line> out = parseLinesFile();
         Collections.sort(out, new Comparator<Line>() {
             @Override
             public int compare(Line a, Line b) {
@@ -137,7 +145,68 @@ public class SpiderLine {
             }
         });
         cachedLocalLines = out;
+        SpiderLog.log("native line scan file=" + LINES_FILE + " count=" + out.size());
         return new ArrayList<Line>(out);
+    }
+
+    /** 解析 lines.json，返回有效线路（builtin/file/url 三种）。 */
+    private static List<Line> parseLinesFile() {
+        List<Line> out = new ArrayList<Line>();
+        try {
+            File f = new File(LINES_FILE);
+            if (!f.isFile()) {
+                SpiderLog.log("native line file not found: " + LINES_FILE + " (only builtin)");
+                return out;
+            }
+            InputStream is = new FileInputStream(f);
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] tmp = new byte[4096];
+            int n;
+            while ((n = is.read(tmp)) != -1) buf.write(tmp, 0, n);
+            is.close();
+            String content = new String(buf.toByteArray(), "UTF-8").trim();
+            if (content.startsWith("\uFEFF")) content = content.substring(1);
+            JSONObject root = new JSONObject(content);
+            JSONArray arr = root.optJSONArray("lines");
+            if (arr == null) {
+                SpiderLog.log("native line file has no lines array: " + LINES_FILE);
+                return out;
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String name = o.optString("name", "").trim();
+                if (name.length() == 0) continue;
+                if (!o.optBoolean("enabled", true)) continue;
+                if (o.optBoolean("builtin", false)) {
+                    out.add(new Line(KIND_BUILTIN, name, ""));
+                    continue;
+                }
+                String url = o.optString("url", "").trim();
+                if (url.length() > 0) {
+                    out.add(new Line(KIND_URL, name, url));
+                    continue;
+                }
+                String file = o.optString("file", "").trim();
+                if (file.length() > 0) {
+                    File cfg = new File(file);
+                    if (!cfg.isAbsolute()) cfg = new File(LINES_DIR, file);
+                    // cj.json 不是线路配置（采集源文件），跳过，和原来扫目录时的规矩一样。
+                    if ("cj.json".equalsIgnoreCase(cfg.getName())) continue;
+                    if (!cfg.isFile()) {
+                        SpiderLog.log("native line skip missing file: " + name + " -> " + cfg.getAbsolutePath());
+                        continue;
+                    }
+                    out.add(new Line(KIND_FILE, name, cfg.getAbsolutePath()));
+                    continue;
+                }
+                SpiderLog.log("native line skip no file/url/builtin: " + name);
+            }
+        } catch (Throwable e) {
+            SpiderLog.log("native line parse fail: " + LINES_FILE + " err=" + e);
+            return new ArrayList<Line>();
+        }
+        return out;
     }
 
     /** 有没有“所有文件访问”权限（API 30+ 才有这个概念，低版本直接算有）。 */

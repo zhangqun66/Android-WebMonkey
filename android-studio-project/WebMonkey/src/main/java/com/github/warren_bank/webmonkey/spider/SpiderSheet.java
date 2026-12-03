@@ -515,10 +515,10 @@ public class SpiderSheet {
     // 点项选源（调 listener 后关弹窗）；点每项右侧开关只切换排除状态，不切源。
     // 返回 Dialog，调用方（首页）记下来，onDestroy 里 dismiss。
     // 第 11 期 fix2：tab 从 5 个改成 4 个 [线路] [Py] [Js] [采集源]，去掉“额外线路”。
-    // [线路] 是两级：一级列线路文件（内置 + 扫到的 *.json，cj.json 不是线路，排除），
-    // 点一个文件 = 选中它（存线路），内容切到二级——该线路的源列表（宿主源），
-    // 二级顶部有“‹ 返回线路”回一级；点二级里的源才关弹窗调 listener。
-    // Py/Js/采集源三 tab 和原来一样，每次打开现扫。
+    // fix59：[线路] 是单层列表（lines.json 里定义的线路 + 内置线路），
+    // 点一条线路 = 立即切换：存线路、后台读新线路的配置、取它的第一个源
+    // （优先和当前同 key 的站），关弹窗调 listener 进首页；不用先点线路文件
+    // 再进二级选源。Py/Js/采集源三 tab 和原来一样，每次打开现扫。
     // ---------------------------------------------------------------------------------------------
 
     public static Dialog showSourcePicker(final Activity activity, final SpiderTheme t,
@@ -540,14 +540,6 @@ public class SpiderSheet {
             if (types[i].equals(activeTab[0])) knownTab = true;
         }
         if (!knownTab) activeTab[0] = SpiderSources.TYPE_LINE;
-        // 线路 tab 的层级：0 = 线路文件列表，1 = 某条线路的源列表（宿主源）。
-        final String[] lineLevel = new String[] { "0" };
-        final SpiderLine.Line[] pickedLine = new SpiderLine.Line[] { currentLine };
-        // 二级的初始内容：当前线路的源（groups 里的 host 组就是它）；切了线路文件后
-        // 在工作线程里读新线路的配置，再把这里整份换掉。
-        final List<SpiderSources.Source> lineHosts = new ArrayList<SpiderSources.Source>();
-        List<SpiderSources.Source> initialHosts = groupSites(groups, SpiderSources.TYPE_HOST);
-        if (initialHosts != null) lineHosts.addAll(initialHosts);
         final String[] subTab = new String[] { "selected" };
         final String[] kw = new String[] { "" };
 
@@ -667,8 +659,6 @@ public class SpiderSheet {
                         @Override
                         public void onClick(View v) {
                             activeTab[0] = type;
-                            // 进 [线路] tab 永远从一级（线路文件列表）开始。
-                            lineLevel[0] = "0";
                             kw[0] = "";
                             search.setText("");
                             refresh[0].run();
@@ -681,21 +671,21 @@ public class SpiderSheet {
                     if (i > 0) lp.leftMargin = dp(activity, 4);
                     tabRow.addView(tab, lp);
                 }
-                // 子 tab 栏
-                subRow.removeAllViews();
-                // 当前 tab 的列表：线路 tab 按层级取（一级=线路文件，二级=该线路的源），其余取 group。
+                // 子 tab 栏：线路 tab 是单层线路列表，没有“已选/全部”概念，整栏藏起来。
                 final boolean isLineTab = SpiderSources.TYPE_LINE.equals(activeTab[0]);
-                final boolean isLineLevel0 = isLineTab && "0".equals(lineLevel[0]);
+                subRow.removeAllViews();
+                subRow.setVisibility(isLineTab ? View.GONE : View.VISIBLE);
+                // 当前 tab 的列表：线路 tab = lines.json 里的线路（单层），其余取 group。
                 List<SpiderSources.Source> rawList = isLineTab
-                        ? (isLineLevel0 ? buildLineSources(lines) : lineHosts)
+                        ? buildLineSources(lines)
                         : groupSites(groups, activeTab[0]);
                 if (rawList == null) rawList = new ArrayList<SpiderSources.Source>();
                 final List<SpiderSources.Source> curList = rawList;
-                // 排除集合按“站”类型取：线路 tab 二级是宿主站，用 host；一级是线路文件，没有排除。
-                final String exType = isLineTab ? SpiderSources.TYPE_HOST : activeTab[0];
+                // 排除集合按“站”类型取：线路行没有排除概念，用 line 类型（恒为空集）。
+                final String exType = isLineTab ? SpiderSources.TYPE_LINE : activeTab[0];
                 Set<String> ex = getExcludedSafe(activity, exType);
-                final int selectedCount = isLineLevel0 ? curList.size() : Math.max(0, curList.size() - ex.size());
-                final boolean allSelected = isLineLevel0 || ex.isEmpty();
+                final int selectedCount = isLineTab ? curList.size() : Math.max(0, curList.size() - ex.size());
+                final boolean allSelected = isLineTab || ex.isEmpty();
                 final TextView subSelected = new TextView(activity);
                 subSelected.setText("已选源 (" + selectedCount + ")");
                 subSelected.setTextSize(11);
@@ -754,16 +744,15 @@ public class SpiderSheet {
                         refresh[0].run();
                     }
                 });
-                // 线路文件一级没有排除概念，全部选中/取消全选藏起来。
-                if (isLineLevel0) toggleAll.setVisibility(View.GONE);
+                // fix59：线路 tab 整栏已藏（subRow GONE），这行只对站 tab 生效。
                 subRow.addView(toggleAll);
-                // 源列表：子 tab + 搜索过滤（一级线路文件不过滤排除）
+                // 源列表：子 tab + 搜索过滤（线路行不过滤排除）
                 List<SpiderSources.Source> filtered = new ArrayList<SpiderSources.Source>();
                 String q = kw[0] == null ? "" : kw[0].trim().toLowerCase();
                 Set<String> excluded = getExcludedSafe(activity, exType);
                 for (int i = 0; i < curList.size(); i++) {
                     SpiderSources.Source s = curList.get(i);
-                    if (!isLineLevel0 && "selected".equals(subTab[0]) && excluded.contains(s.key)) continue;
+                    if (!isLineTab && "selected".equals(subTab[0]) && excluded.contains(s.key)) continue;
                     if (q.length() > 0) {
                         String name = s.name == null ? "" : s.name.toLowerCase();
                         String key = s.key == null ? "" : s.key.toLowerCase();
@@ -774,27 +763,6 @@ public class SpiderSheet {
                 title.setText("数据源选择 (" + filtered.size() + ")");
                 currentItem[0] = null;
                 listBox.removeAllViews();
-                // 线路 tab 二级顶部：“‹ 返回线路（bb.json）”，点它回一级（搜不到、列表空时也要能回去）。
-                if (isLineTab && !isLineLevel0) {
-                    TextView back = new TextView(activity);
-                    String ln = pickedLine[0] == null ? "" : pickedLine[0].name;
-                    back.setText("‹ 返回线路" + (ln.length() > 0 ? "（" + ln + "）" : ""));
-                    back.setTextSize(13);
-                    back.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                    back.setTextColor(t.accent);
-                    back.setPadding(dp(activity, 6), dp(activity, 10), dp(activity, 6), dp(activity, 10));
-                    back.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            lineLevel[0] = "0";
-                            refresh[0].run();
-                        }
-                    });
-                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    blp.bottomMargin = dp(activity, 7);
-                    listBox.addView(back, blp);
-                }
                 if (filtered.isEmpty()) {
                     TextView empty = new TextView(activity);
                     empty.setText("selected".equals(subTab[0])
@@ -888,10 +856,11 @@ public class SpiderSheet {
                             @Override
                             public void onClick(View v) {
                                 if (isLineRow && s.line != null) {
-                                    // 点线路文件：存线路，后台读新线路的源，内容切到二级；弹窗不关。
+                                    // fix59：点线路 = 立即切换，只点一下：存线路，后台读新线路的
+                                    // 配置，取它的第一个源（优先和当前同 key 的站），关弹窗调
+                                    // listener 进首页；不用先进二级再选源。弹窗不关，只等读完。
                                     final SpiderLine.Line picked = s.line;
                                     SpiderLine.saveLine(activity, picked);
-                                    pickedLine[0] = picked;
                                     SpiderLog.log("native sheet source pick line " + picked.toPref());
                                     listBox.removeAllViews();
                                     TextView loading = new TextView(activity);
@@ -908,13 +877,36 @@ public class SpiderSheet {
                                                 SpiderConfig cfg = SpiderLine.loadConfig(activity, picked);
                                                 final List<SpiderSources.Source> hosts =
                                                         buildHostSources(cfg.getSites());
+                                                SpiderSources.Source target = null;
+                                                if (hosts != null) {
+                                                    for (int i = 0; i < hosts.size(); i++) {
+                                                        SpiderSources.Source h = hosts.get(i);
+                                                        if (h != null && h.key != null && h.key.equals(currentKey)) {
+                                                            target = h;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if (target == null && !hosts.isEmpty()) target = hosts.get(0);
+                                                }
+                                                final SpiderSources.Source pickTarget = target;
                                                 activity.runOnUiThread(new Runnable() {
                                                     @Override
                                                     public void run() {
-                                                        lineHosts.clear();
-                                                        lineHosts.addAll(hosts);
-                                                        lineLevel[0] = "1";
-                                                        refresh[0].run();
+                                                        if (pickTarget == null) {
+                                                            Toast.makeText(activity, "该线路没有可用源",
+                                                                    Toast.LENGTH_SHORT).show();
+                                                            refresh[0].run();
+                                                            return;
+                                                        }
+                                                        try {
+                                                            d.dismiss();
+                                                            listener.onSourcePicked(pickTarget);
+                                                        } catch (Throwable e) {
+                                                            SpiderLog.log("native sheet source pick line fail " + e);
+                                                            Toast.makeText(activity, "切换失败："
+                                                                    + (e.getMessage() == null ? e.toString() : e.getMessage()),
+                                                                    Toast.LENGTH_LONG).show();
+                                                        }
                                                     }
                                                 });
                                             } catch (final Throwable e) {
@@ -925,6 +917,7 @@ public class SpiderSheet {
                                                         Toast.makeText(activity, "线路加载失败："
                                                                 + (e.getMessage() == null ? e.toString() : e.getMessage()),
                                                                 Toast.LENGTH_LONG).show();
+                                                        refresh[0].run();
                                                     }
                                                 });
                                             }
@@ -1003,23 +996,33 @@ public class SpiderSheet {
         return null;
     }
 
-    /** 线路 tab 一级的行：内置线路永远第一行，后面是扫到的 *.json；cj.json 不是线路配置，跳过。 */
+    /** fix59：线路 tab 的行：lines.json 里的线路；内置线路永远第一行
+     *（lines.json 里写了内置就用它的名字，没写就补默认的；不会出现两条内置）。
+     * cj.json 不是线路配置，跳过（兜底）。 */
     private static List<SpiderSources.Source> buildLineSources(List<SpiderLine.Line> lines) {
         List<SpiderSources.Source> out = new ArrayList<SpiderSources.Source>();
-        SpiderLine.Line builtin = SpiderLine.Line.builtin();
-        out.add(new SpiderSources.Source(SpiderSources.TYPE_LINE, builtin.toPref(), builtin.name, null, builtin));
+        SpiderSources.Source builtinRow = null;
         if (lines != null) {
             for (int i = 0; i < lines.size(); i++) {
                 SpiderLine.Line l = lines.get(i);
                 if (l == null) continue;
                 if ("cj.json".equalsIgnoreCase(l.name)) continue;
-                out.add(new SpiderSources.Source(SpiderSources.TYPE_LINE, l.toPref(), l.name, null, l));
+                SpiderSources.Source row = new SpiderSources.Source(
+                        SpiderSources.TYPE_LINE, l.toPref(), l.name, null, l);
+                if (l.isBuiltin()) builtinRow = row;
+                else out.add(row);
             }
         }
+        if (builtinRow == null) {
+            SpiderLine.Line builtin = SpiderLine.Line.builtin();
+            builtinRow = new SpiderSources.Source(SpiderSources.TYPE_LINE,
+                    builtin.toPref(), builtin.name, null, builtin);
+        }
+        out.add(0, builtinRow);
         return out;
     }
 
-    /** 一条线路配置里的站点 → 宿主源（线路 tab 二级用）。 */
+    /** 一条线路配置里的站点 → 宿主源（点线路切换时取第一个源用）。 */
     private static List<SpiderSources.Source> buildHostSources(List<Site> sites) {
         List<SpiderSources.Source> out = new ArrayList<SpiderSources.Source>();
         if (sites == null) return out;
@@ -1057,12 +1060,15 @@ public class SpiderSheet {
         addLineRow(activity, t, d, SpiderLine.Line.builtin(), current, listener, body);
         if (lines != null) {
             for (int i = 0; i < lines.size(); i++) {
+                SpiderLine.Line l = lines.get(i);
+                // fix59：lines.json 里写了内置就不再重复加（内置已在第一行）。
+                if (l != null && l.isBuiltin()) continue;
                 addLineRow(activity, t, d, lines.get(i), current, listener, body);
             }
         }
         if (lines == null || lines.isEmpty()) {
             TextView hint = new TextView(activity);
-            hint.setText("手机上没找到线路文件（/lz/ 或 Download 里的 *.json），"
+            hint.setText("手机上没找到线路文件（/storage/emulated/0/lz/lines.json），"
                     + "或没有“所有文件访问”权限；也可以下面输入配置链接。");
             hint.setTextSize(12);
             hint.setTextColor(t.textSub);
