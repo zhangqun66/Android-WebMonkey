@@ -152,7 +152,27 @@ public class SiteApi {
         // 没起它时 Proxy.getUrl() 只是个空壳地址，请求过去没人接。
         // 每个进程只起一次（SpiderProxyServer 里的 AtomicBoolean 守卫）。
         SpiderProxyServer.start(this);
-        spider = jarLoader.getSpider(site.getKey(), api, ext);
+        // fix66：远程 Guard jar 是 wexguard 精简版，里面没有 PyExternalSpider /
+        // JsExternalSpider（21:44 日志：点红果 .py 源报 ClassNotFoundException）。
+        // 这两个是跑 .py/.js 文件的运行时类，不属于某条线路，不应依赖线路 jar。
+        // 只有这两个类、且 jar 加载抛 ClassNotFoundException 时，才回退到固化进
+        // App 的内置类（WmPySpider 是 sojar 原版的原样复制，WmJsSpider 是 fix63
+        // 已固化的）；其它 csp_Xxx（Guard 等）缺失时仍原样抛错，不吞。
+        // 回退后照常 init(appContext, ext) 并放进 spiders 缓存。
+        try {
+            spider = jarLoader.getSpider(site.getKey(), api, ext);
+        } catch (ClassNotFoundException e) {
+            if ("csp_PyExternalSpider".equals(api)) {
+                spider = new WmPySpider();
+            } else if ("csp_JsExternalSpider".equals(api)) {
+                spider = new WmJsSpider();
+            } else {
+                throw e;
+            }
+            spider.init(appContext, ext == null ? "" : ext);
+            SpiderLog.log("native py/js spider fallback builtin: " + api + " -> " + spider.getClass().getSimpleName());
+            SpiderLog.log("native py/js spider fallback builtin: jar lacks " + api + ", using built-in " + spider.getClass().getSimpleName());
+        }
         spiders.put(site.getKey(), spider);
         SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loaded api=" + site.getApi());
         Log.i(TAG, "spider loaded: " + site.getKey() + " api=" + site.getApi());
