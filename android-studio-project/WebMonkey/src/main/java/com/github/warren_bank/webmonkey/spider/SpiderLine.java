@@ -342,8 +342,11 @@ public class SpiderLine {
                 } catch (Throwable ignored) {
                 }
             }
-            // 第 11 期：把本次扫到的 py/js/cj 动态站点并进配置（host 在前，按 key 去重），再建 SiteApi。
-            SpiderSources.mergeDynamicSites(config);
+            // fix68：配置保持纯净，不再把 py/js/cj 动态站点并进来——
+            // 线路的站列表只含配置本身的 host 站（[线路] tab 只列这些）。
+            // 动态源的查找走 SpiderConfig.getSite 的回退（先查配置，
+            // 再查动态组缓存），点开/详情/搜索/代理都不受影响。
+            // 动态源并入那个方法的定义本身不动（保留，供别的路用）。
             SpiderHelper.setApi(new SiteApi(ctx, config));
             SpiderLog.log("native line applied: " + line.toPref()
                     + " sites=" + config.getSites().size());

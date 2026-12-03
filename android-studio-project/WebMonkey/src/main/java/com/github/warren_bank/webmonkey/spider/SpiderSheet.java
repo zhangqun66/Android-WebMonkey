@@ -790,9 +790,14 @@ public class SpiderSheet {
                 } else {
                     for (int i = 0; i < filtered.size(); i++) {
                         final SpiderSources.Source s = filtered.get(i);
-                        // fix60：各 tab 的行都是源行，没有线路文件行了；当前源打 ✓。
+                        // fix68：[线路] tab 的行是 host 源（s.type="host"），
+                        // 但传进来的 currentType 是 tab 名 "line"，原来直接
+                        // 比对永远不等——已选源既不打 ✓，打开也不滚动。
+                        // host/line 视为同一种（其余类型照旧严格比对）；
+                        // 已选源不在当前 tab 列表里时 isCurrent 全是 false，
+                        // currentItem 为 null，不滚动、不报错。
                         final boolean isCurrent = s.key != null && s.key.equals(currentKey)
-                                && s.type != null && s.type.equals(currentType);
+                                && sameSourceType(s.type, currentType);
                         final LinearLayout item = new LinearLayout(activity);
                         item.setOrientation(LinearLayout.HORIZONTAL);
                         item.setGravity(Gravity.CENTER_VERTICAL);
@@ -1167,6 +1172,16 @@ public class SpiderSheet {
     /** 把目标 view 滚到 ScrollView 可见区域里（抽屉打开时自动定位到当前项）。
      * 目标嵌在好几层 LinearLayout 里，getTop() 是相对父容器的，
      * 沿着父链一路加到 ScrollView 才是它在内容区里的绝对位置。 */
+    /** fix68：源行类型和当前源类型是否同一路。host 源行在 [线路] tab 里，
+     * 传进来的 currentType 是 tab 名 "line"，这两者算同一路；其余严格相等。
+     * 任何一边为 null 时只有两边都为 null 才算相等。 */
+    private static boolean sameSourceType(String rowType, String currentType) {
+        if (rowType == null || currentType == null) return rowType == currentType;
+        if (rowType.equals(currentType)) return true;
+        return (SpiderSources.TYPE_HOST.equals(rowType) && SpiderSources.TYPE_LINE.equals(currentType))
+                || (SpiderSources.TYPE_LINE.equals(rowType) && SpiderSources.TYPE_HOST.equals(currentType));
+    }
+
     private static void scrollIntoView(ScrollView sv, View target) {
         if (sv == null || target == null) return;
         int y = 0;

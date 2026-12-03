@@ -588,17 +588,14 @@ public class SpiderHomeActivity extends Activity {
                         postHomeError(seq, "站点列表为空，请检查线路配置", "");
                         return;
                     }
-                    // 第 11 期 fix12：把缓存的 py/js/cj 动态站点并进当前配置
-                    // （进程内一次性缓存，不扫磁盘；异常不抛），再按 pendingPick /
-                    // 上次选中定位。applyLine 里已经并过一次，这里再并一次是防
-                    // applyLine 失败时留的是旧配置，动态站点不在里面，选了也
-                    // 定位不到、回落默认源。
-                    try {
-                        SpiderSources.mergeDynamicSites(api.getConfig());
-                        SpiderLog.log("native home pick merge done sites=" + api.getConfig().getSites().size());
-                    } catch (Throwable e) {
-                        SpiderLog.log("native home pick merge fail " + e);
-                    }
+                    // fix68：不再把动态站点并进配置（和 applyLine 一样，
+                    // 配置保持纯净，只含本线路 host 站）。原来这里再并一次
+                    // 是防 applyLine 失败时旧配置里没有动态站、选了定位不到；
+                    // 现在定位走 SpiderConfig.getSite 的回退（先查配置，
+                    // 再查动态组缓存），不并也能定位到，兜底不再需要。
+                    // 注意 getSites() 返回的是配置的原列表对象，addSite
+                    // 会原地改它——留着这行合并，[线路] tab 还是 296 站。
+                    // 动态源并入那个方法的定义本身不动（保留，供别的路用）。
                     // 第 11 期：源定位。pendingPick（源弹窗刚选的站）优先，在新配置里找；
                     // 找不到（文件刚被删了）就回落到第一个宿主源并提示。都没有且是第一次
                     // 加载时，试上次选中的源；再找不到也回落到第一个宿主源。

@@ -273,6 +273,35 @@ public class SpiderSources {
         }
     }
 
+    /** fix68：按 key 在动态组缓存里找站点（py/js/cj 三组；xl 组没有 Site）。
+     * 供 SpiderConfig.getSite 回退用：配置保持纯净后，动态源不在配置里，
+     * 但首页/选源/详情/搜索/代理按 key 找 Site 时仍要找得到。只读缓存里的
+     * Site 对象（和原来 mergeDynamicSites 并进来的同一批），不扫磁盘；
+     * 第一次调到时触发一次 ensureDynamicScanned（同步、只扫一次）。
+     * key 为 null 或三组里都没有时返回 null。 */
+    public static Site findDynamicSite(String key) {
+        if (key == null) return null;
+        try {
+            ensureDynamicScanned();
+            Site s = findInCached(cachedPy, key);
+            if (s != null) return s;
+            s = findInCached(cachedJs, key);
+            if (s != null) return s;
+            return findInCached(cachedCj, key);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Site findInCached(List<Source> cached, String key) {
+        if (cached == null) return null;
+        for (int i = 0; i < cached.size(); i++) {
+            Source src = cached.get(i);
+            if (src != null && src.site != null && key.equals(src.site.getKey())) return src.site;
+        }
+        return null;
+    }
+
     // ---------------------------------------------------------------------------------------------
     // 上次选中 / 排除
     // ---------------------------------------------------------------------------------------------

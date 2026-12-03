@@ -119,6 +119,28 @@ public class SpiderConfig {
      */
     public static final int MAX_CONFIG_BYTES = 4 * 1024 * 1024;
 
+    /**
+     * fix68：URL 的 host 是中文域名时转 punycode（IDN.toASCII），其余原样。
+     * 任何异常都返回原串（调用方按原来的错处理）。相对路径/无 host/IP
+     * 字面量/IPv6/纯 ASCII host 一律不动；端口/路径/查询原样保留。
+     * 注意：** 形式的配置地址（TVBox 8位随机字符**Base64）不要走这里，
+     * loadFromUrl 里先判 embedded（decodeAddressPayload）再调这个方法。
+     */
+    public static String toAsciiUrl(String urlText) {
+        if (urlText == null) return null;
+        try {
+            URL u = new URL(urlText);
+            String host = u.getHost();
+            if (host == null || host.length() == 0) return urlText;
+            if (host.indexOf(':') >= 0) return urlText; // IPv6 字面量，不动
+            String ascii = java.net.IDN.toASCII(host);
+            if (ascii.equals(host)) return urlText;
+            return new URL(u.getProtocol(), ascii, u.getPort(), u.getFile()).toString();
+        } catch (Throwable ignored) {
+            return urlText;
+        }
+    }
+
     public static SpiderConfig loadFromUrl(String urlText) throws Exception {
         if (urlText == null || urlText.length() == 0) throw new IllegalArgumentException("url is empty");
         String embedded = SpiderConfigDecode.decodeAddressPayload(urlText);
@@ -128,7 +150,15 @@ public class SpiderConfig {
         }
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(urlText);
+            // fix68：中文域名（IDN）转 punycode。Java 的 HttpURLConnection
+            // 不会自动做 IDN 转换，new URL("http://www.嗷呜.cc/tv") 发请求
+            // 时 DNS 直接失败（http=000），fix61 的解码根本没机会跑。
+            // 先把 host 转成 ASCII（www.xn--nsr30b.cc）再建 URL；
+            // 显示/日志仍用原始 urlText。重定向是 HttpURLConnection
+            // 默认跟随（这里没关），服务器回的 Location 本身就是
+            // punycode ASCII（实测 /tv 302 到 http://www.xn--nsr30b.cc/），
+            // 相对跳转按 ASCII 基础地址解析，也没问题。
+            URL url = new URL(toAsciiUrl(urlText));
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(10000);
@@ -195,7 +225,12 @@ public class SpiderConfig {
         for (Site site : sites) {
             if (key.equals(site.getKey())) return site;
         }
-        return null;
+        // fix68：配置保持纯净（只含本线路 host 站），py/js/cj 动态源
+        // 不在配置里；配置里找不到时再查动态组缓存（进程内一次性
+        // 扫描，和原来 mergeDynamicSites 并进来的同一批 Site 对象，
+        // host 优先——key 冲突时配置里的先赢，和原来一样）。首页/
+        // 选源/详情/搜索/代理按 key 找 Site 全走这里，不用各处改。
+        return SpiderSources.findDynamicSite(key);
     }
 
     /** 加一个站点：已有相同 key 的先删掉再加（去重），否则直接 append；sites 为 null 时先建一个。 */
