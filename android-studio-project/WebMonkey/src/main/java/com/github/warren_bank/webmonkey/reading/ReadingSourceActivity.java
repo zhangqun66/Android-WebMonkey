@@ -38,6 +38,7 @@ public class ReadingSourceActivity extends Activity {
     private SourceAdapter adapter;
     private ListView listView;
     private LinearLayout emptyView;
+    private Button btnSelectAll; // fix70：全选按钮，文字随状态在“全选 / 取消全选”之间切换。
 
     private static int dp(Activity a, int v) {
         return ReadUi.dp(a, v);
@@ -197,6 +198,19 @@ public class ReadingSourceActivity extends Activity {
         opHint.setLayoutParams(opHintLp);
         root.addView(opHint);
 
+        // fix70：全选 / 取消全选切换，不用一个一个点。
+        btnSelectAll = ReadUi.primaryButton(this, "全选");
+        btnSelectAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleSelectAll();
+            }
+        });
+        LinearLayout.LayoutParams selLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        selLp.setMargins(0, 0, 0, dp(this, ReadTheme.GAP_LARGE));
+        btnSelectAll.setLayoutParams(selLp);
+        root.addView(btnSelectAll);
+
         // fix46：批量删除已停用的书源（不能用的源先点一下停用，再一键删掉）。
         Button btnDeleteDisabled = ReadUi.primaryButton(this, "删除已停用的书源");
         btnDeleteDisabled.setOnClickListener(new View.OnClickListener() {
@@ -315,6 +329,31 @@ public class ReadingSourceActivity extends Activity {
         boolean empty = sources.isEmpty();
         if (emptyView != null) emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
         if (listView != null) listView.setVisibility(empty ? View.GONE : View.VISIBLE);
+        // fix70：按钮文字跟着状态走，全部已启用就显示“取消全选”，否则“全选”。
+        if (btnSelectAll != null) btnSelectAll.setText(allEnabled() ? "取消全选" : "全选");
+    }
+
+    /** fix70：是否全部已启用（空列表算没全选）。 */
+    private boolean allEnabled() {
+        if (sources.isEmpty()) return false;
+        for (int i = 0; i < sources.size(); i++) {
+            if (!sources.get(i).enabled) return false;
+        }
+        return true;
+    }
+
+    /** fix70：全选 / 取消全选切换。全部已启用就全停用，否则全启用；走单条切换同一条存储路径。 */
+    private void toggleSelectAll() {
+        if (sources.isEmpty()) {
+            Toast.makeText(this, "还没有书源", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean target = !allEnabled();
+        for (int i = 0; i < sources.size(); i++) sources.get(i).enabled = target;
+        ReadStore.saveSources(this, sources);
+        refresh();
+        SpiderLog.log("native reading source select all enabled=" + target + " count=" + sources.size());
+        Toast.makeText(this, target ? "已全选 " + sources.size() + " 个书源" : "已取消全选", Toast.LENGTH_SHORT).show();
     }
 
     /** fix46：批量删除已停用的书源。先数一下，0 个就不弹框；有就弹确认框，点了才删。 */
