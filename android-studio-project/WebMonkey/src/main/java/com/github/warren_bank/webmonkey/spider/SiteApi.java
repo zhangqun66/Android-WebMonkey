@@ -121,8 +121,16 @@ public class SiteApi {
             }
         }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
-        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + config.getSpiderJar());
-        jarLoader.load(config.getSpiderJar());
+        // fix62：spider 字段可能是远程 jar 地址（TVBox 写法：url;md5;hash，
+        // 地址常伪装成 .jpg）；先下载到私有目录缓存再交给 JarLoader
+        // （它只认本地文件）。本地路径原样返回，不受影响。下载在后台线程
+        // 做——getSpider 只在后台调，别在主线程调。
+        // fix64：fix63 的 SiteApi 是按原版基线改的，漏了 fix62 这行，解压 fix63 后
+        // 远程 jar 下载被整段盖掉（21:34 日志：无 download/cache 行、直接 jar not found）。
+        // 本轮把 fix62 的 resolve 和 fix63 的 initGuardJar 合进同一版。
+        String jarPath = SpiderJarCache.resolve(appContext.getFilesDir(), config.getSpiderJar());
+        SpiderLog.log("SiteApi getSpider " + site.getKey() + ": loading jar " + jarPath);
+        jarLoader.load(jarPath);
         // fix63：Guard jar（wexguard）必须先调 jar 的 Init.init，把 native loader 设上，
         // 否则后面 getSpider 实例化 *Guard 时，BaseSpiderGuard 字段初始化调
         // DexNative.getSpider(null, ...) 会在 native 层崩进程（Java 侧 catch 不到，
