@@ -45,7 +45,9 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.OutputStreamWriter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -215,6 +217,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // fix51：本集的外挂字幕地址（py 音乐源 playerContent 的 subs[0].url，
     // SRT，指向 py 自己起的本地小服务）。解析成功时记下，文件加载完再 sub-add。
     private String currentSubsUrl = "";
+    // fix55：本集内联 lrc 转成的临时 SRT 文件路径（App 自己把 lrc 转 SRT 写进
+    // getCacheDir()，不依赖 py 的本地小服务）。解析成功时在 notePlayLyrics 里
+    // 生成，文件加载完 sub-add 这个本地文件；切音质线路后 FILE_LOADED 再触发，
+    // 路径还在，重新加一次。currentLrcSrtLen 是 SRT 文本长度（只记日志用）。
+    private String currentLrcSrtPath = "";
+    private int currentLrcSrtLen = 0;
     // fix53：本集的多线路（音质线路）：playerContent 的 url 数组解析出的
     // label/url 对。切音质时直接换 URL 播，不重新调 playerContent；切线路后
     // FILE_LOADED 会再触发，currentSubsUrl 还在，外挂字幕自动重新 sub-add。
@@ -644,14 +652,42 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         }).start();
     }
 
-    // fix51：记下本集的歌词信息。subsUrl 是外挂字幕地址（有就起播后 sub-add，
-    // 只记长度不记完整 URL）；没有外挂字幕、但有内联 lrc 文本时只记一条日志，
-    // 内联 lrc 暂不渲染（后续再做 UI）。
+    // fix55：记下本集的歌词信息。优先走内联 lrc：App 自己把 lrc 转成 SRT 写进
+    // getCacheDir() 的临时文件（文件名带当前 URL 的 hash，避免不同歌互相覆盖），
+    // 起播后 sub-add 这个本地文件，不依赖 py 的本地小服务；只有 lrc 为空、
+    // 但有 subsUrl 时，才用 fix52 原来的 sub-add <subsUrl>。两种都为空时
+    // 什么都不做。写失败只记日志不崩；转出 0 条时只记 lrc 长度（沿用 fix52 日志）。
     private void notePlayLyrics(SpiderHelper.PlayInfo info) {
         currentSubsUrl = (info == null || info.subsUrl == null) ? "" : info.subsUrl;
-        if (currentSubsUrl.length() == 0 && info != null
-                && info.lrc != null && info.lrc.length() > 0) {
-            SpiderLog.log("native mpvplayer lrc present len=" + info.lrc.length());
+        // 先清掉上一集的临时 SRT 路径（写新文件前删掉旧文件，避免缓存越积越多）。
+        if (currentLrcSrtPath != null && currentLrcSrtPath.length() > 0) {
+            try { new File(currentLrcSrtPath).delete(); } catch (Throwable ignored) {}
+        }
+        currentLrcSrtPath = "";
+        currentLrcSrtLen = 0;
+        if (info == null || info.lrc == null || info.lrc.length() == 0) return;
+        try {
+            String srt = SpiderHelper.lrcToSrt(info.lrc);
+            if (srt == null || srt.length() == 0) {
+                SpiderLog.log("native mpvplayer lrc present len=" + info.lrc.length());
+                return;
+            }
+            File dir = getCacheDir();
+            if (dir == null) return;
+            String name = "lyrics_" + ((currentPlayUrl == null ? "" : currentPlayUrl).hashCode() & 0x7fffffff) + ".srt";
+            File f = new File(dir, name);
+            OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(f), "UTF-8");
+            try {
+                w.write(srt);
+            } finally {
+                try { w.close(); } catch (Throwable ignored) {}
+            }
+            currentLrcSrtPath = f.getAbsolutePath();
+            currentLrcSrtLen = srt.length();
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer lrc srt fail: " + e);
+            currentLrcSrtPath = "";
+            currentLrcSrtLen = 0;
         }
     }
 
@@ -868,11 +904,25 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     if (eventId == MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED) {
                         fileLoaded = true;
                         SpiderLog.log("native mpvplayer started");
-                        // fix51：py 音乐源的外挂字幕（SRT，py 本地小服务提供），
-                        // 文件加载完再加，加失败只记日志不崩。
-                        if (currentSubsUrl != null && currentSubsUrl.length() > 0) {
+                        // fix55：歌词字幕。优先走内联 lrc 转成的本地 SRT 文件（App 自己
+                        // 写进 getCacheDir()，不依赖 py 的本地小服务）；只有 lrc 为空
+                        // 时才用 fix52 的 subsUrl。sub-add 带 "select" 显式选中新轨，
+                        // 再把 sub-visibility 打开，确保字幕可见（两条都是 mpv 标准
+                        // 命令，set 的用法和换声道/改比例那几处一样）。切音质线路后
+                        // FILE_LOADED 再触发，路径还在，自动重新加一次。加失败只记
+                        // 日志不崩。只记 SRT 文本长度，不记路径里的敏感内容。
+                        if (currentLrcSrtPath != null && currentLrcSrtPath.length() > 0) {
                             try {
-                                mpv.command(new String[]{"sub-add", currentSubsUrl});
+                                mpv.command(new String[]{"sub-add", currentLrcSrtPath, "select"});
+                                try { mpv.command(new String[]{"set", "sub-visibility", "yes"}); } catch (Throwable ignored) {}
+                                SpiderLog.log("native mpvplayer lrc srt file len=" + currentLrcSrtLen);
+                            } catch (Throwable e) {
+                                SpiderLog.log("native mpvplayer sub-add fail: " + e);
+                            }
+                        } else if (currentSubsUrl != null && currentSubsUrl.length() > 0) {
+                            try {
+                                mpv.command(new String[]{"sub-add", currentSubsUrl, "select"});
+                                try { mpv.command(new String[]{"set", "sub-visibility", "yes"}); } catch (Throwable ignored) {}
                                 SpiderLog.log("native mpvplayer subs url len=" + currentSubsUrl.length());
                             } catch (Throwable e) {
                                 SpiderLog.log("native mpvplayer sub-add fail: " + e);
@@ -1649,6 +1699,14 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         // fix53：换源了，旧一集的音质线路作废；新解析成功后 notePlayLines 会重新记。
         qualityLines = new ArrayList<SpiderHelper.PlayLine>();
         qualityIdx = 0;
+        // fix55：换源了，旧一集的歌词也作废（临时 SRT 路径和 subsUrl 一起清掉，
+        // 避免 FILE_LOADED 在新解析完成前把旧歌词重新加上）。
+        if (currentLrcSrtPath != null && currentLrcSrtPath.length() > 0) {
+            try { new File(currentLrcSrtPath).delete(); } catch (Throwable ignored) {}
+        }
+        currentLrcSrtPath = "";
+        currentLrcSrtLen = 0;
+        currentSubsUrl = "";
         eps = new ArrayList<SpiderHelper.Episode>(src.eps);
         epIndex = 0;
         epName = eps.get(0).name == null ? "" : eps.get(0).name;

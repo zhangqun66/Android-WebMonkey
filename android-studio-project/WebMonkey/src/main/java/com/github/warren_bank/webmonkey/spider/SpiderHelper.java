@@ -483,4 +483,110 @@ public class SpiderHelper {
         }
         return info;
     }
+
+    /**
+     * fix55：把标准 LRC 文本转成 SRT 文本（给 MPV 的 sub-add 用，App 自己转，
+     * 不依赖 py 的本地小服务）。只认 [mm:ss.xx] / [mm:ss.xxx] 时间戳行；
+     * [ti:]/[ar:] 这类元数据行和空文本行跳过；一行多个时间戳的拆成多条。
+     * 每条显示到下一条的时间戳，最后一条 +4 秒（和落雪.py 里 lrc_to_srt
+     * 的 tail=4.0 一致）。SRT 格式：序号、HH:MM:SS,mmm --> HH:MM:SS,mmm、
+     * 文本、空行。输入为空或解析出 0 条时返回 ""，不崩。
+     */
+    public static String lrcToSrt(String lrc) {
+        if (lrc == null || lrc.length() == 0) return "";
+        ArrayList<long[]> times = new ArrayList<long[]>();
+        ArrayList<String> texts = new ArrayList<String>();
+        String[] lines = lrc.split("\n");
+        for (int li = 0; li < lines.length; li++) {
+            String line = lines[li];
+            if (line == null) continue;
+            line = line.replace("\r", "").trim();
+            if (line.length() == 0) continue;
+            // 逐个抠开头的 [..]；不是时间戳的 [..]（如 [ti:]）整行跳过。
+            int pos = 0;
+            ArrayList<Long> stamps = new ArrayList<Long>();
+            boolean ok = true;
+            while (pos < line.length() && line.charAt(pos) == '[') {
+                int close = line.indexOf(']', pos);
+                if (close < 0) { ok = false; break; }
+                long ms = parseLrcStamp(line.substring(pos + 1, close));
+                if (ms < 0) { ok = false; break; }
+                stamps.add(Long.valueOf(ms));
+                pos = close + 1;
+            }
+            if (!ok || stamps.isEmpty()) continue;
+            String text = line.substring(pos).trim();
+            if (text.length() == 0) continue;
+            for (int si = 0; si < stamps.size(); si++) {
+                times.add(new long[]{stamps.get(si).longValue()});
+                texts.add(text);
+            }
+        }
+        if (times.isEmpty()) return "";
+        // 按开始时间升序（歌词行数小，直接插入排序；同时换 texts，保持一一对应）。
+        for (int i = 1; i < times.size(); i++) {
+            long t = times.get(i)[0];
+            String tx = texts.get(i);
+            int j = i - 1;
+            while (j >= 0 && times.get(j)[0] > t) {
+                times.get(j + 1)[0] = times.get(j)[0];
+                texts.set(j + 1, texts.get(j));
+                j--;
+            }
+            times.get(j + 1)[0] = t;
+            texts.set(j + 1, tx);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < times.size(); i++) {
+            long start = times.get(i)[0];
+            long end = (i + 1 < times.size()) ? times.get(i + 1)[0] : start + 4000;
+            if (end <= start) end = start + 1000;
+            sb.append(i + 1).append("\n");
+            sb.append(formatSrtTime(start)).append(" --> ").append(formatSrtTime(end)).append("\n");
+            sb.append(texts.get(i)).append("\n\n");
+        }
+        return sb.toString();
+    }
+
+    /** 解析 [mm:ss.xx] / [mm:ss.xxx]（也容忍无小数和一位分钟），失败返回 -1。 */
+    private static long parseLrcStamp(String inside) {
+        try {
+            int colon = inside.indexOf(':');
+            if (colon <= 0) return -1;
+            String minPart = inside.substring(0, colon).trim();
+            String rest = inside.substring(colon + 1).trim();
+            int dot = rest.indexOf('.');
+            String secPart = dot < 0 ? rest : rest.substring(0, dot);
+            String fracPart = dot < 0 ? "" : rest.substring(dot + 1);
+            if (minPart.length() == 0 || secPart.length() == 0) return -1;
+            for (int i = 0; i < minPart.length(); i++) if (!Character.isDigit(minPart.charAt(i))) return -1;
+            for (int i = 0; i < secPart.length(); i++) if (!Character.isDigit(secPart.charAt(i))) return -1;
+            for (int i = 0; i < fracPart.length(); i++) if (!Character.isDigit(fracPart.charAt(i))) return -1;
+            long ms = Long.parseLong(minPart) * 60000 + Long.parseLong(secPart) * 1000;
+            if (fracPart.length() > 0) {
+                String f = fracPart.length() > 3 ? fracPart.substring(0, 3) : fracPart;
+                long fv = Long.parseLong(f);
+                if (f.length() == 1) ms += fv * 100;
+                else if (f.length() == 2) ms += fv * 10;
+                else ms += fv;
+            }
+            return ms;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** 毫秒 → SRT 时间戳 HH:MM:SS,mmm（毫秒补零到 3 位）。 */
+    private static String formatSrtTime(long ms) {
+        if (ms < 0) ms = 0;
+        long h = ms / 3600000;
+        long m = (ms % 3600000) / 60000;
+        long s = (ms % 60000) / 1000;
+        long r = ms % 1000;
+        String hs = h < 10 ? "0" + h : String.valueOf(h);
+        String ms2 = m < 10 ? "0" + m : String.valueOf(m);
+        String ss = s < 10 ? "0" + s : String.valueOf(s);
+        String rs = r < 10 ? "00" + r : (r < 100 ? "0" + r : String.valueOf(r));
+        return hs + ":" + ms2 + ":" + ss + "," + rs;
+    }
 }

@@ -599,10 +599,13 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                             + " parse=" + info.parse + " err=" + err);
                     // fix51：py 音乐源歌词字段只记日志（原生 MediaPlayer 外挂字幕不好接，
                     // MPV 是主路径）。只记长度不记内容。
+                    // fix55：内联 lrc 也记一下转 SRT 的结果（长度 0 = 转不出东西）。
                     if (info.subsUrl != null && info.subsUrl.length() > 0) {
                         SpiderLog.log("native player subs url len=" + info.subsUrl.length());
                     } else if (info.lrc != null && info.lrc.length() > 0) {
-                        SpiderLog.log("native player lrc present len=" + info.lrc.length());
+                        String srt = SpiderHelper.lrcToSrt(info.lrc);
+                        SpiderLog.log("native player lrc present len=" + info.lrc.length()
+                                + " srt len=" + (srt == null ? 0 : srt.length()));
                     }
                     // fix53：多线路只记 label（不记 URL），列表留给以后接切线路 UI。
                     qualityLines = new ArrayList<SpiderHelper.PlayLine>();
