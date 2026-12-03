@@ -2318,15 +2318,25 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 try {
                     if (epUrl == null || epUrl.length() == 0) return new String[]{"", ""};
                     SiteApi api = SpiderHelper.getApi(appCtx);
-                    if (api == null) return new String[]{"", ""};
+                    if (api == null) {
+                        SpiderLog.log("native music fetchMedia fail: SiteApi null ep=" + epUrl);
+                        return new String[]{"", ""};
+                    }
                     String json = api.playerContent(resolveSiteKey, resolveFlag, epUrl, "[]");
                     SpiderHelper.PlayInfo info = SpiderHelper.parsePlay(json);
-                    if (info == null || info.url == null || info.url.length() == 0) return new String[]{"", ""};
+                    if (info == null || info.url == null || info.url.length() == 0) {
+                        SpiderLog.log("native music fetchMedia empty ep=" + epUrl);
+                        return new String[]{"", ""};
+                    }
                     // 歌词是标准 LRC 文本（[mm:ss.xx]），和播放器 parseLRC 要的格式一致；
                     // 汽水/落雪的 lrc 带 <ms,dur> 逐字标签，先去掉，和当前这首的处理一样。
                     String lrcOut = (info.lrc == null) ? "" : stripLrcTags(info.lrc);
+                    SpiderLog.log("native music fetchMedia ok ep=" + epUrl
+                            + " urlLen=" + info.url.length() + " lrcLen=" + lrcOut.length()
+                            + " parse=" + info.parse);
                     return new String[]{info.url, lrcOut};
                 } catch (Throwable t) {
+                    SpiderLog.log("native music fetchMedia fail: " + t);
                     return new String[]{"", ""};
                 }
             }

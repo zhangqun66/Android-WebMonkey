@@ -437,13 +437,17 @@ public class MusicUiManager {
                 String lrc = "";
 
                 MediaProvider mp = (mediaProvider != null) ? mediaProvider : sGlobalMediaProvider;
+                SpiderLog.log("native music requireMedia id=" + id + " idx=" + index
+                        + " provider=" + (mp != null ? "yes" : "null"));
                 if (mp != null) {
                     try {
                         String[] res = mp.fetchMedia(id);
                         if (res != null && res.length > 0 && res[0] != null) realUrl = res[0];
                         if (res != null && res.length > 1 && res[1] != null) lrc = res[1];
+                        SpiderLog.log("native music requireMedia provider done urlLen=" + realUrl.length()
+                                + " lrcLen=" + lrc.length());
                     } catch (Throwable t) {
-                        t.printStackTrace();
+                        SpiderLog.log("native music requireMedia provider fail: " + t);
                     }
                 }
 
