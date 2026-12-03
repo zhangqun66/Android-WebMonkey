@@ -212,6 +212,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     private String playUrl = "";
     // 本集实际要播的地址（解析后；parse==1 时这里先是解析链接，嗅探出真地址后再换成它）。
     private String currentPlayUrl = "";
+    // fix51：本集的外挂字幕地址（py 音乐源 playerContent 的 subs[0].url，
+    // SRT，指向 py 自己起的本地小服务）。解析成功时记下，文件加载完再 sub-add。
+    private String currentSubsUrl = "";
     private Map<String, String> playHeaders = new HashMap<String, String>();
     // 预取下一集：本集开始播后，在后台把下一集的播放地址先取好缓存起来，
     // 切到下一集时直接用缓存，秒播。缓存的是 PlayInfo（url/parse/headers），
@@ -606,6 +609,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             epUrl = targetEpUrl;
                             epIndex = targetIndex;
                             currentPlayUrl = info.url;
+                            notePlayLyrics(info);
                             // 第 7 期 fix8：新一集重新解析成功，重试标志清零；
                             // 只打 header 的 key 名（值里可能有 token，不打）。
                             retrySniffed = false;
@@ -632,6 +636,17 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 }
             }
         }).start();
+    }
+
+    // fix51：记下本集的歌词信息。subsUrl 是外挂字幕地址（有就起播后 sub-add，
+    // 只记长度不记完整 URL）；没有外挂字幕、但有内联 lrc 文本时只记一条日志，
+    // 内联 lrc 暂不渲染（后续再做 UI）。
+    private void notePlayLyrics(SpiderHelper.PlayInfo info) {
+        currentSubsUrl = (info == null || info.subsUrl == null) ? "" : info.subsUrl;
+        if (currentSubsUrl.length() == 0 && info != null
+                && info.lrc != null && info.lrc.length() > 0) {
+            SpiderLog.log("native mpvplayer lrc present len=" + info.lrc.length());
+        }
     }
 
     /** 预取下一集的播放地址：本集开始播后在后台取好缓存起来。
@@ -820,6 +835,16 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     if (eventId == MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED) {
                         fileLoaded = true;
                         SpiderLog.log("native mpvplayer started");
+                        // fix51：py 音乐源的外挂字幕（SRT，py 本地小服务提供），
+                        // 文件加载完再加，加失败只记日志不崩。
+                        if (currentSubsUrl != null && currentSubsUrl.length() > 0) {
+                            try {
+                                mpv.command(new String[]{"sub-add", currentSubsUrl});
+                                SpiderLog.log("native mpvplayer subs url len=" + currentSubsUrl.length());
+                            } catch (Throwable e) {
+                                SpiderLog.log("native mpvplayer sub-add fail: " + e);
+                            }
+                        }
                         // 第 7 期 fix10：started 时也打一次 mpv 日志（失败时才打
                         // 看不到 VO 初始化和视频流信息；这轮文件已加载开始播了，
                         // 但用户说没画面，要看看到底有没有视频轨道、用什么解码）。
@@ -1825,6 +1850,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     ? new HashMap<String, String>() : info.headers;
             epUrl = ep.url;
             currentPlayUrl = info.url;
+            notePlayLyrics(info);
             retrySniffed = false;
             playCandidateUrl(info.url, info.parse);
             prefetchNextEpisode();

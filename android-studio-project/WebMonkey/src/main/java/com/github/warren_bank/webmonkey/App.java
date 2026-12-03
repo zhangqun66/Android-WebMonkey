@@ -3,6 +3,8 @@ package com.github.warren_bank.webmonkey;
 import com.github.catvod.Runtime;
 import com.github.warren_bank.webmonkey.extras.TLSSocketFactory;
 import com.github.warren_bank.webmonkey.spider.CrashHandler;
+import com.github.warren_bank.webmonkey.spider.MusicBridgeServer;
+import com.github.warren_bank.webmonkey.spider.MusicUiManager;
 import com.github.warren_bank.webmonkey.spider.SpiderDialogBridge;
 import com.github.warren_bank.webmonkey.spider.SpiderPython;
 import com.github.warren_bank.webmonkey.spider.SpiderRuntime;
@@ -62,6 +64,13 @@ public class App extends Application {
     // 第 11 期 fix25-dialog：对话框桥接跟踪前台 Activity（只注册一次，
     // 供 SpiderDialogBridge.show() 弹 AlertDialog 用）。
     SpiderDialogBridge.install(this);
+    // fix51：音乐歌词桥。宿主侧拉起 MusicBridgeServer（127.0.0.1:8084），
+    // 外部 py 服务发 {"action":"openMusicPlayer","params":{...}} 就能打开
+    // 带歌词的音乐播放器（MusicUiManager，歌词由 py 服务在 params 里带 lrcContent）。
+    // 纯宿主代码，不依赖 jar，也不调 jar 的 Init.init（它会连 PyServer、
+    // JarApiServer 等一起拉起来，见 SpiderJsServer 的注释）；只起这一个服务。
+    MusicBridgeServer.init(new MusicUiManager(this));
+    MusicBridgeServer.start();
     SpiderRuntime.init(this);
 
   }

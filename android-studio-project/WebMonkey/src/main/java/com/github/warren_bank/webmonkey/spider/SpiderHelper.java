@@ -366,6 +366,12 @@ public class SpiderHelper {
         // 只能走通用嗅探；先把值保留下来，不再悄悄丢掉。
         public String jx = "";
         public Map<String, String> headers = new HashMap<String, String>();
+        // fix51：py 音乐源（落雪音乐）的 playerContent 还会带歌词字段：
+        // subs 是外挂字幕数组 [{"name":"歌词","url":"http://127.0.0.1:端口/s/xxx.srt","lang":"zh"}]，
+        // 指向 py 自己起的本地小服务；lrc 是内联标准滚动歌词文本。
+        // 这里只解析保存，渲染由播放器决定（MPV 用 sub-add 加外挂字幕）。
+        public String subsUrl = "";
+        public String lrc = "";
     }
 
     public static PlayInfo parsePlay(String json) {
@@ -394,6 +400,14 @@ public class SpiderHelper {
                 }
             }
             info.headers = headersToMap(headerObj);
+            // fix51：py 音乐源歌词字段。subs 是数组，取第一个元素的 url；
+            // lrc 是内联歌词文本。只读不渲染，播放器那边再决定怎么用。
+            info.lrc = obj.optString("lrc", "");
+            JSONArray subsArr = obj.optJSONArray("subs");
+            if (subsArr != null && subsArr.length() > 0) {
+                JSONObject sub0 = subsArr.optJSONObject(0);
+                if (sub0 != null) info.subsUrl = sub0.optString("url", "");
+            }
         } catch (Throwable ignored) {
         }
         return info;

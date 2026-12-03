@@ -594,6 +594,13 @@ public class SpiderPlayerActivity extends Activity implements SurfaceHolder.Call
                     final SpiderHelper.PlayInfo info = SpiderHelper.parsePlay(json);
                     SpiderLog.log("native player playerContent done hasUrl=" + (info.url.length() > 0)
                             + " parse=" + info.parse + " err=" + err);
+                    // fix51：py 音乐源歌词字段只记日志（原生 MediaPlayer 外挂字幕不好接，
+                    // MPV 是主路径）。只记长度不记内容。
+                    if (info.subsUrl != null && info.subsUrl.length() > 0) {
+                        SpiderLog.log("native player subs url len=" + info.subsUrl.length());
+                    } else if (info.lrc != null && info.lrc.length() > 0) {
+                        SpiderLog.log("native player lrc present len=" + info.lrc.length());
+                    }
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {

@@ -100,6 +100,14 @@ public final class SpiderDialogBridge implements AutoCloseable {
     private static volatile Activity foregroundActivity;
     private static volatile boolean installed;
 
+    /** fix51：给 MusicUiManager 用：取当前前台 Activity；没有前台 Activity、
+     *  正在结束或已销毁时返回 null（调用方原样处理，不弹框）。 */
+    public static Activity getForegroundActivity() {
+        Activity a = foregroundActivity;
+        if (a != null && (a.isFinishing() || a.isDestroyed())) return null;
+        return a;
+    }
+
     public static void install(Application app) {
         if (installed) return;
         installed = true;
