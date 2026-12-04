@@ -1228,7 +1228,7 @@ public class MusicUiManager {
                 "var hasValidUrl = (vUrl && vUrl !== '' && vUrl !== 'null' && vUrl !== 'undefined');" +
                 "if(window.AndroidBridge)window.AndroidBridge.logAudio('init hasValidUrl='+hasValidUrl+' vUrlLen='+(vUrl?vUrl.length:0)+' start='+currentPlayIndex);" +
                 "if(hasValidUrl){" +
-                "audio.src=vUrl;audio.play().then(()=>{isPlaying=true;startProgressTimer();updatePlayState();}).catch((err)=>{if(window.AndroidBridge)window.AndroidBridge.logAudio('init play reject '+err);playIndex(currentPlayIndex);});" +
+                "audio.src=vUrl;audio.play().then(()=>{isPlaying=true;startProgressTimer();updatePlayState();}).catch((err)=>{if(window.AndroidBridge)window.AndroidBridge.logAudio('init play reject '+err);if(currentPlayIndex===" + startIndex + ")playIndex(currentPlayIndex);});" +
                 "}else if(playlistData && playlistData.length > 0){" +
                 "playIndex(currentPlayIndex);" +
                 "}" +
