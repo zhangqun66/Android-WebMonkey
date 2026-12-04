@@ -410,6 +410,16 @@ public class SiteApi {
             }
             Spider spider = getSpider(site);
             String json = spider.searchContent(key, quick, (pg == null || pg.length() == 0) ? "1" : pg);
+            // fix80h：兜底——jar 里的老蜘蛛（PyExternalSpider/JsExternalSpider）
+            // 可能还没补 3 参数版，3 参数版掉回基类会返回空；这时改调 2 参数版
+            // （所有蜘蛛都覆写了 2 参数版），不等 jar 重编也能搜。
+            if (json == null || json.trim().length() == 0 || "{}".equals(json.trim())) {
+                SpiderLog.log("SiteApi searchContent " + siteKey + " 3-arg empty, fallback to 2-arg");
+                try {
+                    json = spider.searchContent(key, quick);
+                } catch (Throwable ignored) {
+                }
+            }
             SpiderLog.log("SiteApi searchContent " + siteKey + " ok len=" + (json == null ? -1 : json.length()));
             return json == null ? "{}" : json;
         } catch (Throwable e) {
