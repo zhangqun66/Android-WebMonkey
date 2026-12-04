@@ -647,6 +647,10 @@ public class WmJsSpider extends Spider {
     @Override public String detailContent(List<String> ids) { return callJS("detail", ids.get(0)); }
     @Override public String searchContent(String key, boolean quick) { return callJS("search", key, quick); }
 
+    // fix80h：同 WmPySpider——SiteApi 调 3 参数版，之前只覆写了 2 参数版，
+    // 3 参数版掉回基类直接 return ""，所有 js 源搜索也是空。补上。
+    @Override public String searchContent(String key, boolean quick, String pg) { return callJS("search", key, quick, (pg == null || pg.length() == 0) ? "1" : pg); }
+
     @Override
     public String playerContent(String flag, String id, List<String> vip) {
         String res = callJS("play", flag, id, vip);

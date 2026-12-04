@@ -289,6 +289,17 @@ public class WmPySpider extends Spider {
         return callPythonMethod("searchContent", key, quick);
     }
 
+    // fix80h：SiteApi 调的是 3 参数版 searchContent(key, quick, pg)，
+    // 之前 WmPySpider 只覆写了 2 参数版，3 参数版掉回基类 Spider，
+    // 基类直接 return ""，所以所有 py 源搜索都是空（len=0）。
+    // 补上 3 参数版，把 pg 透传给 Python（py 的 searchContent 本来就
+    // 有 pg 参数，默认 "1"）。JS 源同病，见 WmJsSpider。
+    @Override
+    public String searchContent(String key, boolean quick, String pg) {
+        return callPythonMethod("searchContent", key, quick,
+                (pg == null || pg.length() == 0) ? "1" : pg);
+    }
+
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) {
         Object[] vipFlagsArray = (vipFlags != null) ? vipFlags.toArray() : new Object[0];
