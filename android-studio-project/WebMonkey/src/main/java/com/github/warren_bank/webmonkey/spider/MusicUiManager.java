@@ -43,7 +43,6 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -53,7 +52,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -781,73 +779,10 @@ public class MusicUiManager {
                 return true;
             }
 
-            // fix79b：拦截改成“所有 http/https 请求都带头拉”。
-            // 上一版只拦带 .mp3 后缀或等于 audioUrl 的请求，但网易
-            // 直链（m701.music.126.net/...）既没后缀，每次解析
-            // 还换时间戳，URL 对不上就悄悄 return null，连日志
-            // 都没有——看着像拦截没跑，其实是过滤器把音频漏了。
-            // 这个 WebView 只拉音频和封面图，封面带头也无害，
-            // 失败一律返回 null 让 WebView 自己再试，不崩。
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null;
-                try {
-                    String url = request.getUrl().toString();
-                    if (url == null) return null;
-                    if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
-                    Map<String, String> hdrs = audioHeaders;
-                    if (hdrs == null || hdrs.isEmpty()) {
-                        SpiderLog.log("native music audio intercept skip no-headers url=" + url);
-                        return null;
-                    }
-                    SpiderLog.log("native music audio intercept try urlLen=" + url.length() + " host=" + request.getUrl().getHost());
-                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(60000);
-                    conn.setInstanceFollowRedirects(true);
-                    Map<String, String> reqHdrs = request.getRequestHeaders();
-                    if (reqHdrs != null) {
-                        for (Map.Entry<String, String> e : reqHdrs.entrySet()) {
-                            if (e.getKey() == null) continue;
-                            String k = e.getKey();
-                            if (k.equalsIgnoreCase("Referer") || k.equalsIgnoreCase("User-Agent")) continue;
-                            conn.setRequestProperty(k, e.getValue());
-                        }
-                    }
-                    for (Map.Entry<String, String> e : hdrs.entrySet()) {
-                        if (e.getKey() == null || e.getValue() == null) continue;
-                        conn.setRequestProperty(e.getKey(), e.getValue());
-                    }
-                    conn.connect();
-                    int code = conn.getResponseCode();
-                    if (code < 200 || code >= 400) {
-                        try { conn.disconnect(); } catch (Throwable ignored) {}
-                        return null;
-                    }
-                    String contentType = conn.getContentType();
-                    String mime = "audio/mpeg";
-                    if (contentType != null && contentType.length() > 0) {
-                        int semi = contentType.indexOf(';');
-                        mime = (semi >= 0) ? contentType.substring(0, semi).trim() : contentType.trim();
-                        if (mime.length() == 0) mime = "audio/mpeg";
-                    }
-                    Map<String, String> respHeaders = new HashMap<String, String>();
-                    String len = conn.getHeaderField("Content-Length");
-                    if (len != null) respHeaders.put("Content-Length", len);
-                    String cr = conn.getHeaderField("Content-Range");
-                    if (cr != null) respHeaders.put("Content-Range", cr);
-                    String ar = conn.getHeaderField("Accept-Ranges");
-                    if (ar != null) respHeaders.put("Accept-Ranges", ar);
-                    String reason = conn.getResponseMessage();
-                    if (reason == null) reason = "OK";
-                    InputStream in = conn.getInputStream();
-                    SpiderLog.log("native music audio intercept ok code=" + code + " mime=" + mime + " urlLen=" + url.length());
-                    return new WebResourceResponse(mime, "", code, reason, respHeaders, in);
-                } catch (Throwable t) {
-                    return null;
-                }
-            }
+            // fix80b：拦截器已删。音频改走原生 MediaPlayer（自带头），
+            // WebView 不再拉音频；拦截器留着反而把封面图也拦了，
+            // 图的 Referer 不对就加载失败，背景和封面全没了。
+            // 现在图片走 WebView 原路加载，不再拦截。
         });
     }
 
@@ -896,7 +831,7 @@ public class MusicUiManager {
                 "<meta name=\"referrer\" content=\"no-referrer\"><title>流光音乐</title><style>" +
                 ":root{--pink:#ff2d87;--purple:#9d4edd;--cyan:#00f2fe;--mask1:rgba(255,45,135,0.18);--mask2:rgba(157,78,221,0.10);}" +
                 "*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;}" +
-                "html,body{width:100%;height:100%;overflow:hidden;background:transparent!important;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#fff;}" +
+                "html,body{width:100%;height:100%;overflow:hidden;background:#141526;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#fff;}" +
                 "#cover-bg{position:fixed;top:-10%;left:-10%;width:120%;height:120%;background-size:cover;background-position:center;" +
                 "filter:blur(28px) saturate(2.6) brightness(1.38);opacity:0.96;z-index:0;" +
                 "transition:opacity .5s ease;transform:translate3d(0,0,0);will-change:opacity;backface-visibility:hidden;}" +
