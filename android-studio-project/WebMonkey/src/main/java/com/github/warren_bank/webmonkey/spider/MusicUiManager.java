@@ -39,6 +39,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -48,6 +49,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -55,6 +57,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 public class MusicUiManager {
 
@@ -72,6 +76,23 @@ public class MusicUiManager {
 
     private static volatile MediaProvider sGlobalMediaProvider = null;
     private MediaProvider mediaProvider;
+
+    // fix79：<audio> 拉直链时 WebView 不带 Referer/User-Agent，CDN
+    // 不回包（不报错、一直挂起，play() 永远等不到数据，29 秒也不出声）。
+    // mpv 能播就是因为它带了这两个头。这里用 shouldInterceptRequest
+    // 把音频请求拦下来，用 Java 自己带头去拉，再把流交给 WebView。
+    // volatile + 每次换新 Map：拦截跑在后台线程，读写不加锁也安全。
+    private volatile Map<String, String> audioHeaders = new HashMap<String, String>();
+    private volatile String audioUrl = "";
+
+    public void setAudioHeaders(String url, Map<String, String> headers) {
+        if (url != null) audioUrl = url;
+        if (headers == null) {
+            audioHeaders = new HashMap<String, String>();
+        } else {
+            audioHeaders = new HashMap<String, String>(headers);
+        }
+    }
 
     public interface BackHandler {
         boolean onBack();
@@ -584,6 +605,76 @@ public class MusicUiManager {
                     }
                 }
                 return true;
+            }
+
+            // fix79：音频直链带头拉。只拦音频（扩展名或当前音频 URL），
+            // 其余资源（封面图等）走 WebView 原路，不动。
+            // 原请求头（尤其 Range，拖进度条靠它）原样转发，再把
+            // Referer/User-Agent 覆盖成当前这首的。失败返回 null，
+            // 让 WebView 自己再试一次（不崩）。
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null;
+                try {
+                    String url = request.getUrl().toString();
+                    if (url == null) return null;
+                    String lower = url.toLowerCase();
+                    boolean isAudio = lower.contains(".mp3") || lower.contains(".m4a")
+                            || lower.contains(".aac") || lower.contains(".flac")
+                            || lower.contains(".ogg") || lower.contains(".wav")
+                            || url.equals(audioUrl);
+                    if (!isAudio) return null;
+                    Map<String, String> hdrs = audioHeaders;
+                    if (hdrs == null || hdrs.isEmpty()) {
+                        SpiderLog.log("native music audio intercept skip no-headers url=" + url);
+                        return null;
+                    }
+                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(60000);
+                    conn.setInstanceFollowRedirects(true);
+                    Map<String, String> reqHdrs = request.getRequestHeaders();
+                    if (reqHdrs != null) {
+                        for (Map.Entry<String, String> e : reqHdrs.entrySet()) {
+                            if (e.getKey() == null) continue;
+                            String k = e.getKey();
+                            if (k.equalsIgnoreCase("Referer") || k.equalsIgnoreCase("User-Agent")) continue;
+                            conn.setRequestProperty(k, e.getValue());
+                        }
+                    }
+                    for (Map.Entry<String, String> e : hdrs.entrySet()) {
+                        if (e.getKey() == null || e.getValue() == null) continue;
+                        conn.setRequestProperty(e.getKey(), e.getValue());
+                    }
+                    conn.connect();
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 400) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                        return null;
+                    }
+                    String contentType = conn.getContentType();
+                    String mime = "audio/mpeg";
+                    if (contentType != null && contentType.length() > 0) {
+                        int semi = contentType.indexOf(';');
+                        mime = (semi >= 0) ? contentType.substring(0, semi).trim() : contentType.trim();
+                        if (mime.length() == 0) mime = "audio/mpeg";
+                    }
+                    Map<String, String> respHeaders = new HashMap<String, String>();
+                    String len = conn.getHeaderField("Content-Length");
+                    if (len != null) respHeaders.put("Content-Length", len);
+                    String cr = conn.getHeaderField("Content-Range");
+                    if (cr != null) respHeaders.put("Content-Range", cr);
+                    String ar = conn.getHeaderField("Accept-Ranges");
+                    if (ar != null) respHeaders.put("Accept-Ranges", ar);
+                    String reason = conn.getResponseMessage();
+                    if (reason == null) reason = "OK";
+                    InputStream in = conn.getInputStream();
+                    SpiderLog.log("native music audio intercept ok code=" + code + " mime=" + mime + " urlLen=" + url.length());
+                    return new WebResourceResponse(mime, "", code, reason, respHeaders, in);
+                } catch (Throwable t) {
+                    return null;
+                }
             }
         });
     }

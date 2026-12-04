@@ -2334,6 +2334,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                     SpiderLog.log("native music fetchMedia ok ep=" + epUrl
                             + " urlLen=" + info.url.length() + " lrcLen=" + lrcOut.length()
                             + " parse=" + info.parse);
+                    // fix79：切歌后这首的头（Referer/User-Agent）也换新，
+                    // 否则拦截还是拿上一首的头去拉新 URL。
+                    try { mgr.setAudioHeaders(info.url, info.headers); } catch (Throwable ignored) {}
                     return new String[]{info.url, lrcOut};
                 } catch (Throwable t) {
                     SpiderLog.log("native music fetchMedia fail: " + t);
@@ -2370,6 +2373,9 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                 playlist.put(item);
                 startIdx = 0;
             }
+            // fix79：进播放器先把当前这首的直链 + 头（Referer/User-Agent）
+            // 交给播放器，<audio> 拉流时拦截器拿这个头去拉 CDN。
+            try { mgr.setAudioHeaders(url, playHeaders); } catch (Throwable ignored) {}
             mgr.open(songTitle, cover, url, lrc, playlist, startIdx);
             SpiderLog.log("native mpvplayer enter music player title=" + songTitle
                     + " playlist=" + playlist.length() + " start=" + startIdx);
