@@ -607,28 +607,26 @@ public class MusicUiManager {
                 return true;
             }
 
-            // fix79：音频直链带头拉。只拦音频（扩展名或当前音频 URL），
-            // 其余资源（封面图等）走 WebView 原路，不动。
-            // 原请求头（尤其 Range，拖进度条靠它）原样转发，再把
-            // Referer/User-Agent 覆盖成当前这首的。失败返回 null，
-            // 让 WebView 自己再试一次（不崩）。
+            // fix79b：拦截改成“所有 http/https 请求都带头拉”。
+            // 上一版只拦带 .mp3 后缀或等于 audioUrl 的请求，但网易
+            // 直链（m701.music.126.net/...）既没后缀，每次解析
+            // 还换时间戳，URL 对不上就悄悄 return null，连日志
+            // 都没有——看着像拦截没跑，其实是过滤器把音频漏了。
+            // 这个 WebView 只拉音频和封面图，封面带头也无害，
+            // 失败一律返回 null 让 WebView 自己再试，不崩。
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null;
                 try {
                     String url = request.getUrl().toString();
                     if (url == null) return null;
-                    String lower = url.toLowerCase();
-                    boolean isAudio = lower.contains(".mp3") || lower.contains(".m4a")
-                            || lower.contains(".aac") || lower.contains(".flac")
-                            || lower.contains(".ogg") || lower.contains(".wav")
-                            || url.equals(audioUrl);
-                    if (!isAudio) return null;
+                    if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
                     Map<String, String> hdrs = audioHeaders;
                     if (hdrs == null || hdrs.isEmpty()) {
                         SpiderLog.log("native music audio intercept skip no-headers url=" + url);
                         return null;
                     }
+                    SpiderLog.log("native music audio intercept try urlLen=" + url.length() + " host=" + request.getUrl().getHost());
                     HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
                     conn.setRequestMethod("GET");
                     conn.setConnectTimeout(15000);
