@@ -120,11 +120,28 @@ public class SiteApi {
                 }
             }
         }
-        // fix80i：线路源必须走系统 jar（sojar.jar 的 PyExternalSpider /
-        // JsExternalSpider），不再直跑。之前这段 fix67 让绝对路径的 py/js
-        // 绕过 jar 直接用 WmPySpider/WmJsSpider 跑，jar 里的代理、搜索等
-        // 逻辑都用不上。删掉直跑分支，统一走下面 jar 流程；jar 里没有
-        // PyExternalSpider 时按原样抛错，不兜底。
+        // fix67：本地 py/js 文件直跑。SpiderSources 扫 /lz/py/sy/、/lz/js/ 出来
+        // 的本地文件建成 new Site(absPath, name, 3, "csp_" + absPath)，strip 掉
+        // "csp_" 后 name 就是以 "/" 开头的绝对路径；JSON 站的 api 是类名
+        // （csp_Xxx）或相对路径，不进这个分支。本地文件是用户自己的机制——
+        // 直接读文件跑（WmPySpider 读文件 → Chaquopy，WmJsSpider 读文件 →
+        // QuickJS），和系统（jar）是两回事，所以这里直接 new 内置类 + init，
+        // 照常进 spiders 缓存，跳过下面全部 jar 逻辑（不 resolve、不 load、
+        // 不 initJar、不起 SpiderJsServer）。远程精简 jar 里没有
+        // PyExternalSpider 也不影响本地文件。
+        // JSON 站仍走下面 jar 流程，一字不动，缺类就按系统原样抛错，不兜底
+        // （fix66 的 fallback 已随 fix64 回退删掉，不要再加回来）。
+        if (name != null && name.startsWith("/")) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (lower.endsWith(".py") || lower.endsWith(".js")) {
+                Spider direct = lower.endsWith(".py") ? new WmPySpider() : new WmJsSpider();
+                direct.init(appContext, ext);
+                spiders.put(site.getKey(), direct);
+                SpiderLog.log("native py/js direct run: " + site.getKey() + " -> "
+                        + (lower.endsWith(".py") ? "WmPySpider" : "WmJsSpider"));
+                return direct;
+            }
+        }
         // 先 load() 建 DexClassLoader（没调它就 getSpider 会报 "jar not loaded, call load() first"）；同路径重复调是空操作。
         // fix62：spider 字段可能是远程 jar 地址（TVBox 写法：url;md5;hash，
         // 地址常伪装成 .jpg）；先下载到私有目录缓存再交给 JarLoader
