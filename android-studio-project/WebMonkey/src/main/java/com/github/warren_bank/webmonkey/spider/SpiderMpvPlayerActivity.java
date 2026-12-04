@@ -48,6 +48,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.OutputStreamWriter;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -602,6 +604,44 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
         if (spinner != null) spinner.setVisibility(View.GONE);
     }
 
+    // fix80g：是不是蜘蛛的本地代理地址（127.0.0.1，比如汽水 41863/audio/xxx）。
+    private static boolean isLocalProxyUrl(String url) {
+        if (url == null || url.length() == 0) return false;
+        return url.startsWith("http://127.0.0.1:")
+                || url.startsWith("https://127.0.0.1:");
+    }
+
+    // fix80g：探一下本地代理 token 是不是活的。只取第 1 个字节（Range 0-0），
+    // 活的回 200/206，死的回 404。带上解析时拿到的 header（比如 User-Agent），
+    // 不带可能误判。3 秒超时，探不通按死的算（重解析拿新 token）。
+    // 只在后台线程调，不卡界面；失败只记日志不抛异常。
+    private static boolean isLocalProxyUrlAlive(String url, Map<String, String> headers) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Range", "bytes=0-0");
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    if (e.getKey() == null || e.getValue() == null) continue;
+                    conn.setRequestProperty(e.getKey(), e.getValue());
+                }
+            }
+            int code = conn.getResponseCode();
+            SpiderLog.log("native mpvplayer probe local proxy code=" + code);
+            return code == 200 || code == 206;
+        } catch (Throwable e) {
+            SpiderLog.log("native mpvplayer probe local proxy fail: " + e);
+            return false;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private void resolveEpisode(final String targetEpUrl, final int targetIndex) {
         resolving = true;
         showSpinner();
@@ -617,36 +657,60 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                         postResolveFail("SiteApi 拿不到");
                         return;
                     }
-                    String json = api.playerContent(siteKey, flag, targetEpUrl, "[]");
-                    final String err = api.getLastError();
-                    final SpiderHelper.PlayInfo info = SpiderHelper.parsePlay(json);
-                    SpiderLog.log("native mpvplayer playerContent done hasUrl="
-                            + (info.url.length() > 0) + " parse=" + info.parse + " err=" + err);
+                    // fix80g：本地代理 token 常是死的（蜘蛛 token 服务不稳，
+                    // 实测 3 个里 2 个 404），开播前先在后台线程探一下；
+                    // 死的就地重解析拿新 token，最多 3 次。这样 mpv 永远
+                    // 拿不到死 token，不会 404、不会触发崩溃的重试，
+                    // 用户也看不到弹错，只是起播慢一拍。
+                    SpiderHelper.PlayInfo info = null;
+                    String err = "";
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        String json = api.playerContent(siteKey, flag, targetEpUrl, "[]");
+                        err = api.getLastError();
+                        info = SpiderHelper.parsePlay(json);
+                        SpiderLog.log("native mpvplayer playerContent done hasUrl="
+                                + (info.url.length() > 0) + " parse=" + info.parse + " err=" + err + " attempt=" + (attempt + 1));
+                        if (info.url.length() == 0) break;
+                        if (!isLocalProxyUrl(info.url)) break;
+                        if (isLocalProxyUrlAlive(info.url, info.headers)) break;
+                        SpiderLog.log("native mpvplayer local proxy token dead, re-resolve");
+                        info = null;
+                    }
+                    if (info == null) {
+                        // 3 次都死了，兜底再解析一次（不管死活都交给播放器，别卡死）。
+                        String json = api.playerContent(siteKey, flag, targetEpUrl, "[]");
+                        err = api.getLastError();
+                        info = SpiderHelper.parsePlay(json);
+                        SpiderLog.log("native mpvplayer playerContent fallback hasUrl="
+                                + (info.url.length() > 0) + " parse=" + info.parse + " err=" + err);
+                    }
+                    final SpiderHelper.PlayInfo finalInfo = info;
+                    final String finalErr = err;
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             if (destroyed || isFinishing()) return;
                             resolving = false;
-                            if (info.url.length() == 0) {
+                            if (finalInfo.url.length() == 0) {
                                 showFailDialog("没有拿到播放地址"
-                                        + (err.length() > 0 ? "\n" + err : ""));
+                                        + (finalErr.length() > 0 ? "\n" + finalErr : ""));
                                 return;
                             }
-                            playHeaders = info.headers == null
-                                    ? new HashMap<String, String>() : info.headers;
+                            playHeaders = finalInfo.headers == null
+                                    ? new HashMap<String, String>() : finalInfo.headers;
                             epUrl = targetEpUrl;
                             epIndex = targetIndex;
                             // fix58：新一集，中继失败标志清零（上一集的中继失败不影响这集）。
                             relayBypass = false;
-                            currentPlayUrl = info.url;
-                            notePlayLyrics(info);
-                            notePlayLines(info);
+                            currentPlayUrl = finalInfo.url;
+                            notePlayLyrics(finalInfo);
+                            notePlayLines(finalInfo);
                             // 第 7 期 fix8：新一集重新解析成功，重试标志清零；
                             // 只打 header 的 key 名（值里可能有 token，不打）。
                             retrySniffed = false;
                             StringBuilder headerKeys = new StringBuilder();
-                            if (info.headers != null) {
-                                for (String k : info.headers.keySet()) {
+                            if (finalInfo.headers != null) {
+                                for (String k : finalInfo.headers.keySet()) {
                                     if (k == null) continue;
                                     if (headerKeys.length() > 0) headerKeys.append(", ");
                                     headerKeys.append(k);
@@ -656,7 +720,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                                     + headerKeys.toString() + "]");
                             // 第 7 期 fix7：parse==1 不再直接跳过——先看地址本身是不是
                             // 媒体，是就直接播；不是就启动内置 WebView 嗅探出真地址再播。
-                            playCandidateUrl(info.url, info.parse);
+                            playCandidateUrl(finalInfo.url, finalInfo.parse);
                             // 本集开始播了，后台把下一集的地址先取好，切集时秒播。
                             prefetchNextEpisode();
                             // fix58：滑动窗口也跟着滑到新一集（下一集、下下集、再往后一集）。
