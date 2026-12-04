@@ -375,7 +375,7 @@ public class MusicUiManager {
                     }
                 };
 
-                wrapper.setBackgroundColor(Color.TRANSPARENT);
+                wrapper.setBackgroundColor(Color.parseColor("#141526"));
                 wrapper.setFocusable(true);
                 wrapper.setFocusableInTouchMode(true);
 
@@ -392,7 +392,7 @@ public class MusicUiManager {
                 mDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
                 Window win = mDialog.getWindow();
                 if (win != null) {
-                    win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                    win.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#141526")));
                     win.setDimAmount(0f);
                     win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
                     win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
@@ -410,7 +410,7 @@ public class MusicUiManager {
                     win.setAttributes(lp);
 
                     if (win.getDecorView() != null) {
-                        win.getDecorView().setBackgroundColor(Color.TRANSPARENT);
+                        win.getDecorView().setBackgroundColor(Color.parseColor("#141526"));
                     }
                 }
                 mDialog.setContentView(wrapper);
@@ -494,13 +494,17 @@ public class MusicUiManager {
 
         lp.format = PixelFormat.TRANSLUCENT;
         win.setAttributes(lp);
-        win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // fix80c：全屏是不透明实色，小窗（悬浮胶囊）才透明。
+        // 之前这里不管全屏小窗都设透明，全屏时底下那层一透，
+        // 看着就是半透明。body 的实色兜底也不够，干脆每层都实色。
+        int bgColor = mini ? Color.TRANSPARENT : Color.parseColor("#141526");
+        win.setBackgroundDrawable(new ColorDrawable(bgColor));
         if (win.getDecorView() != null) {
-            win.getDecorView().setBackgroundColor(Color.TRANSPARENT);
+            win.getDecorView().setBackgroundColor(bgColor);
         }
         if (webView != null) {
             webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-            webView.setBackgroundColor(Color.TRANSPARENT);
+            webView.setBackgroundColor(bgColor);
             webView.invalidate();
         }
 
@@ -757,7 +761,7 @@ public class MusicUiManager {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
-        wv.setBackgroundColor(Color.TRANSPARENT);
+        wv.setBackgroundColor(Color.parseColor("#141526"));
 
         wv.setWebViewClient(new WebViewClient() {
             @Override
