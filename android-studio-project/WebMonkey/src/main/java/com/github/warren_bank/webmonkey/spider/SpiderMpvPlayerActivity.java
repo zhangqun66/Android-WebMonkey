@@ -773,7 +773,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
      */
     private String resolveLoadUrl(String mediaUrl) {
         relayActive = false;
-        if (relayBypass) return mediaUrl;
+        if (relayBypass) return wrapSpiderProxy(mediaUrl);
         if (mediaUrl == null || mediaUrl.length() == 0) return mediaUrl;
         if (SpiderEpisodePrefetch.isPlaylistUrl(mediaUrl)) return mediaUrl;
         try {
@@ -785,7 +785,32 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             }
         } catch (Throwable ignored) {
         }
-        return mediaUrl;
+        return wrapSpiderProxy(mediaUrl);
+    }
+
+    /**
+     * fix80e：蜘蛛自带的本地代理地址（比如汽水音乐 127.0.0.1:41693/audio/xxx），
+     * mpv 直接去拉经常 404——蜘蛛自己的 token 服务不稳，mpv 的头也不对。
+     * 改走 App 自带的万能媒体代理（18080 JarApiServer /proxy?url=...，
+     * OkHttp 拉，跳过 SSL 校验，跟随重定向，支持 Range/Referer），比 mpv
+     * 直连稳得多。8083 是 JsServer 的口子（js 蜘蛛服务占着），不用它。
+     * App 自己的 /ep/ 中继地址和 9978 TVBox 代理地址不要动。
+     * 18080 没跑起来时原样返回，不把路堵死。
+     */
+    private String wrapSpiderProxy(String url) {
+        if (url == null || url.length() == 0) return url;
+        if (!url.startsWith("http://127.0.0.1:") && !url.startsWith("https://127.0.0.1:")) return url;
+        if (url.contains("/ep/")) return url;
+        if (url.contains("/proxy")) return url;
+        if (!WmServerManager.JarApiServer.isStarted()) return url;
+        try {
+            String encoded = java.net.URLEncoder.encode(url, "UTF-8");
+            String wrapped = "http://127.0.0.1:18080/proxy?url=" + encoded;
+            SpiderLog.log("native mpvplayer wrap proxy url=" + url + " -> " + wrapped);
+            return wrapped;
+        } catch (Throwable ignored) {
+            return url;
+        }
     }
 
     /** fix58：把头部预取窗口滑到当前集（下一集、下下集、再往后一集）。 */
