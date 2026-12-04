@@ -1128,34 +1128,12 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             });
                             return;
                         }
-                        // fix80f：本地代理地址（127.0.0.1，比如汽水 41863/audio/xxx）
-                        // 失败，不要嗅探——它本身就是音频地址，不是网页，嗅探抓不到
-                        // 东西，还会把详情页带回来重进。重新解析一次拿新 token
-                        // 再播；按集号最多重试 3 次，超了就走下面嗅探/弹框。
-                        if (currentPlayUrl != null
-                                && currentPlayUrl.length() > 0
-                                && (currentPlayUrl.startsWith("http://127.0.0.1:")
-                                    || currentPlayUrl.startsWith("https://127.0.0.1:"))) {
-                            if (retryResolveEpIndex != epIndex) {
-                                retryResolveEpIndex = epIndex;
-                                retryResolveCount = 0;
-                            }
-                            if (retryResolveCount < 3) {
-                                retryResolveCount++;
-                                SpiderLog.log("native mpvplayer retry resolve local proxy #" + retryResolveCount);
-                                final String reEpUrl = epUrl;
-                                final int reEpIndex = epIndex;
-                                runOnUiThread(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (!destroyed && !isFinishing()) {
-                                            resolveEpisode(reEpUrl, reEpIndex);
-                                        }
-                                    }
-                                });
-                                return;
-                            }
-                        }
+                        // fix80f：本地代理 404 的自动重解析已临时停用——
+                        // 实测它会在重解析成功后闪退（连带详情页自动重进），
+                        // 根因要看崩溃堆栈。先走下面原有的嗅探/弹框，
+                        // 用户点重试就是一次新的解析，不会闪退。
+                        // （重试计数 retryResolveCount/retryResolveEpIndex
+                        // 保留着，等堆栈确认后再决定是否恢复自动重试。）
                         // 第 7 期 fix8：第一次失败先不弹框，启动一次嗅探重试
                         //（嗅探会抓浏览器实际请求头，合并进 header 再试一次）；
                         // 嗅不到或第二次失败再弹框。最多重试一次，不循环。
