@@ -431,6 +431,11 @@ public class MusicUiManager {
         }
 
         @JavascriptInterface
+        public void logAudio(String msg) {
+            SpiderLog.log("native music audio " + msg);
+        }
+
+        @JavascriptInterface
         public void requireMedia(String id, int index) {
             new Thread(() -> {
                 String realUrl = "";
@@ -1021,7 +1026,7 @@ public class MusicUiManager {
                 "if(autoNextTimer){clearTimeout(autoNextTimer);autoNextTimer=null;}" +
                 "updatePlayState();" +
                 "}else{" +
-                "audio.play().then(()=>{isPlaying=true;startProgressTimer();updatePlayState();}).catch(()=>{isPlaying=false;updatePlayState();});" +
+                "audio.play().then(()=>{isPlaying=true;startProgressTimer();updatePlayState();}).catch((err)=>{isPlaying=false;updatePlayState();if(window.AndroidBridge)window.AndroidBridge.logAudio('togglePlay reject '+err);});" +
                 "}" +
                 "}" +
                 "document.getElementById('progress-bar').addEventListener('click',e=>{" +
@@ -1042,7 +1047,7 @@ public class MusicUiManager {
                 // ★★★ 兜底策略 3：原生 ended 双向监听 ★★★
                 "audio.addEventListener('ended',autoNextTrack);" +
                 "audio.onended=autoNextTrack;" +
-                "audio.addEventListener('error',()=>{document.querySelector('.song-artist').textContent='解析音频中...';});" +
+                "audio.addEventListener('error',()=>{document.querySelector('.song-artist').textContent='解析音频中...';if(window.AndroidBridge)window.AndroidBridge.logAudio('error code='+(audio.error?audio.error.code:-1)+' net='+audio.networkState+' ready='+audio.readyState);});" +
                 "var currentPlayIndex=" + startIndex + ";" +
                 "var playlistData=[];try{playlistData=JSON.parse(decodeURIComponent(\"" + encPlaylist + "\"));}catch(e){}" +
                 "var originalPlaylist=[...playlistData];" +
@@ -1104,6 +1109,7 @@ public class MusicUiManager {
                 "try{return decodeURIComponent(atob(str).split('').map(c=>'%'+('00'+c.charCodeAt(0).toString(16)).slice(-2)).join(''));}catch(e2){return atob(str);}" +
                 "}}" +
                 "var newUrl=decodeB64(b64Url),newLrc=decodeB64(b64Lrc);" +
+                "if(window.AndroidBridge)window.AndroidBridge.logAudio('fetched idx='+idx+' urlLen='+newUrl.length+' lrcLen='+newLrc.length);" +
                 "if(!newUrl){" +
                 "document.querySelector('.song-artist').textContent='播放失败，自动下一首';" +
                 "document.querySelector('.song-artist').style.color='#f87171';" +
@@ -1116,7 +1122,7 @@ public class MusicUiManager {
                 "var p=audio.play();" +
                 "if(p!==undefined){" +
                 "p.then(()=>{isPlaying=true;updatePlayState();startProgressTimer();})" +
-                ".catch(err=>{console.error(err);isPlaying=false;updatePlayState();});" +
+                ".catch(err=>{console.error(err);isPlaying=false;updatePlayState();if(window.AndroidBridge)window.AndroidBridge.logAudio('fetched play reject '+err);});" +
                 "}" +
                 "};" +
                 "const overlay=document.getElementById('modal-overlay');" +
@@ -1220,8 +1226,9 @@ public class MusicUiManager {
                 "if(window.AndroidBridge) window.AndroidBridge.closeAll();" +
                 "};" +
                 "var hasValidUrl = (vUrl && vUrl !== '' && vUrl !== 'null' && vUrl !== 'undefined');" +
+                "if(window.AndroidBridge)window.AndroidBridge.logAudio('init hasValidUrl='+hasValidUrl+' vUrlLen='+(vUrl?vUrl.length:0)+' start='+currentPlayIndex);" +
                 "if(hasValidUrl){" +
-                "audio.src=vUrl;audio.play().then(()=>{isPlaying=true;startProgressTimer();updatePlayState();}).catch(()=>{playIndex(currentPlayIndex);});" +
+                "audio.src=vUrl;audio.play().then(()=>{isPlaying=true;startProgressTimer();updatePlayState();}).catch((err)=>{if(window.AndroidBridge)window.AndroidBridge.logAudio('init play reject '+err);playIndex(currentPlayIndex);});" +
                 "}else if(playlistData && playlistData.length > 0){" +
                 "playIndex(currentPlayIndex);" +
                 "}" +
