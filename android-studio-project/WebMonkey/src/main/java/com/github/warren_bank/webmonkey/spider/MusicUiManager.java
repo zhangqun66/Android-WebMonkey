@@ -21,6 +21,10 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.net.Uri;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.ColorDrawable;
@@ -92,6 +96,158 @@ public class MusicUiManager {
         } else {
             audioHeaders = new HashMap<String, String>(headers);
         }
+    }
+
+    // fix80：用系统原生 MediaPlayer 代替 WebView 的 <audio> 播音频。
+    // WebView 的 <audio> 不带 Referer/User-Agent，CDN 不回包，play()
+    // 挂起几十秒也不出声；拦截器又拦不到网易那种无后缀、每次换
+    // 时间戳的直链。MediaPlayer 的 setDataSource 可以直接带头，
+    // 和 mpv 一样能播。WebView 只留着显示歌词和歌单，声音走原生。
+    // 位置每 250ms 回传给页面，歌词高亮和进度条照常走。
+    private MediaPlayer nativePlayer;
+    private boolean nativePrepared = false;
+    private String nativeCurrentUrl = "";
+
+    private void evalJs(final String js) {
+        mHandler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (webView != null) webView.evaluateJavascript("javascript:" + js, null);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private final Runnable nativePosUpdater = new Runnable() {
+        @Override public void run() {
+            try {
+                if (nativePlayer == null) return;
+                int posMs = 0, durMs = 0;
+                boolean playing = false;
+                try { posMs = nativePlayer.getCurrentPosition(); } catch (Throwable ignored) {}
+                try { durMs = nativePlayer.getDuration(); } catch (Throwable ignored) {}
+                try { playing = nativePlayer.isPlaying(); } catch (Throwable ignored) {}
+                evalJs("window.onNativeTimeUpdate&&window.onNativeTimeUpdate(" + (posMs / 1000.0) + "," + (durMs / 1000.0) + "," + playing + ")");
+                if (playing) mHandler.postDelayed(this, 250);
+            } catch (Throwable ignored) {}
+        }
+    };
+
+    private void startNativePosUpdates() {
+        mHandler.removeCallbacks(nativePosUpdater);
+        mHandler.post(nativePosUpdater);
+    }
+
+    private void stopNativePosUpdates() {
+        mHandler.removeCallbacks(nativePosUpdater);
+    }
+
+    private void releaseNativePlayer() {
+        stopNativePosUpdates();
+        try {
+            if (nativePlayer != null) {
+                try { nativePlayer.stop(); } catch (Throwable ignored) {}
+                try { nativePlayer.release(); } catch (Throwable ignored) {}
+                nativePlayer = null;
+            }
+        } catch (Throwable ignored) {}
+        nativePrepared = false;
+        nativeCurrentUrl = "";
+    }
+
+    private void nativePlayInternal(final String url) {
+        mHandler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (url == null || url.length() == 0) return;
+                    if (nativePlayer == null) {
+                        nativePlayer = new MediaPlayer();
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            nativePlayer.setAudioAttributes(new AudioAttributes.Builder()
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .build());
+                        } else {
+                            nativePlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                        }
+                        nativePlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                            @Override public void onPrepared(MediaPlayer mp) {
+                                nativePrepared = true;
+                                try { mp.start(); } catch (Throwable ignored) {}
+                                int durMs = 0;
+                                try { durMs = mp.getDuration(); } catch (Throwable ignored) {}
+                                evalJs("window.onNativePrepared&&window.onNativePrepared(" + (durMs / 1000.0) + ")");
+                                evalJs("window.onNativePlaying&&window.onNativePlaying()");
+                                startNativePosUpdates();
+                            }
+                        });
+                        nativePlayer.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                            @Override public void onCompletion(MediaPlayer mp) {
+                                stopNativePosUpdates();
+                                evalJs("window.onNativeEnded&&window.onNativeEnded()");
+                            }
+                        });
+                        nativePlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                            @Override public boolean onError(MediaPlayer mp, int what, int extra) {
+                                stopNativePosUpdates();
+                                SpiderLog.log("native music native error what=" + what + " extra=" + extra);
+                                evalJs("window.onNativeError&&window.onNativeError('what=" + what + " extra=" + extra + "')");
+                                return true;
+                            }
+                        });
+                    }
+                    // 同一首且已就绪：直接恢复播，不用重新拉流。
+                    if (nativePrepared && url.equals(nativeCurrentUrl)) {
+                        try {
+                            if (!nativePlayer.isPlaying()) nativePlayer.start();
+                            evalJs("window.onNativePlaying&&window.onNativePlaying()");
+                            startNativePosUpdates();
+                        } catch (Throwable ignored) {}
+                        return;
+                    }
+                    nativePrepared = false;
+                    nativeCurrentUrl = url;
+                    try { nativePlayer.reset(); } catch (Throwable ignored) {}
+                    Map<String, String> hdrs = audioHeaders;
+                    if (hdrs != null && !hdrs.isEmpty()) {
+                        nativePlayer.setDataSource(mContext, Uri.parse(url), new HashMap<String, String>(hdrs));
+                    } else {
+                        nativePlayer.setDataSource(url);
+                    }
+                    SpiderLog.log("native music native play urlLen=" + url.length() + " headers=" + (hdrs == null ? 0 : hdrs.size()));
+                    nativePlayer.prepareAsync();
+                } catch (Throwable t) {
+                    SpiderLog.log("native music nativePlay fail: " + t);
+                    evalJs("window.onNativeError&&window.onNativeError('play fail')");
+                }
+            }
+        });
+    }
+
+    private void nativePauseInternal() {
+        mHandler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (nativePlayer != null && nativePlayer.isPlaying()) {
+                        nativePlayer.pause();
+                    }
+                    stopNativePosUpdates();
+                    evalJs("window.onNativePaused&&window.onNativePaused()");
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void nativeSeekInternal(final double sec) {
+        mHandler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (nativePlayer != null && nativePrepared) {
+                        nativePlayer.seekTo((int) (sec * 1000));
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     public interface BackHandler {
@@ -456,6 +612,24 @@ public class MusicUiManager {
             SpiderLog.log("native music audio " + msg);
         }
 
+        // fix80：JS 里的 <audio> 已换成原生 MediaPlayer 的壳，
+        // 播/停/拖进度都走这里。nativePlay 同一首是恢复，
+        // 换首是重新拉流（带头）。
+        @JavascriptInterface
+        public void nativePlay(String url) {
+            nativePlayInternal(url);
+        }
+
+        @JavascriptInterface
+        public void nativePause() {
+            nativePauseInternal();
+        }
+
+        @JavascriptInterface
+        public void nativeSeek(double sec) {
+            nativeSeekInternal(sec);
+        }
+
         @JavascriptInterface
         public void requireMedia(String id, int index) {
             new Thread(() -> {
@@ -681,6 +855,7 @@ public class MusicUiManager {
         if (!isActive) return;
         mHandler.post(() -> {
             try {
+                releaseNativePlayer();
                 if (webView != null) {
                     webView.removeJavascriptInterface("AndroidBridge");
                     webView.loadUrl("about:blank");
@@ -821,7 +996,6 @@ public class MusicUiManager {
                 "body.is-mini #mini-capsule{display:flex!important;}" +
                 "body.is-mini{background:transparent!important;}" +
                 "</style></head><body>" +
-                "<audio id=\"main-audio\" style=\"display:none;\" preload=\"auto\"></audio>" +
                 "<div id=\"cover-bg\"></div><canvas id=\"stage-canvas\"></canvas>" +
                 "<div id=\"app\">" +
                 "<div class=\"nav-bar\">" +
@@ -1065,7 +1239,34 @@ public class MusicUiManager {
                 "return mins+':'+(secs<10?'0':'')+secs;" +
                 "}" +
                 "const lyrics=parseLRC(vLrc);createLyricsDOM(lyrics);" +
-                "const audio=document.getElementById('main-audio');let isPlaying=false,updateInterval;" +
+                "let isPlaying=false,updateInterval;" +
+                // fix80：原生音频壳，代替 <audio>。声音走系统 MediaPlayer，
+                // WebView 只显示歌词和歌单。这个 audio 对象和 <audio>
+                // 用法一样，后面的播/停/进度/切歌代码不用改。
+                "var _nCur=0,_nDur=0,_nPaused=true,_nEnded=false,_nSrc='';" +
+                "var _nListeners={};" +
+                "function _nFire(type){var a=_nListeners[type];if(a){for(var i=0;i<a.length;i++){try{a[i]();}catch(e){}}}if(type==='ended'&&audio.onended){try{audio.onended();}catch(e){}}};" +
+                "var audio={" +
+                "get currentTime(){return _nCur;}," +
+                "set currentTime(v){_nCur=v;if(window.AndroidBridge)window.AndroidBridge.nativeSeek(v);}," +
+                "get duration(){return _nDur;}," +
+                "get paused(){return _nPaused;}," +
+                "get ended(){return _nEnded;}," +
+                "get error(){return null;}," +
+                "get src(){return _nSrc;}," +
+                "set src(v){_nSrc=v;}," +
+                "load:function(){}," +
+                "play:function(){return new Promise(function(resolve,reject){try{if(window.AndroidBridge){window.AndroidBridge.nativePlay(_nSrc);_nPaused=false;_nEnded=false;resolve();}else{reject(new Error('no bridge'));}}catch(e){reject(e);}});}," +
+                "pause:function(){if(window.AndroidBridge)window.AndroidBridge.nativePause();_nPaused=true;_nFire('pause');}," +
+                "addEventListener:function(type,fn){if(!_nListeners[type])_nListeners[type]=[];_nListeners[type].push(fn);}," +
+                "onended:null" +
+                "};" +
+                "window.onNativeTimeUpdate=function(cur,dur,playing){_nCur=cur;_nDur=dur;if(playing){_nPaused=false;_nEnded=false;if(!isPlaying){isPlaying=true;if(typeof updatePlayState==='function')updatePlayState();}}_nFire('timeupdate');};" +
+                "window.onNativePrepared=function(dur){_nDur=dur;_nFire('loadedmetadata');};" +
+                "window.onNativePlaying=function(){_nPaused=false;_nEnded=false;if(!isPlaying){isPlaying=true;if(typeof updatePlayState==='function')updatePlayState();}_nFire('play');};" +
+                "window.onNativeEnded=function(){_nEnded=true;_nPaused=true;isPlaying=false;if(typeof updatePlayState==='function')updatePlayState();_nFire('ended');};" +
+                "window.onNativeError=function(msg){if(window.AndroidBridge)window.AndroidBridge.logAudio('native error '+msg);_nPaused=true;isPlaying=false;if(typeof updatePlayState==='function')updatePlayState();_nFire('error');};" +
+                "window.onNativePaused=function(){_nPaused=true;isPlaying=false;if(typeof updatePlayState==='function')updatePlayState();_nFire('pause');};" +
                 "var autoNextTimer=null;" +
                 // ★★★ 核心切歌触发器：防抖锁，保证切歌只切一次，绝不连跳 ★★★
                 "function autoNextTrack(){" +
