@@ -255,6 +255,8 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
     // 第 7 期 fix8：本集是否已经 -13 重试嗅探过一次（只重试一次，不循环）。
     // observer 线程写、UI 线程读（重置），用 volatile。
     private volatile boolean retrySniffed = false;
+    // fix80f：本集是否已经因本地代理 404 重新解析过一次（只重试一次，不循环）。
+    private volatile boolean retryResolved = false;
     // 选择框（失败框 / 换播放器框）同一时间只弹一个。
     private boolean dialogShown = false;
     // 第 9 期 fix1：视频信息框同一时间只弹一个（防连点）。
@@ -639,6 +641,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                             // 第 7 期 fix8：新一集重新解析成功，重试标志清零；
                             // 只打 header 的 key 名（值里可能有 token，不打）。
                             retrySniffed = false;
+                            retryResolved = false;
                             StringBuilder headerKeys = new StringBuilder();
                             if (info.headers != null) {
                                 for (String k : info.headers.keySet()) {
@@ -1118,6 +1121,28 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
                                 public void run() {
                                     if (!destroyed && !isFinishing()) {
                                         playCandidateUrl(srcUrl, 0);
+                                    }
+                                }
+                            });
+                            return;
+                        }
+                        // fix80f：本地代理地址（127.0.0.1，比如汽水 41863/audio/xxx）
+                        // 失败，不要嗅探——它本身就是音频地址，不是网页，嗅探抓不到
+                        // 东西，还会把详情页带回来重进。重新解析一次拿新 token
+                        // 再播，只重试一次；新 token 也失败再走下面嗅探/弹框。
+                        if (!retryResolved && currentPlayUrl != null
+                                && currentPlayUrl.length() > 0
+                                && (currentPlayUrl.startsWith("http://127.0.0.1:")
+                                    || currentPlayUrl.startsWith("https://127.0.0.1:"))) {
+                            retryResolved = true;
+                            SpiderLog.log("native mpvplayer retry resolve local proxy");
+                            final String reEpUrl = epUrl;
+                            final int reEpIndex = epIndex;
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!destroyed && !isFinishing()) {
+                                        resolveEpisode(reEpUrl, reEpIndex);
                                     }
                                 }
                             });
@@ -2119,6 +2144,7 @@ public class SpiderMpvPlayerActivity extends Activity implements SurfaceHolder.C
             notePlayLyrics(info);
             notePlayLines(info);
             retrySniffed = false;
+            retryResolved = false;
             playCandidateUrl(info.url, info.parse);
             prefetchNextEpisode();
             // fix58：滑动窗口也跟着滑到新一集。
