@@ -73,6 +73,20 @@ public class SpiderHomeActivity extends Activity {
     // 点“搜索”chip 只切 tab 不重新搜，切回来还能看到上次的结果；
     // 搜新词时 doSearch 会把它换掉。
     private List<SpiderHelper.Vod> searchVideos = new ArrayList<SpiderHelper.Vod>();
+    // fix80k：分类结果缓存——点过的分类再点回来直接显示缓存，不重新拿数据。
+    // 键是 tid|extJson；值是当时累积的整个列表 + 页码 + 是否到底。
+    // 换源时 loadHome 里清空。
+    private static class CatCache {
+        List<SpiderHelper.Vod> list;
+        int page;
+        boolean noMore;
+        CatCache(List<SpiderHelper.Vod> list, int page, boolean noMore) {
+            this.list = new ArrayList<SpiderHelper.Vod>(list);
+            this.page = page;
+            this.noMore = noMore;
+        }
+    }
+    private Map<String, CatCache> catCache = new HashMap<String, CatCache>();
     private VideoAdapter adapter;
 
     private String currentTid;
@@ -572,6 +586,8 @@ public class SpiderHomeActivity extends Activity {
         // 显示上个源的结果。搜索结果是跟源走的，换源就作废。
         searchVideos.clear();
         searchKey = "";
+        // fix80k：换源也清空分类缓存。
+        catCache.clear();
         final int seq = ++homeSeq;
         SpiderLog.log("native home loadHome start seq=" + seq);
         showLoading(true);
@@ -956,6 +972,32 @@ public class SpiderHomeActivity extends Activity {
             SpiderLog.log("native home loadCategory __home__ list=" + videos.size());
             return;
         }
+        // fix80k：分类缓存命中——点过的分类（第 1 页、无筛选）再点回来，
+        // 直接显示缓存，不发网络。加载更多翻过的页也一起恢复，继续翻页从缓存的页码接上。
+        if (reset) {
+            CatCache hit = catCache.get(tid + "|{}");
+            if (hit != null) {
+                searchPrevTid = null;
+                searchPrevTidName = null;
+                currentTid = tid;
+                currentTidName = name;
+                page = hit.page;
+                noMore = hit.noMore;
+                extend.clear();
+                videos.clear();
+                videos.addAll(hit.list);
+                adapter.notifyDataSetChanged();
+                showLoading(false);
+                hideError();
+                emptyView.setVisibility(videos.isEmpty() ? View.VISIBLE : View.GONE);
+                renderChipsSelected();
+                scrollChipIntoView();
+                updateFilterFab();
+                updateMoreButton();
+                SpiderLog.log("native home loadCategory cache hit tid=" + tid + " list=" + videos.size());
+                return;
+            }
+        }
         // 第 6 期 fix7：在途去重。证据（06:40:57–06:41:12 日志）：14 次完全相同的
         // loadCategory(tid=AVYYguoji5, pg=1, reset=false)，每条都新开线程在 py
         // 实例的单把锁上排队，后面发的 detailContent 等满 90 秒锁超时才返回空。
@@ -1058,6 +1100,8 @@ public class SpiderHomeActivity extends Activity {
                                 emptyView.setVisibility(View.GONE);
                             }
                             adapter.notifyDataSetChanged();
+                            // fix80k：把这次的结果存进分类缓存（键带 extJson，筛选用单独的项）。
+                            catCache.put(tid + "|" + extJson, new CatCache(videos, pg, noMore));
                             renderChipsSelected();
                             scrollChipIntoView();
                             updateFilterFab();
@@ -1188,6 +1232,8 @@ public class SpiderHomeActivity extends Activity {
                             } else {
                                 videos.addAll(list);
                                 adapter.notifyDataSetChanged();
+                                // fix80k：加载更多也更新缓存，回来时翻过的页都在。
+                                catCache.put(tid + "|" + extJson, new CatCache(videos, page, noMore));
                             }
                             updateMoreButton();
                         }
