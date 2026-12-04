@@ -568,6 +568,10 @@ public class SpiderHomeActivity extends Activity {
     private void loadHome() {
         // 第 6 期 fix7：重新加载首页就是回到顶级，文件夹栈清掉。
         folderStack.clear();
+        // fix80j：换源时清空上个源的搜索结果，不然切到新源点“搜索”分类会
+        // 显示上个源的结果。搜索结果是跟源走的，换源就作废。
+        searchVideos.clear();
+        searchKey = "";
         final int seq = ++homeSeq;
         SpiderLog.log("native home loadHome start seq=" + seq);
         showLoading(true);
