@@ -69,6 +69,10 @@ public class SpiderHomeActivity extends Activity {
     private List<SpiderHelper.Category> cats = new ArrayList<SpiderHelper.Category>();
     private Map<String, List<SpiderHelper.Filter>> filtersByTid = new HashMap<String, List<SpiderHelper.Filter>>();
     private List<SpiderHelper.Vod> videos = new ArrayList<SpiderHelper.Vod>();
+    // fix80i：上一次搜索的结果存在这里（“搜索”分类就是最后一个 tab）。
+    // 点“搜索”chip 只切 tab 不重新搜，切回来还能看到上次的结果；
+    // 搜新词时 doSearch 会把它换掉。
+    private List<SpiderHelper.Vod> searchVideos = new ArrayList<SpiderHelper.Vod>();
     private VideoAdapter adapter;
 
     private String currentTid;
@@ -883,24 +887,21 @@ public class SpiderHomeActivity extends Activity {
             });
             chipsRow.addView(chip);
         }
-        // 搜索 chip：蓝色字/蓝色边；有字直接搜，没字切到 __search__ 搜索 tab
-        // 再让搜索框拿焦点弹键盘（第 11 期 fix7：它现在是真 tab）。
+        // 搜索 chip：最后一个分类 tab，只切 tab 不触发搜索。
+        // fix80i：搜索只由搜索框（搜索按钮/回车）触发，搜完结果就放在
+        // 这个“搜索”分类里；点这个 chip 只是切过来看上次的结果，
+        // 没搜过就显示空态 + 弹键盘。
         final TextView searchChip = makeChip("🔍 搜索");
         searchChip.setTextColor(0xFF1E88E5);
         searchChip.setBackground(SpiderTheme.roundedStroke(this, theme.pillBg, 0x4D1E88E5, 18));
         searchChip.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String key = etSearch.getText().toString().trim();
-                if (key.length() > 0) {
-                    doSearch();
-                } else {
-                    enterSearchTab();
-                    etSearch.requestFocus();
-                    InputMethodManager imm = (InputMethodManager) getSystemService(
-                            INPUT_METHOD_SERVICE);
-                    if (imm != null) imm.showSoftInput(etSearch, 0);
-                }
+                enterSearchTab();
+                etSearch.requestFocus();
+                InputMethodManager imm = (InputMethodManager) getSystemService(
+                        INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(etSearch, 0);
             }
         });
         chipsRow.addView(searchChip);
@@ -1227,7 +1228,9 @@ public class SpiderHomeActivity extends Activity {
      * 伪分类）：点它（没词时）切到搜索空态——清空列表、显示“在顶部输入关键词
      * 检索「源名」”空态、不发网络。退出搜索时恢复进搜索前那个真实分类，
      * 见 searchPrevTid。注意：空态 tab 不是搜索结果模式，不动 searchMode，
-     * 也不调 loadCategory（__search__ 不是蜘蛛分类，绝不能发给蜘蛛）。 */
+     * 也不调 loadCategory（__search__ 不是蜘蛛分类，绝不能发给蜘蛛）。
+     * fix80i：切到“搜索”分类时恢复上次搜的结果（存在 searchVideos 里），
+     * 没搜过才显示空态。点“搜索”chip 只切 tab，不触发搜索。 */
     private void enterSearchTab() {
         if (SEARCH_TID.equals(currentTid)) return;
         searchPrevTid = currentTid;
@@ -1238,6 +1241,7 @@ public class SpiderHomeActivity extends Activity {
         noMore = true;
         extend.clear();
         videos.clear();
+        videos.addAll(searchVideos);
         adapter.notifyDataSetChanged();
         showLoading(false);
         hideError();
@@ -1246,8 +1250,13 @@ public class SpiderHomeActivity extends Activity {
             siteName = currentSite.getName() == null ? "" : currentSite.getName();
             if (siteName.length() == 0 && currentSite.getKey() != null) siteName = currentSite.getKey();
         }
-        emptyView.setText("在顶部输入关键词检索「" + siteName + "」");
-        emptyView.setVisibility(View.VISIBLE);
+        if (searchVideos.isEmpty()) {
+            emptyView.setText("在顶部输入关键词检索「" + siteName + "」");
+            emptyView.setVisibility(View.VISIBLE);
+        } else {
+            emptyView.setVisibility(View.GONE);
+            tvSearchTitle.setText("搜索「" + searchKey + "」· " + searchVideos.size() + " 条结果");
+        }
         renderChipsSelected();
         scrollChipIntoView();
         updateFilterFab();
@@ -1304,6 +1313,10 @@ public class SpiderHomeActivity extends Activity {
                             showLoading(false);
                             videos.clear();
                             videos.addAll(list);
+                            // fix80i：搜完把结果存进“搜索”分类，下次点“搜索”chip
+                            // 切回来还能看到，不用重新搜。
+                            searchVideos.clear();
+                            searchVideos.addAll(list);
                             adapter.notifyDataSetChanged();
                             tvSearchTitle.setText("搜索「" + key + "」· " + list.size() + " 条结果");
                             if (list.isEmpty()) {
